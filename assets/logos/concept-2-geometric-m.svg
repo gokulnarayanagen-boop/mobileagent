@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#10161D" />
+      <stop offset="100%" stop-color="#0B1015" />
+    </radialGradient>
+    <linearGradient id="mRibbon" x1="272" y1="308" x2="752" y2="732" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D9488" />
+      <stop offset="50%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#5EEAD4" />
+    </linearGradient>
+    <linearGradient id="mFold" x1="512" y1="608" x2="710" y2="350" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#064E47" stop-opacity="0.65" />
+      <stop offset="55%" stop-color="#0D9488" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#5EEAD4" stop-opacity="0" />
+    </linearGradient>
+    <radialGradient id="nodeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E6FFFA" stop-opacity="0.7" />
+      <stop offset="45%" stop-color="#5EEAD4" stop-opacity="0.25" />
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="nodeCore" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#E6FFFA" />
+      <stop offset="70%" stop-color="#99F6E4" />
+      <stop offset="100%" stop-color="#2DD4BF" />
+    </radialGradient>
+  </defs>
+
+  <!-- Full-bleed Midnight background -->
+  <rect width="1024" height="1024" fill="url(#bgGlow)" />
+
+  <!-- Subtle folded depth under right diagonal -->
+  <path
+    d="M 512 608 L 710 350"
+    fill="none"
+    stroke="url(#mFold)"
+    stroke-width="84"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Geometric M monogram -->
+  <path
+    d="M 314 690 L 314 350 L 512 608 L 710 350 L 710 690"
+    fill="none"
+    stroke="url(#mRibbon)"
+    stroke-width="84"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Subtle highlight crest along top-right diagonal -->
+  <path
+    d="M 314 350 L 512 608"
+    fill="none"
+    stroke="#5EEAD4"
+    stroke-opacity="0.18"
+    stroke-width="84"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+
+  <!-- Active on-device AI core node in center V-notch -->
+  <circle cx="512" cy="408" r="56" fill="url(#nodeGlow)" />
+  <circle cx="512" cy="408" r="22" fill="url(#nodeCore)" />
+</svg>

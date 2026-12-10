@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Camera photos land here briefly before being copied into the chat. -->
+    <cache-path name="camera" path="camera/" />
+</paths>

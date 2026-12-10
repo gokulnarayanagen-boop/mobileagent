@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="55%">
+      <stop offset="0%" stop-color="#10161D" />
+      <stop offset="100%" stop-color="#0B1015" />
+    </radialGradient>
+    <linearGradient id="phoneStroke" x1="344" y1="252" x2="680" y2="772" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" />
+      <stop offset="50%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#14B8A6" />
+    </linearGradient>
+    <radialGradient id="sparkGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.24" />
+      <stop offset="60%" stop-color="#14B8A6" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#0E141A" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="sparkOuter" x1="416" y1="428" x2="608" y2="620" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" />
+      <stop offset="50%" stop-color="#2DD4BF" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+    <radialGradient id="sparkCore" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#E6FFFA" />
+      <stop offset="65%" stop-color="#99F6E4" />
+      <stop offset="100%" stop-color="#5EEAD4" />
+    </radialGradient>
+  </defs>
+
+  <!-- Full-bleed Midnight background -->
+  <rect width="1024" height="1024" fill="url(#bgGlow)" />
+
+  <!-- Minimal smartphone silhouette -->
+  <rect
+    x="344"
+    y="252"
+    width="336"
+    height="520"
+    rx="68"
+    ry="68"
+    fill="#141B23"
+    stroke="url(#phoneStroke)"
+    stroke-width="20"
+  />
+
+  <!-- Inner screen recessed surface -->
+  <rect
+    x="364"
+    y="272"
+    width="296"
+    height="480"
+    rx="50"
+    ry="50"
+    fill="#0E141A"
+  />
+
+  <!-- Top speaker pill -->
+  <rect x="476" y="302" width="72" height="14" rx="7" fill="#1C2530" />
+
+  <!-- Concentric AI pulse ring & soft glow -->
+  <circle cx="512" cy="524" r="136" fill="url(#sparkGlow)" />
+  <circle
+    cx="512"
+    cy="524"
+    r="112"
+    fill="none"
+    stroke="#2DD4BF"
+    stroke-opacity="0.45"
+    stroke-width="4"
+  />
+
+  <!-- Four-point AI spark -->
+  <path
+    d="M 512 428 Q 528 508 608 524 Q 528 540 512 620 Q 496 540 416 524 Q 496 508 512 428 Z"
+    fill="url(#sparkOuter)"
+  />
+  <path
+    d="M 512 472 Q 521 515 564 524 Q 521 533 512 576 Q 503 533 460 524 Q 503 515 512 472 Z"
+    fill="url(#sparkCore)"
+  />
+</svg>

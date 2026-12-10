@@ -1,0 +1,1425 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AppState, Share, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+import { ActivityLog } from './src/activity/ActivityLog';
+import { llamaEngine } from './src/llm/LlamaEngine';
+import { MemoryBank } from './src/memory/MemoryBank';
+import { NetSecrets, SECRET_BRAVE_KEY, SECRET_CLOUD_KEY } from './src/native/NetSecrets';
+import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
+import { Files, isCancel } from './src/native/Files';
+import {
+  backupFileName,
+  buildBackup,
+  chatToText,
+  mergeBackup,
+  parseBackup,
+  remindersToRestore,
+} from './src/storage/Backup';
+import { DEFAULT_WEB_SEARCH } from './src/web/WebSearch';
+import {
+  DeviceAgent,
+  type NativePermissionStatus,
+} from './src/native/DeviceAgent';
+import {
+  CURATED_GGUF_CATALOG,
+  isProjectorFile,
+  type DeviceMemoryInfo,
+  type LocalModelFile,
+  ModelManager,
+} from './src/native/ModelManager';
+import {
+  AppLaunch,
+  PlansNativeApi,
+  type LaunchPayload,
+} from './src/native/NativeBridges';
+import { PlansStore, useReminders } from './src/plans/PlansStore';
+import { TaskResults } from './src/plans/ScheduledTasks';
+import { formatTime, whenLabel } from './src/plans/timeParser';
+import {
+  clearPersistedState,
+  loadPersistedState,
+  savePersistedState,
+} from './src/storage/localStore';
+import type {
+  ActiveSheet,
+  ChatSession,
+  ModelItem,
+  PermissionItem,
+  PersonalizeTab,
+  ProactiveSummary,
+  RoutineItem,
+  RuntimeConfig,
+  ToolPolicyItem,
+  UserPreferences,
+  VoiceSettings,
+} from './src/types/ui';
+import { HistoryDrawer } from './src/ui/components/HistoryDrawer';
+import { A2UIGalleryModal } from './src/ui/screens/A2UIGalleryModal';
+import { AccessSheet } from './src/ui/screens/AccessSheet';
+import { ActivitySheet } from './src/ui/screens/ActivitySheet';
+import { AgentScreen } from './src/ui/screens/AgentScreen';
+import { ModelsSheet } from './src/ui/screens/ModelsSheet';
+import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
+import { PlansSheet } from './src/ui/screens/PlansSheet';
+import { ShortcutsSheet } from './src/ui/screens/ShortcutsSheet';
+import { VoiceSettingsSheet } from './src/ui/screens/VoiceSettingsSheet';
+import { colors } from './src/ui/theme';
+import { DEFAULT_VOICE_SETTINGS } from './src/voice/VoiceService';
+
+const OPENABLE_SHEETS: ActiveSheet[] = [
+  'personalize',
+  'models',
+  'access',
+  'gallery',
+  'plans',
+  'activity',
+  'voice',
+  'shortcuts',
+];
+
+/** The next reminder still to come in the next 12 hours, if any. */
+function nextReminderCard(): ProactiveSummary | null {
+  const now = Date.now();
+  const soon = PlansStore.all().filter(
+    r => !r.done && r.dueAt > now && r.dueAt - now < 12 * 3600000,
+  );
+  if (!soon.length) return null;
+  const first = soon[0];
+  const lines = [first.note ? `${first.title} · ${first.note}` : first.title];
+  if (soon.length > 1) {
+    lines.push(
+      `Then ${soon[1].title} at ${formatTime(soon[1].dueAt)}${
+        soon.length > 2 ? ` and ${soon.length - 2} more` : ''
+      }`,
+    );
+  }
+  return {
+    kind: 'plans',
+    title: `Next up at ${formatTime(first.dueAt)}`,
+    timeLabel: whenLabel(first.dueAt).split(' · ')[0],
+    lines,
+    actionLabel: 'See my day',
+    actionPrompt: "What's on my plan today?",
+    secondaryLabel: 'Open Plans',
+    secondarySheet: 'plans',
+  };
+}
+
+function buildModelsFromDisk(
+  diskFiles: LocalModelFile[],
+  loadedId: string | null,
+  prevModels: ModelItem[],
+): ModelItem[] {
+  const byFileName = new Map(diskFiles.map(f => [f.name.toLowerCase(), f]));
+  const prevById = new Map(prevModels.map(m => [m.id, m]));
+  const usedDiskNames = new Set<string>();
+
+  const curated: ModelItem[] = CURATED_GGUF_CATALOG.map(cat => {
+    const match = byFileName.get(cat.fileName.toLowerCase());
+    const prevVision = prevById.get(cat.id)?.vision;
+    const visionFile = cat.vision
+      ? byFileName.get(cat.vision.fileName.toLowerCase())
+      : undefined;
+    const vision: ModelItem['vision'] = cat.vision
+      ? {
+          ...cat.vision,
+          path: visionFile?.path,
+          // Keep showing progress while the add-on is still coming down.
+          progress: visionFile ? undefined : prevVision?.progress,
+        }
+      : undefined;
+    if (match) {
+      usedDiskNames.add(match.name.toLowerCase());
+      return {
+        id: cat.id,
+        name: cat.name,
+        fileName: match.name,
+        localPath: match.path,
+        family: cat.family,
+        quant: cat.quant,
+        sizeGb: Number((match.sizeBytes / 1024 ** 3).toFixed(2)) || cat.sizeGb,
+        minRamGb: cat.minRamGb,
+        recommended: cat.recommended,
+        description: cat.description,
+        status: loadedId === cat.id ? 'loaded' : 'installed',
+        downloadProgress: 1,
+        customUrl: cat.url,
+        vision,
+      };
+    }
+
+    const existing = prevById.get(cat.id);
+    if (existing?.status === 'downloading') {
+      return {
+        ...existing,
+        fileName: cat.fileName,
+        customUrl: cat.url,
+        vision,
+      };
+    }
+
+    return {
+      id: cat.id,
+      name: cat.name,
+      fileName: cat.fileName,
+      family: cat.family,
+      quant: cat.quant,
+      sizeGb: cat.sizeGb,
+      minRamGb: cat.minRamGb,
+      recommended: cat.recommended,
+      description: cat.description,
+      status: 'available',
+      downloadProgress: 0,
+      customUrl: cat.url,
+      vision,
+    };
+  });
+
+  const extras: ModelItem[] = diskFiles
+    .filter(f => !usedDiskNames.has(f.name.toLowerCase()) && !isProjectorFile(f.name))
+    .map(f => {
+      const id = `local_${f.name}`;
+      return {
+        id,
+        name: f.name.replace(/\.gguf$/i, ''),
+        fileName: f.name,
+        localPath: f.path,
+        family: 'Imported',
+        quant: 'GGUF',
+        sizeGb: Number((f.sizeBytes / 1024 ** 3).toFixed(2)) || 1.0,
+        minRamGb: 4,
+        description: 'Local GGUF file stored on device.',
+        status: loadedId === id ? 'loaded' : 'installed',
+        downloadProgress: 1,
+      };
+    });
+
+  return [...extras, ...curated];
+}
+
+function mapPermissionsToItems(
+  status: NativePermissionStatus,
+): PermissionItem[] {
+  return [
+    {
+      id: 'sms_contacts',
+      title: 'Messages & contacts',
+      subtitle: 'Read and send SMS, look up names',
+      kind: 'runtime',
+      enabled: status.smsRead && status.smsSend && status.contacts,
+      capabilities: ['read_sms', 'search_contacts', 'send_sms'],
+    },
+    {
+      id: 'phone_calls',
+      title: 'Phone calls',
+      subtitle: 'Place calls after you confirm',
+      kind: 'runtime',
+      enabled: status.callPhone,
+      capabilities: ['make_call'],
+    },
+    {
+      id: 'microphone',
+      title: 'Microphone',
+      subtitle: 'Talk to it instead of typing',
+      kind: 'runtime',
+      enabled: status.recordAudio,
+      capabilities: ['voice'],
+    },
+    {
+      id: 'calendar',
+      title: 'Calendar',
+      subtitle: 'See and add events in Plans',
+      kind: 'runtime',
+      enabled: !!status.calendar,
+      capabilities: ['get_calendar_events', 'add_calendar_event'],
+    },
+    {
+      id: 'notif_listener',
+      title: 'App notifications',
+      subtitle: 'Sum up WhatsApp, Telegram and email',
+      kind: 'system_service',
+      enabled: status.notificationListener,
+      capabilities: ['get_recent_notifications', 'reply_to_notification'],
+    },
+    {
+      id: 'accessibility',
+      title: 'Screen reader & taps',
+      subtitle: 'Read the screen, tap in other apps',
+      kind: 'system_service',
+      enabled: status.accessibility,
+      capabilities: ['read_screen_text', 'perform_ui_action'],
+    },
+    {
+      id: 'overlay',
+      title: 'Floating overlay',
+      subtitle: 'Stop button and bubble over other apps',
+      kind: 'system_service',
+      enabled: status.overlay,
+      capabilities: ['floating_orb', 'emergency_stop'],
+    },
+  ];
+}
+
+/** Runtime permission groups the native side knows how to request. */
+const RUNTIME_PERMISSION_KEYS: Record<string, string> = {
+  sms_contacts: 'sms_contacts',
+  phone_calls: 'phone_calls',
+  microphone: 'record_audio',
+  calendar: 'calendar',
+};
+
+const INITIAL_POLICIES: ToolPolicyItem[] = [
+  {
+    name: 'send_sms',
+    label: 'Sending messages',
+    category: 'Messaging',
+    requireApproval: true,
+  },
+  {
+    name: 'reply_to_notification',
+    label: 'Replying to notifications',
+    category: 'Messaging',
+    requireApproval: true,
+  },
+  {
+    name: 'make_call',
+    label: 'Placing phone calls',
+    category: 'Phone',
+    requireApproval: true,
+  },
+  {
+    name: 'perform_ui_action',
+    label: 'Tapping inside other apps',
+    category: 'Automation',
+    requireApproval: true,
+  },
+  {
+    name: 'set_volume',
+    label: 'Changing system volume',
+    category: 'Controls',
+    requireApproval: false,
+  },
+  {
+    name: 'web_search',
+    label: 'Searching the web',
+    category: 'Internet',
+    requireApproval: false,
+  },
+];
+
+const BUILT_IN_ROUTINES: RoutineItem[] = [
+  {
+    id: 'assistant',
+    name: 'Assistant',
+    subtitle: 'General on-device help across apps & settings',
+    instructions: 'Be helpful, accurate, and ask before external actions.',
+    samplePrompt: '',
+    builtIn: true,
+  },
+  {
+    id: 'morning_brief',
+    name: 'Morning Brief',
+    subtitle: 'Overnight messages, battery & priority reply',
+    instructions: 'Summarize battery, urgent alerts, and pending replies.',
+    samplePrompt: 'Give me my Morning Brief',
+    builtIn: true,
+  },
+  {
+    id: 'focus_mode',
+    name: 'Focus Mode',
+    subtitle: 'Do Not Disturb, timer & low distraction',
+    instructions: 'Prioritize Do Not Disturb and focus timer setup.',
+    samplePrompt: 'Check phone controls and set a 25 minute focus timer',
+    builtIn: true,
+  },
+  {
+    id: 'quick_responder',
+    name: 'Quick Responder',
+    subtitle: 'Draft crisp replies to recent threads',
+    instructions: 'Keep drafted messages under 2 sentences.',
+    samplePrompt: 'Summarize my unread messages',
+    builtIn: true,
+  },
+];
+
+function createInitialPreferences(): UserPreferences {
+  return {
+    displayName: 'Gokul',
+    customInstructions:
+      'Keep replies warm and brief. Always ask before sending messages to family.',
+    responseStyle: 'natural',
+    memoryEnabled: true,
+    memories: [
+      {
+        id: 'mem_1',
+        text: 'Prefer WhatsApp over SMS for family contacts',
+        createdAt: Date.now() - 86400000,
+      },
+      {
+        id: 'mem_2',
+        text: 'Quiet mode means media volume 25% and Do Not Disturb on',
+        createdAt: Date.now() - 43200000,
+      },
+    ],
+    activeRoutineId: 'assistant',
+    routines: BUILT_IN_ROUTINES,
+  };
+}
+
+function createEmptySession(temporary = false): ChatSession {
+  return {
+    id: `chat_${Date.now()}`,
+    title: temporary ? 'Temporary chat' : 'New chat',
+    ...(temporary ? { temporary: true } : null),
+    updatedAt: Date.now(),
+    group: 'Today',
+    messages: [],
+    surfaces: {},
+  };
+}
+
+const DEFAULT_PROACTIVE: ProactiveSummary = {
+  kind: 'ready',
+  title: 'Ready on your phone',
+  lines: [
+    'Check unread notifications, SMS, battery, or control apps locally.',
+  ],
+  actionLabel: 'Open controls',
+  actionPrompt: 'Check battery and device controls',
+};
+
+function AppShell() {
+  const insets = useSafeAreaInsets();
+  const [hydrated, setHydrated] = useState(false);
+  const [sessions, setSessions] = useState<ChatSession[]>(() => [
+    createEmptySession(),
+  ]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(
+    () => sessions[0].id,
+  );
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [activeSheet, setActiveSheet] = useState<ActiveSheet>('none');
+  const [personalizeTab, setPersonalizeTab] =
+    useState<PersonalizeTab>('profile');
+  const [preferences, setPreferences] = useState<UserPreferences>(() =>
+    createInitialPreferences(),
+  );
+  const [models, setModels] = useState<ModelItem[]>(() =>
+    buildModelsFromDisk([], null, []),
+  );
+  const [loadedModelId, setLoadedModelId] = useState<string | null>(null);
+  const [loadingModelId, setLoadingModelId] = useState<string | null>(null);
+  const [loadProgress, setLoadProgress] = useState(0);
+  const [memoryInfo, setMemoryInfo] = useState<DeviceMemoryInfo | null>(null);
+  const [runtimeConfig, setRuntimeConfig] = useState<RuntimeConfig>({
+    contextLength: 4096,
+    threads: 4,
+    temperature: 0.2,
+    gpuOffload: false,
+  });
+  const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
+    mapPermissionsToItems({
+      smsRead: false,
+      smsSend: false,
+      contacts: false,
+      callPhone: false,
+      recordAudio: false,
+      postNotifications: false,
+      notificationListener: false,
+      accessibility: false,
+      overlay: false,
+      writeSettings: false,
+    }),
+  );
+  const [toolPolicies, setToolPolicies] =
+    useState<ToolPolicyItem[]>(INITIAL_POLICIES);
+  const [proactiveSummary, setProactiveSummary] =
+    useState<ProactiveSummary>(DEFAULT_PROACTIVE);
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(
+    DEFAULT_VOICE_SETTINGS,
+  );
+  const [plansFocusAdd, setPlansFocusAdd] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState<{
+    id: string;
+    text: string;
+  } | null>(null);
+  const reminders = useReminders();
+
+  const loadedModelIdRef = useRef<string | null>(null);
+  loadedModelIdRef.current = loadedModelId;
+
+  const refreshNativeState = useCallback(async () => {
+    try {
+      const [mem, diskFiles, permStatus] = await Promise.all([
+        ModelManager.getDeviceMemoryInfo(),
+        ModelManager.listModels(),
+        DeviceAgent.getPermissionStatus(),
+      ]);
+
+      setMemoryInfo(mem);
+      setModels(prev =>
+        buildModelsFromDisk(diskFiles, loadedModelIdRef.current, prev),
+      );
+      setPermissions(mapPermissionsToItems(permStatus));
+
+      // Build live proactive card from real phone state
+      const notifications = permStatus.notificationListener
+        ? await DeviceAgent.getRecentNotifications(undefined, 5).catch(() => [])
+        : [];
+      const smsList = permStatus.smsRead
+        ? await DeviceAgent.readSms(3).catch(() => [])
+        : [];
+      const devStatus = DeviceAgent.isAvailable()
+        ? await DeviceAgent.getDeviceStatus().catch(() => null)
+        : null;
+
+      await PlansStore.refresh();
+      const plansCard = nextReminderCard();
+
+      if (notifications.length > 0 || smsList.length > 0) {
+        const lines: string[] = [];
+        for (const n of notifications.slice(0, 2)) {
+          lines.push(`${n.title} · ${n.text || n.appName}`);
+        }
+        if (lines.length < 2 && smsList.length > 0) {
+          const s = smsList[0];
+          lines.push(`${s.contactName || s.address} · ${s.body}`);
+        }
+        const total = notifications.length + smsList.length;
+        setProactiveSummary({
+          kind: 'messages',
+          title: `${total} recent ${total === 1 ? 'message' : 'messages'}`,
+          timeLabel: 'Live',
+          lines,
+          actionLabel: 'Catch me up',
+          actionPrompt: 'Summarize my unread messages',
+        });
+      } else if (plansCard) {
+        setProactiveSummary(plansCard);
+      } else if (devStatus) {
+        // Storage is what people mean by "free"; RAM looks low by design on
+        // Android (recent apps stay cached), so it lives in AI models instead.
+        const freeDiskGb = mem ? Math.round(mem.freeDiskBytes / 1024 ** 3) : null;
+        setProactiveSummary({
+          kind: 'device',
+          title:
+            freeDiskGb !== null
+              ? `Battery ${devStatus.batteryPct}% · ${freeDiskGb} GB free space`
+              : `Battery ${devStatus.batteryPct}%${devStatus.isCharging ? ' · charging' : ''}`,
+          timeLabel: devStatus.networkType,
+          lines: [
+            permStatus.notificationListener
+              ? 'You’re all caught up. No unread alerts.'
+              : 'Turn on notification access so I can catch you up on WhatsApp and other apps.',
+          ],
+          actionLabel: 'Open controls',
+          actionPrompt: 'Check battery and device controls',
+          ...(permStatus.notificationListener
+            ? {}
+            : {
+                secondaryLabel: 'Set up alerts',
+                secondarySheet: 'access' as ActiveSheet,
+              }),
+        });
+      }
+    } catch {
+      // Safe fallback in non-Android test environments
+    }
+  }, []);
+
+  // Hydrate persisted state + native device state
+  useEffect(() => {
+    let mounted = true;
+    loadPersistedState().then(saved => {
+      if (!mounted) return;
+      if (saved) {
+        if (saved.sessions && saved.sessions.length > 0) {
+          setSessions(saved.sessions);
+          const empty = saved.sessions.find(s => s.messages.length === 0);
+          setActiveSessionId(empty ? empty.id : saved.sessions[0].id);
+        }
+        if (saved.preferences) {
+          setPreferences(prev => ({
+            ...prev,
+            ...saved.preferences,
+            routines:
+              saved.preferences?.routines &&
+              saved.preferences.routines.length > 0
+                ? saved.preferences.routines
+                : prev.routines,
+          }));
+        }
+        if (saved.runtimeConfig) {
+          setRuntimeConfig(saved.runtimeConfig);
+        }
+        if (saved.toolPolicies) {
+          const savedPolicies = saved.toolPolicies;
+          // Newer switches (e.g. web search) join older saved lists.
+          setToolPolicies([
+            ...savedPolicies,
+            ...INITIAL_POLICIES.filter(p => !savedPolicies.some(x => x.name === p.name)),
+          ]);
+        }
+        if (saved.voiceSettings) {
+          setVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, ...saved.voiceSettings });
+        }
+      }
+      setHydrated(true);
+    });
+
+    ActivityLog.hydrate();
+    refreshNativeState();
+    return () => {
+      mounted = false;
+    };
+  }, [refreshNativeState]);
+
+  // Refresh permissions/notifications when returning from Android Settings
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') {
+        refreshNativeState();
+      }
+    });
+    return () => sub.remove();
+  }, [refreshNativeState]);
+
+  // Subscribe to real GGUF download progress events
+  useEffect(() => {
+    const unsub = ModelManager.subscribeDownloadProgress(ev => {
+      setModels(prev =>
+        prev.map(m => {
+          if (m.vision && m.vision.fileName === ev.fileName) {
+            const progress =
+              ev.status === 'downloading' ? Math.max(0.01, ev.progress) : undefined;
+            return { ...m, vision: { ...m.vision, progress } };
+          }
+          if (m.fileName !== ev.fileName) return m;
+          if (ev.status === 'downloading') {
+            return {
+              ...m,
+              status: 'downloading',
+              downloadProgress: ev.progress,
+            };
+          }
+          if (ev.status === 'cancelled' || ev.status === 'error') {
+            return { ...m, status: 'available', downloadProgress: 0 };
+          }
+          return m;
+        }),
+      );
+      if (ev.status === 'completed') {
+        refreshNativeState();
+      }
+    });
+    return unsub;
+  }, [refreshNativeState]);
+
+  // Debounced persistence
+  useEffect(() => {
+    if (!hydrated) return;
+    const handle = setTimeout(() => {
+      // Temporary chats are never written to storage.
+      const kept = sessions.filter(s => !s.temporary);
+      savePersistedState({
+        sessions: kept.length > 0 ? kept : [createEmptySession()],
+        activeSessionId: kept.some(s => s.id === activeSessionId)
+          ? activeSessionId
+          : kept[0]?.id ?? '',
+        preferences,
+        runtimeConfig,
+        toolPolicies,
+        voiceSettings,
+      });
+    }, 350);
+    return () => clearTimeout(handle);
+  }, [
+    hydrated,
+    sessions,
+    activeSessionId,
+    preferences,
+    runtimeConfig,
+    toolPolicies,
+    voiceSettings,
+  ]);
+
+  // Reminders change from notifications (Done / Snooze) and after reboots.
+  useEffect(() => PlansNativeApi.subscribe(() => PlansStore.refresh()), []);
+
+  const activeSession = useMemo(
+    () => sessions.find(s => s.id === activeSessionId) ?? sessions[0],
+    [activeSessionId, sessions],
+  );
+
+  const handleUpdateSession = useCallback(
+    (sessionId: string, updater: (prev: ChatSession) => ChatSession) => {
+      setSessions(prev =>
+        prev.map(s => (s.id === sessionId ? updater(s) : s)),
+      );
+    },
+    [],
+  );
+
+  const handleNewChat = useCallback(() => {
+    const existingEmpty = sessions.find(s => s.messages.length === 0 && !s.temporary);
+    if (existingEmpty) {
+      setActiveSessionId(existingEmpty.id);
+      return;
+    }
+    const fresh = createEmptySession();
+    setSessions(prev => [fresh, ...prev]);
+    setActiveSessionId(fresh.id);
+  }, [sessions]);
+
+  /** A chat that is never saved and uses no memory (like incognito). */
+  const handleNewTemporaryChat = useCallback(() => {
+    const fresh = createEmptySession(true);
+    setSessions(prev => [fresh, ...prev.filter(s => !s.temporary)]);
+    setActiveSessionId(fresh.id);
+  }, []);
+
+  // Leaving a temporary chat throws it away.
+  useEffect(() => {
+    setSessions(prev =>
+      prev.some(s => s.temporary && s.id !== activeSessionId)
+        ? prev.filter(s => !s.temporary || s.id === activeSessionId)
+        : prev,
+    );
+  }, [activeSessionId]);
+
+  const drawerSessions = useMemo(() => sessions.filter(s => !s.temporary), [sessions]);
+
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+
+  // Lets the agent save / forget memories and search earlier chats. The refs
+  // are updated straight away so two saves in one turn see each other.
+  useEffect(
+    () =>
+      MemoryBank.attach({
+        isEnabled: () => preferencesRef.current.memoryEnabled,
+        list: () => preferencesRef.current.memories,
+        add: item => {
+          const p = preferencesRef.current;
+          preferencesRef.current = { ...p, memories: [item, ...p.memories] };
+          setPreferences(prev =>
+            prev.memories.some(m => m.id === item.id)
+              ? prev
+              : { ...prev, memories: [item, ...prev.memories] },
+          );
+        },
+        remove: id => {
+          const p = preferencesRef.current;
+          preferencesRef.current = {
+            ...p,
+            memories: p.memories.filter(m => m.id !== id),
+          };
+          setPreferences(prev => ({
+            ...prev,
+            memories: prev.memories.filter(m => m.id !== id),
+          }));
+        },
+        sessions: () => sessionsRef.current.filter(s => !s.temporary),
+        activeSessionId: () => activeSessionIdRef.current,
+      }),
+    [],
+  );
+
+  /** Switch to an empty chat (reusing one if it exists) for a handed-over prompt. */
+  const openFreshChat = useCallback(() => {
+    const existingEmpty = sessionsRef.current.find(
+      s => s.messages.length === 0 && !s.temporary,
+    );
+    if (existingEmpty) {
+      setActiveSessionId(existingEmpty.id);
+      return;
+    }
+    const fresh = createEmptySession();
+    setSessions(prev => [fresh, ...prev]);
+    setActiveSessionId(fresh.id);
+  }, []);
+
+  /** Answers from scheduled tasks become chats of their own. */
+  const addTaskSessions = useCallback((list: ChatSession[]) => {
+    if (!list.length) return;
+    setSessions(prev => {
+      const known = new Set(prev.map(s => s.id));
+      const fresh = list.filter(s => !known.has(s.id)).reverse();
+      return fresh.length ? [...fresh, ...prev] : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    TaskResults.takePending().then(addTaskSessions);
+    const detach = TaskResults.attach(s => addTaskSessions([s]));
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') TaskResults.takePending().then(addTaskSessions);
+    });
+    return () => {
+      detach();
+      sub.remove();
+    };
+  }, [addTaskSessions, hydrated]);
+
+  const handleLaunch = useCallback(
+    (payload: LaunchPayload | null) => {
+      if (!payload) return;
+      const prompt = payload.prompt?.trim();
+      const sheet = payload.openSheet;
+      setDrawerOpen(false);
+      if (payload.openSession) {
+        // A scheduled task's notification: open its answer.
+        const id = payload.openSession;
+        setActiveSheet('none');
+        TaskResults.takePending().then(list => {
+          addTaskSessions(list);
+          setActiveSessionId(id);
+        });
+        return;
+      }
+      if (sheet === 'remember') {
+        if (prompt) {
+          setPreferences(prev => ({
+            ...prev,
+            memories: [
+              { id: `mem_${Date.now()}`, text: prompt, createdAt: Date.now() },
+              ...prev.memories,
+            ],
+          }));
+        }
+        setPersonalizeTab('memory');
+        setActiveSheet('personalize');
+        return;
+      }
+      if (prompt) {
+        setActiveSheet('none');
+        openFreshChat();
+        setPendingPrompt({ id: `launch_${Date.now()}`, text: prompt });
+      }
+      if (sheet && OPENABLE_SHEETS.includes(sheet as ActiveSheet)) {
+        if (sheet === 'plans') PlansStore.refresh();
+        setActiveSheet(sheet as ActiveSheet);
+      }
+    },
+    [addTaskSessions, openFreshChat],
+  );
+
+  // Prompts and sheets handed over by the assist panel, the share menu
+  // and reminder notifications. Waits for saved chats so nothing is lost.
+  useEffect(() => {
+    if (!hydrated) return;
+    AppLaunch.consumeLaunchIntent().then(handleLaunch).catch(() => {});
+    return AppLaunch.subscribe(() => {
+      AppLaunch.consumeLaunchIntent().then(handleLaunch).catch(() => {});
+    });
+  }, [handleLaunch, hydrated]);
+
+  const handleOpenSheet = useCallback(
+    (sheet: ActiveSheet, opts?: { add?: boolean }) => {
+      setPlansFocusAdd(sheet === 'plans' && !!opts?.add);
+      setDrawerOpen(false);
+      setActiveSheet(sheet);
+    },
+    [],
+  );
+
+  const handleTogglePinSession = useCallback((sessionId: string) => {
+    setSessions(prev =>
+      prev.map(s => (s.id === sessionId ? { ...s, pinned: !s.pinned } : s)),
+    );
+  }, []);
+
+  const handleRenameSession = useCallback(
+    (sessionId: string, newTitle: string) => {
+      setSessions(prev =>
+        prev.map(s => (s.id === sessionId ? { ...s, title: newTitle } : s)),
+      );
+    },
+    [],
+  );
+
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      setSessions(prev => {
+        const remaining = prev.filter(s => s.id !== sessionId);
+        if (remaining.length === 0) {
+          const fallback = createEmptySession();
+          setActiveSessionId(fallback.id);
+          return [fallback];
+        }
+        if (sessionId === activeSessionId) {
+          setActiveSessionId(remaining[0].id);
+        }
+        return remaining;
+      });
+    },
+    [activeSessionId],
+  );
+
+  const handleShareSession = useCallback(
+    (sessionId: string) => {
+      const target = sessions.find(s => s.id === sessionId);
+      if (!target || target.messages.length === 0) return;
+      Share.share({
+        title: target.title,
+        message: chatToText(target, { userName: preferences.displayName }),
+      }).catch(() => undefined);
+    },
+    [preferences.displayName, sessions],
+  );
+
+  const handleExportBackup = useCallback(async () => {
+    if (!Files.isAvailable()) {
+      Alert.alert('Backup', 'Saving a backup works on the phone.');
+      return;
+    }
+    const backup = buildBackup({
+      sessions,
+      preferences,
+      runtimeConfig,
+      toolPolicies,
+      voiceSettings,
+      reminders: PlansStore.all(),
+    });
+    try {
+      await Files.saveTextDocument(
+        backupFileName(),
+        'application/json',
+        JSON.stringify(backup),
+      );
+      const chats = backup.data.sessions.length;
+      const mems = backup.data.preferences.memories.length;
+      Alert.alert(
+        'Backup saved',
+        `${chats} ${chats === 1 ? 'chat' : 'chats'} and ${mems} ${mems === 1 ? 'memory' : 'memories'} are in the file. Keep it somewhere safe: anyone with the file can read your chats.`,
+      );
+    } catch (e) {
+      if (!isCancel(e)) {
+        Alert.alert('Couldn’t save the backup', (e as Error)?.message ?? 'Try again.');
+      }
+    }
+  }, [preferences, runtimeConfig, sessions, toolPolicies, voiceSettings]);
+
+  const handleRestoreBackup = useCallback(async () => {
+    if (!Files.isAvailable()) return;
+    let picked: { name: string; text: string };
+    try {
+      picked = await Files.openTextDocument([
+        'application/json',
+        'text/plain',
+        'application/octet-stream',
+      ]);
+    } catch (e) {
+      if (!isCancel(e)) {
+        Alert.alert('Couldn’t open the file', (e as Error)?.message ?? 'Try again.');
+      }
+      return;
+    }
+    const parsed = parseBackup(picked.text);
+    if (!parsed.ok) {
+      Alert.alert('Couldn’t restore', parsed.error);
+      return;
+    }
+    const { backup } = parsed;
+    const merged = mergeBackup(
+      { sessions: sessions.filter(s => !s.temporary), preferences },
+      backup,
+    );
+    setSessions(prev => [...prev.filter(s => s.temporary), ...merged.sessions]);
+    setPreferences(merged.preferences);
+    if (backup.data.voiceSettings) {
+      setVoiceSettings({ ...DEFAULT_VOICE_SETTINGS, ...backup.data.voiceSettings });
+    }
+    if (backup.data.toolPolicies?.length) {
+      const restored = backup.data.toolPolicies;
+      setToolPolicies(prev =>
+        prev.map(p => {
+          const r = restored.find(x => x.name === p.name);
+          return r ? { ...p, requireApproval: r.requireApproval } : p;
+        }),
+      );
+    }
+    let plans = 0;
+    for (const r of remindersToRestore(backup, PlansStore.all())) {
+      try {
+        await PlansStore.add({
+          title: r.title,
+          dueAt: r.dueAt,
+          note: r.note,
+          repeat: r.repeat,
+          prompt: r.prompt,
+        });
+        plans += 1;
+      } catch {
+        // skip one that can't be scheduled
+      }
+    }
+    const { chats, memories, routines } = merged.summary;
+    const parts = [
+      `${chats} ${chats === 1 ? 'chat' : 'chats'}`,
+      `${memories} ${memories === 1 ? 'memory' : 'memories'}`,
+    ];
+    if (routines) parts.push(`${routines} ${routines === 1 ? 'routine' : 'routines'}`);
+    if (plans) parts.push(`${plans} ${plans === 1 ? 'reminder' : 'reminders'}`);
+    const keys =
+      backup.data.preferences.webSearch?.provider === 'brave' ||
+      (backup.data.preferences.cloud && backup.data.preferences.cloud.mode !== 'off')
+        ? ' Keys aren’t in backups: add them again in settings.'
+        : '';
+    Alert.alert('Backup restored', `Added ${parts.join(', ')}.${keys}`);
+  }, [preferences, sessions]);
+
+  const handleResetDemoData = useCallback(async () => {
+    await clearPersistedState();
+    const fresh = createEmptySession();
+    setSessions([fresh]);
+    setActiveSessionId(fresh.id);
+    setPreferences(createInitialPreferences());
+    setToolPolicies(INITIAL_POLICIES);
+    setActiveSheet('none');
+  }, []);
+
+  const startDownload = useCallback(
+    (modelId: string) => {
+      const target = models.find(m => m.id === modelId);
+      if (!target?.customUrl || !target.fileName) return;
+      setModels(prev =>
+        prev.map(m =>
+          m.id === modelId
+            ? { ...m, status: 'downloading', downloadProgress: 0.01 }
+            : m,
+        ),
+      );
+      const vision = target.vision;
+      ModelManager.downloadModel(target.customUrl, target.fileName)
+        .then(() => {
+          // The photo add-on comes right after the model itself.
+          if (vision && !vision.path) {
+            return ModelManager.downloadModel(vision.url, vision.fileName).then(
+              () => undefined,
+            );
+          }
+          return undefined;
+        })
+        .catch(() => undefined)
+        .finally(() => refreshNativeState());
+    },
+    [models, refreshNativeState],
+  );
+
+  const downloadVision = useCallback(
+    (modelId: string) => {
+      const vision = models.find(m => m.id === modelId)?.vision;
+      if (!vision || vision.path) return;
+      setModels(prev =>
+        prev.map(m =>
+          m.id === modelId && m.vision
+            ? { ...m, vision: { ...m.vision, progress: 0.01 } }
+            : m,
+        ),
+      );
+      ModelManager.downloadModel(vision.url, vision.fileName)
+        .catch(() => undefined)
+        .finally(() => refreshNativeState());
+    },
+    [models, refreshNativeState],
+  );
+
+  const cancelDownload = useCallback(
+    (modelId: string) => {
+      const target = models.find(m => m.id === modelId);
+      if (!target?.fileName) return;
+      const visionName =
+        target.vision && target.vision.progress != null ? target.vision.fileName : null;
+      Promise.all([
+        ModelManager.cancelDownload(target.fileName),
+        visionName ? ModelManager.cancelDownload(visionName) : Promise.resolve(true),
+      ]).finally(() => refreshNativeState());
+    },
+    [models, refreshNativeState],
+  );
+
+  const loadModel = useCallback(
+    async (modelId: string) => {
+      const target = models.find(m => m.id === modelId);
+      if (!target?.localPath) return;
+      setLoadingModelId(modelId);
+      setLoadProgress(0);
+      try {
+        await llamaEngine.loadModel(
+          target.localPath,
+          runtimeConfig,
+          progress => setLoadProgress(progress / 100),
+          { mmprojPath: target.vision?.path },
+        );
+        setLoadedModelId(modelId);
+        setModels(prev =>
+          prev.map(m => {
+            if (m.id === modelId) return { ...m, status: 'loaded' };
+            if (m.status === 'loaded') return { ...m, status: 'installed' };
+            return m;
+          }),
+        );
+      } catch {
+        setLoadedModelId(null);
+      } finally {
+        setLoadingModelId(null);
+        setLoadProgress(0);
+      }
+    },
+    [models, runtimeConfig],
+  );
+
+  const unloadModel = useCallback(async () => {
+    await llamaEngine.unloadModel();
+    setLoadedModelId(null);
+    setModels(prev =>
+      prev.map(m =>
+        m.status === 'loaded' ? { ...m, status: 'installed' } : m,
+      ),
+    );
+  }, []);
+
+  const deleteModel = useCallback(
+    async (modelId: string) => {
+      const target = models.find(m => m.id === modelId);
+      if (loadedModelId === modelId) {
+        await unloadModel();
+      }
+      if (target?.fileName) {
+        await ModelManager.deleteModel(target.fileName);
+      }
+      if (target?.vision?.path) {
+        await ModelManager.deleteModel(target.vision.fileName);
+      }
+      refreshNativeState();
+    },
+    [loadedModelId, models, refreshNativeState, unloadModel],
+  );
+
+  const importLocalModel = useCallback(async () => {
+    try {
+      await ModelManager.importLocalModel();
+      refreshNativeState();
+    } catch {
+      // Cancelled or error
+    }
+  }, [refreshNativeState]);
+
+  const addCustomModel = useCallback(
+    (name: string, url: string) => {
+      const fileName =
+        url.split('/').pop()?.split('?')[0] ||
+        `${name.replace(/\s+/g, '-')}.gguf`;
+      const id = `custom_${Date.now()}`;
+      setModels(prev => [
+        {
+          id,
+          name,
+          fileName,
+          family: 'Custom',
+          quant: 'GGUF',
+          sizeGb: 2.0,
+          minRamGb: 6,
+          description: `Source: ${url}`,
+          status: 'downloading',
+          downloadProgress: 0.01,
+          customUrl: url,
+        },
+        ...prev,
+      ]);
+      ModelManager.downloadModel(url, fileName).finally(() =>
+        refreshNativeState(),
+      );
+    },
+    [refreshNativeState],
+  );
+
+  const handleTogglePermission = useCallback(
+    async (id: string) => {
+      const runtimeKey = RUNTIME_PERMISSION_KEYS[id];
+      if (runtimeKey) {
+        const already = permissions.find(p => p.id === id)?.enabled;
+        if (already) {
+          // Android only lets people take a permission back in Settings.
+          await DeviceAgent.openSystemSetting('app_details');
+          return;
+        }
+        const startedAt = Date.now();
+        const status = await DeviceAgent.requestRuntimePermissions([runtimeKey]);
+        const items = mapPermissionsToItems(status);
+        setPermissions(items);
+        // No dialog appeared (asked too often before): send them to Settings.
+        if (!items.find(p => p.id === id)?.enabled && Date.now() - startedAt < 350) {
+          await DeviceAgent.openSystemSetting('app_details');
+        }
+        refreshNativeState();
+        return;
+      }
+      if (id === 'notif_listener') {
+        await DeviceAgent.openSystemSetting('notification_listener');
+      } else if (id === 'accessibility') {
+        await DeviceAgent.openSystemSetting('accessibility');
+      } else if (id === 'overlay') {
+        await DeviceAgent.openSystemSetting('overlay');
+      }
+    },
+    [permissions, refreshNativeState],
+  );
+
+  const handleEnableAllPermissions = useCallback(async () => {
+    const status = await DeviceAgent.requestRuntimePermissions();
+    setPermissions(mapPermissionsToItems(status));
+    refreshNativeState();
+  }, [refreshNativeState]);
+
+  const loadedModel = models.find(m => m.id === loadedModelId) ?? null;
+  const permissionsReadyCount = permissions.filter(p => p.enabled).length;
+  const endOfToday = new Date();
+  endOfToday.setHours(23, 59, 59, 999);
+  const plansLeftToday = reminders.filter(
+    r => !r.done && r.dueAt >= Date.now() && r.dueAt <= endOfToday.getTime(),
+  ).length;
+  const closeSheet = () => setActiveSheet('none');
+
+  return (
+    <View style={[styles.container, { paddingTop: insets.top }]}>
+      <AgentScreen
+        session={activeSession}
+        preferences={preferences}
+        runtimeConfig={runtimeConfig}
+        toolPolicies={toolPolicies}
+        proactiveSummary={proactiveSummary}
+        loadedModelName={loadedModel ? loadedModel.name : null}
+        bottomInset={insets.bottom}
+        onUpdateSession={handleUpdateSession}
+        onOpenDrawer={() => setDrawerOpen(true)}
+        onNewChat={handleNewChat}
+        onOpenModels={() => setActiveSheet('models')}
+        onOpenPersonalize={tab => {
+          setPersonalizeTab(tab ?? 'profile');
+          setActiveSheet('personalize');
+        }}
+        onOpenGallery={() => setActiveSheet('gallery')}
+        onSelectStyle={responseStyle =>
+          setPreferences(prev => ({ ...prev, responseStyle }))
+        }
+        onSelectRoutine={activeRoutineId =>
+          setPreferences(prev => ({ ...prev, activeRoutineId }))
+        }
+        onOpenSheet={handleOpenSheet}
+        onNewTemporaryChat={handleNewTemporaryChat}
+        voiceSettings={voiceSettings}
+        pendingPrompt={pendingPrompt}
+        onPendingPromptConsumed={() => setPendingPrompt(null)}
+      />
+
+      <HistoryDrawer
+        visible={drawerOpen}
+        topInset={insets.top}
+        bottomInset={insets.bottom}
+        sessions={drawerSessions}
+        activeSessionId={activeSession.id}
+        preferences={preferences}
+        loadedModelName={loadedModel ? loadedModel.name : null}
+        permissionsReadyCount={permissionsReadyCount}
+        permissionsTotalCount={permissions.length}
+        plansLeftToday={plansLeftToday}
+        onOpenSheet={handleOpenSheet}
+        onClose={() => setDrawerOpen(false)}
+        onSelectSession={setActiveSessionId}
+        onTogglePinSession={handleTogglePinSession}
+        onRenameSession={handleRenameSession}
+        onDeleteSession={handleDeleteSession}
+        onShareSession={handleShareSession}
+        onNewChat={handleNewChat}
+        onOpenPersonalize={() => {
+          setPersonalizeTab('profile');
+          setActiveSheet('personalize');
+        }}
+        onOpenModels={() => setActiveSheet('models')}
+        onOpenAccess={() => setActiveSheet('access')}
+      />
+
+      <PersonalizationSheet
+        visible={activeSheet === 'personalize'}
+        initialTab={personalizeTab}
+        preferences={preferences}
+        onUpdatePreferences={next =>
+          setPreferences(prev => ({ ...prev, ...next }))
+        }
+        onAddMemory={text =>
+          setPreferences(prev => ({
+            ...prev,
+            memories: [
+              { id: `mem_${Date.now()}`, text, createdAt: Date.now() },
+              ...prev.memories,
+            ],
+          }))
+        }
+        onDeleteMemory={id =>
+          setPreferences(prev => ({
+            ...prev,
+            memories: prev.memories.filter(m => m.id !== id),
+          }))
+        }
+        onAddRoutine={routine => {
+          const newId = `routine_${Date.now()}`;
+          setPreferences(prev => ({
+            ...prev,
+            activeRoutineId: newId,
+            routines: [...prev.routines, { ...routine, id: newId }],
+          }));
+        }}
+        onDeleteRoutine={id =>
+          setPreferences(prev => ({
+            ...prev,
+            activeRoutineId:
+              prev.activeRoutineId === id ? 'assistant' : prev.activeRoutineId,
+            routines: prev.routines.filter(r => r.id !== id),
+          }))
+        }
+        onRunRoutine={routine => {
+          setPreferences(prev => ({ ...prev, activeRoutineId: routine.id }));
+          handleNewChat();
+        }}
+        onResetDemoData={handleResetDemoData}
+        onExportBackup={handleExportBackup}
+        onRestoreBackup={handleRestoreBackup}
+        onRestoreSampleMemories={() =>
+          setPreferences(prev => {
+            const samples = createInitialPreferences().memories.filter(
+              m => !prev.memories.some(x => x.text === m.text),
+            );
+            return { ...prev, memories: [...prev.memories, ...samples] };
+          })
+        }
+        onClose={() => setActiveSheet('none')}
+      />
+
+      <ModelsSheet
+        visible={activeSheet === 'models'}
+        models={models}
+        loadedModelId={loadedModelId}
+        loadingModelId={loadingModelId}
+        loadProgress={loadProgress}
+        memoryInfo={memoryInfo}
+        runtimeConfig={runtimeConfig}
+        onUpdateRuntimeConfig={next =>
+          setRuntimeConfig(prev => ({ ...prev, ...next }))
+        }
+        onStartDownload={startDownload}
+        onCancelDownload={cancelDownload}
+        onLoadModel={loadModel}
+        onUnloadModel={unloadModel}
+        onDeleteModel={deleteModel}
+        onImportLocalModel={importLocalModel}
+        onAddCustomModel={addCustomModel}
+        onDownloadVision={downloadVision}
+        cloud={{ ...DEFAULT_CLOUD, ...(preferences.cloud ?? {}) }}
+        onUpdateCloud={next =>
+          setPreferences(prev => ({
+            ...prev,
+            cloud: { ...DEFAULT_CLOUD, ...(prev.cloud ?? {}), ...next },
+          }))
+        }
+        onSaveCloudKey={async key => {
+          if (key) {
+            await NetSecrets.setSecret(SECRET_CLOUD_KEY, key);
+          } else {
+            await NetSecrets.deleteSecret(SECRET_CLOUD_KEY);
+          }
+        }}
+        visionActive={!!loadedModelId && !!llamaEngine.supportsImages?.()}
+        onClose={() => setActiveSheet('none')}
+      />
+
+      <AccessSheet
+        visible={activeSheet === 'access'}
+        permissions={permissions}
+        toolPolicies={toolPolicies}
+        onTogglePermission={handleTogglePermission}
+        onEnableAllPermissions={handleEnableAllPermissions}
+        onToggleToolPolicy={toolName =>
+          setToolPolicies(prev =>
+            prev.map(t =>
+              t.name === toolName
+                ? { ...t, requireApproval: !t.requireApproval }
+                : t,
+            ),
+          )
+        }
+        onOpenGallery={() => setActiveSheet('gallery')}
+        onClose={() => setActiveSheet('none')}
+        webSearch={{ ...DEFAULT_WEB_SEARCH, ...(preferences.webSearch ?? {}) }}
+        onUpdateWebSearch={next =>
+          setPreferences(prev => ({
+            ...prev,
+            webSearch: { ...DEFAULT_WEB_SEARCH, ...(prev.webSearch ?? {}), ...next },
+          }))
+        }
+        onSaveBraveKey={async key => {
+          if (key) {
+            await NetSecrets.setSecret(SECRET_BRAVE_KEY, key);
+          } else {
+            await NetSecrets.deleteSecret(SECRET_BRAVE_KEY);
+          }
+        }}
+      />
+
+      <A2UIGalleryModal
+        visible={activeSheet === 'gallery'}
+        onClose={closeSheet}
+      />
+
+      <PlansSheet
+        visible={activeSheet === 'plans'}
+        voiceSettings={voiceSettings}
+        focusAdd={plansFocusAdd}
+        onClose={() => {
+          setPlansFocusAdd(false);
+          closeSheet();
+        }}
+      />
+
+      <ActivitySheet visible={activeSheet === 'activity'} onClose={closeSheet} />
+
+      <VoiceSettingsSheet
+        visible={activeSheet === 'voice'}
+        settings={voiceSettings}
+        onChange={next => setVoiceSettings(prev => ({ ...prev, ...next }))}
+        onClose={closeSheet}
+      />
+
+      <ShortcutsSheet visible={activeSheet === 'shortcuts'} onClose={closeSheet} />
+    </View>
+  );
+}
+
+export default function App() {
+  return (
+    <SafeAreaProvider>
+      <StatusBar
+        translucent
+        barStyle="light-content"
+        backgroundColor="transparent"
+      />
+      <AppShell />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+});

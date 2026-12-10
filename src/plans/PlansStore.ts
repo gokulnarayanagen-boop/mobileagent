@@ -1,0 +1,178 @@
+/**
+ * Reminders live in the native store (so alarms fire even when the app is
+ * closed); this keeps a synced copy for the UI. Calendar events are read
+ * straight from the phone's calendar.
+ */
+import { useSyncExternalStore } from 'react';
+import { DeviceAgent } from '../native/DeviceAgent';
+import { PlansNativeApi } from '../native/NativeBridges';
+import type { CalendarEventItem, ReminderItem } from '../types/ui';
+import { durationLabel, formatTime, type RepeatKind } from './timeParser';
+
+let reminders: ReminderItem[] = [];
+const listeners = new Set<() => void>();
+let counter = 0;
+
+function emit() {
+  listeners.forEach(l => l());
+}
+
+function sortItems(list: ReminderItem[]): ReminderItem[] {
+  return [...list].sort((a, b) => a.dueAt - b.dueAt);
+}
+
+export const PlansStore = {
+  all(): ReminderItem[] {
+    return reminders;
+  },
+
+  subscribe(fn: () => void): () => void {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+
+  async refresh(): Promise<ReminderItem[]> {
+    if (!PlansNativeApi.isAvailable()) return reminders;
+    try {
+      const list = await PlansNativeApi.listReminders();
+      reminders = sortItems(
+        list.map(r => ({
+          ...r,
+          note: r.note || undefined,
+          prompt: r.prompt || undefined,
+          repeat: (r.repeat as RepeatKind) ?? 'none',
+        })),
+      );
+      emit();
+    } catch {
+      // keep the cached copy
+    }
+    return reminders;
+  },
+
+  find(id: string): ReminderItem | undefined {
+    return reminders.find(r => r.id === id);
+  },
+
+  async add(input: {
+    title: string;
+    dueAt: number;
+    note?: string;
+    repeat?: RepeatKind;
+    sourceSessionId?: string;
+    /** Scheduled task: the request to run when it's due. */
+    prompt?: string;
+  }): Promise<{ item: ReminderItem; exact: boolean }> {
+    counter += 1;
+    const item: ReminderItem = {
+      id: `rem_${Date.now()}_${counter}`,
+      title: input.title.trim() || 'Reminder',
+      note: input.note,
+      dueAt: input.dueAt,
+      createdAt: Date.now(),
+      repeat: input.repeat ?? 'none',
+      sourceSessionId: input.sourceSessionId,
+      prompt: input.prompt?.trim() || undefined,
+    };
+    // Make sure the reminder can show up as a notification.
+    const perms = await DeviceAgent.getPermissionStatus().catch(() => null);
+    if (perms && !perms.postNotifications) {
+      await DeviceAgent.requestRuntimePermissions(['notifications']).catch(
+        () => null,
+      );
+    }
+    const res = await PlansNativeApi.scheduleReminder(item);
+    reminders = sortItems([...reminders.filter(r => r.id !== item.id), item]);
+    emit();
+    return { item, exact: res.exact };
+  },
+
+  async update(
+    id: string,
+    patch: Partial<Pick<ReminderItem, 'title' | 'dueAt' | 'repeat' | 'done' | 'note'>>,
+  ): Promise<ReminderItem | undefined> {
+    const current = reminders.find(r => r.id === id);
+    if (!current) return undefined;
+    const next: ReminderItem = { ...current, ...patch };
+    await PlansNativeApi.scheduleReminder(next);
+    reminders = sortItems(reminders.map(r => (r.id === id ? next : r)));
+    emit();
+    return next;
+  },
+
+  async setDone(id: string, done: boolean) {
+    return PlansStore.update(id, { done });
+  },
+
+  async remove(id: string) {
+    await PlansNativeApi.cancelReminder(id);
+    reminders = reminders.filter(r => r.id !== id);
+    emit();
+  },
+};
+
+export function useReminders(): ReminderItem[] {
+  return useSyncExternalStore(PlansStore.subscribe, PlansStore.all, PlansStore.all);
+}
+
+// ---------------------------------------------------------------- calendar
+
+export async function hasCalendarAccess(): Promise<boolean> {
+  const perms = await DeviceAgent.getPermissionStatus().catch(() => null);
+  return !!perms?.calendar;
+}
+
+export async function requestCalendarAccess(): Promise<boolean> {
+  const after = await DeviceAgent.requestRuntimePermissions(['calendar']).catch(
+    () => null,
+  );
+  return !!after?.calendar;
+}
+
+export async function getCalendarEvents(
+  start: number,
+  end: number,
+): Promise<CalendarEventItem[]> {
+  if (!(await hasCalendarAccess())) return [];
+  return PlansNativeApi.getCalendarEvents(start, end).catch(() => []);
+}
+
+export interface AgendaItem {
+  id: string;
+  kind: 'event' | 'reminder';
+  title: string;
+  at: number;
+  timeLabel: string;
+  sub: string;
+  done?: boolean;
+}
+
+export async function buildAgenda(
+  start: number,
+  end: number,
+): Promise<{ items: AgendaItem[]; calendarConnected: boolean }> {
+  const calendarConnected = await hasCalendarAccess();
+  const events = calendarConnected ? await getCalendarEvents(start, end) : [];
+  await PlansStore.refresh();
+  const rems = PlansStore.all().filter(r => r.dueAt >= start && r.dueAt < end);
+  const items: AgendaItem[] = [
+    ...events.map(e => ({
+      id: e.id,
+      kind: 'event' as const,
+      title: e.title,
+      at: e.allDay ? start : e.startAt,
+      timeLabel: e.allDay ? 'All day' : formatTime(e.startAt),
+      sub: e.allDay ? 'All day' : durationLabel(e.endAt - e.startAt) || 'Event',
+    })),
+    ...rems.map(r => ({
+      id: r.id,
+      kind: 'reminder' as const,
+      title: r.title,
+      at: r.dueAt,
+      timeLabel: formatTime(r.dueAt),
+      sub: 'Reminder',
+      done: r.done,
+    })),
+  ].sort((a, b) => a.at - b.at);
+  return { items, calendarConnected };
+}

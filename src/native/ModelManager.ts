@@ -1,0 +1,173 @@
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+
+export interface LocalModelFile {
+  name: string;
+  path: string;
+  sizeBytes: number;
+  modifiedAt: number;
+}
+
+export interface DeviceMemoryInfo {
+  totalRamBytes: number;
+  availRamBytes: number;
+  lowMemory: boolean;
+  /** "Extended RAM" / virtual RAM backed by storage (swap). */
+  swapTotalBytes?: number;
+  swapFreeBytes?: number;
+  freeDiskBytes: number;
+  totalDiskBytes: number;
+}
+
+export interface ModelDownloadProgressEvent {
+  fileName: string;
+  bytesDownloaded: number;
+  totalBytes: number;
+  progress: number;
+  status: 'downloading' | 'completed' | 'cancelled' | 'error';
+  error?: string;
+}
+
+export interface CuratedCatalogModel {
+  id: string;
+  name: string;
+  fileName: string;
+  url: string;
+  family: string;
+  quant: string;
+  sizeGb: number;
+  minRamGb: number;
+  recommended?: boolean;
+  description: string;
+  /** Vision projector (mmproj): lets this model look at photos. */
+  vision?: { fileName: string; url: string; sizeGb: number };
+}
+
+export const CURATED_GGUF_CATALOG: CuratedCatalogModel[] = [
+  {
+    id: 'qwen25_3b',
+    name: 'Qwen2.5-3B-Instruct',
+    fileName: 'qwen2.5-3b-instruct-q4_k_m.gguf',
+    url: 'https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf',
+    family: 'Qwen 2.5',
+    quant: 'Q4_K_M',
+    sizeGb: 2.0,
+    minRamGb: 6,
+    recommended: true,
+    description:
+      'Best everyday balance for fast summaries, tool calling, and device actions.',
+  },
+  {
+    id: 'qwen25_15b',
+    name: 'Qwen2.5-1.5B-Instruct',
+    fileName: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    url: 'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    family: 'Qwen 2.5',
+    quant: 'Q4_K_M',
+    sizeGb: 1.1,
+    minRamGb: 4,
+    description:
+      'Ultra-fast lightweight model ideal for quick replies and voice commands.',
+  },
+  {
+    id: 'llama32_3b',
+    name: 'Llama-3.2-3B-Instruct',
+    fileName: 'Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    url: 'https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf',
+    family: 'Llama 3.2',
+    quant: 'Q4_K_M',
+    sizeGb: 2.0,
+    minRamGb: 6,
+    description:
+      'Natural conversational tone for drafting messages and summaries.',
+  },
+  {
+    id: 'gemma3_4b',
+    name: 'Gemma-3-4B-IT',
+    fileName: 'google_gemma-3-4b-it-Q4_K_M.gguf',
+    url: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_K_M.gguf',
+    family: 'Gemma 3',
+    quant: 'Q4_K_M',
+    sizeGb: 2.5,
+    minRamGb: 8,
+    description:
+      'Higher reasoning capacity for multi-step cross-app automation. Can also look at photos.',
+    vision: {
+      fileName: 'mmproj-google_gemma-3-4b-it-f16.gguf',
+      url: 'https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/mmproj-google_gemma-3-4b-it-f16.gguf',
+      sizeGb: 0.85,
+    },
+  },
+];
+
+/** Vision projector files sit next to models but aren't models themselves. */
+export function isProjectorFile(name: string): boolean {
+  return /mmproj/i.test(name);
+}
+
+const native =
+  Platform.OS === 'android' ? NativeModules.ModelManager : undefined;
+const emitter = native ? new NativeEventEmitter(native) : null;
+
+function requireNative() {
+  if (!native) {
+    throw new Error('ModelManager native module is only available on Android.');
+  }
+  return native;
+}
+
+export const ModelManager = {
+  isAvailable(): boolean {
+    return Boolean(native);
+  },
+
+  async getDeviceMemoryInfo(): Promise<DeviceMemoryInfo> {
+    if (!native) {
+      return {
+        totalRamBytes: 8 * 1024 ** 3,
+        availRamBytes: 4.2 * 1024 ** 3,
+        lowMemory: false,
+        freeDiskBytes: 28.4 * 1024 ** 3,
+        totalDiskBytes: 128 * 1024 ** 3,
+      };
+    }
+    return native.getDeviceMemoryInfo();
+  },
+
+  async listModels(): Promise<LocalModelFile[]> {
+    if (!native) return [];
+    return native.listModels();
+  },
+
+  async downloadModel(
+    url: string,
+    fileName: string,
+  ): Promise<{ name: string; path: string; sizeBytes: number }> {
+    return requireNative().downloadModel(url, fileName);
+  },
+
+  async cancelDownload(fileName: string): Promise<boolean> {
+    if (!native) return true;
+    return native.cancelDownload(fileName);
+  },
+
+  async deleteModel(fileName: string): Promise<boolean> {
+    if (!native) return true;
+    return native.deleteModel(fileName);
+  },
+
+  async importLocalModel(): Promise<{
+    name: string;
+    path: string;
+    sizeBytes: number;
+  }> {
+    return requireNative().importLocalModel();
+  },
+
+  subscribeDownloadProgress(
+    cb: (event: ModelDownloadProgressEvent) => void,
+  ): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('ModelDownloadProgress', cb);
+    return () => sub.remove();
+  },
+};

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The floating orb: a lit teal core inside a soft ring. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <solid android:color="#E610161D" />
+            <stroke android:width="1.5dp" android:color="#592DD4BF" />
+        </shape>
+    </item>
+    <item android:bottom="9dp" android:left="9dp" android:right="9dp" android:top="9dp">
+        <shape android:shape="oval">
+            <gradient
+                android:centerX="0.35"
+                android:centerY="0.30"
+                android:endColor="#064E47"
+                android:centerColor="#5EEAD4"
+                android:gradientRadius="26dp"
+                android:startColor="#E6FFFA"
+                android:type="radial" />
+        </shape>
+    </item>
+</layer-list>

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">MobileAgent</string>
+    <string name="accessibility_service_description">Lets MobileAgent read on-screen text when you ask to summarize it and perform taps or typing you approve.</string>
+</resources>

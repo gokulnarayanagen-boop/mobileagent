@@ -1,0 +1,254 @@
+package com.mobileagent.agent
+
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.role.RoleManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.PixelFormat
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.ImageView
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.UiThreadUtil
+import com.facebook.react.modules.core.DeviceEventManagerModule
+import com.mobileagent.AssistActivity
+import com.mobileagent.MainActivity
+import com.mobileagent.R
+import kotlin.math.abs
+
+object AssistSupport {
+    fun isDefaultAssistant(ctx: Context): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                val rm = ctx.getSystemService(RoleManager::class.java)
+                rm != null && rm.isRoleAvailable(RoleManager.ROLE_ASSISTANT) &&
+                    rm.isRoleHeld(RoleManager.ROLE_ASSISTANT)
+            } else {
+                val v = Settings.Secure.getString(ctx.contentResolver, "assistant") ?: ""
+                v.startsWith(ctx.packageName)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun assistantSettingsIntent(ctx: Context): Intent {
+        val candidates = listOf(
+            Intent(Settings.ACTION_VOICE_INPUT_SETTINGS),
+            Intent("android.settings.MANAGE_DEFAULT_APPS_SETTINGS"),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        val pm = ctx.packageManager
+        return candidates.firstOrNull { it.resolveActivity(pm) != null } ?: Intent(Settings.ACTION_SETTINGS)
+    }
+}
+
+/** What the app was opened with: a shared link, a prompt handed over, etc. */
+object LaunchIntents {
+    const val EXTRA_PROMPT = "mobileagent.prompt"
+    const val EXTRA_OPEN_SHEET = "mobileagent.openSheet"
+    const val EXTRA_OPEN_SESSION = "mobileagent.openSession"
+
+    @Volatile var pending: Bundle? = null
+    @Volatile var liveContext: ReactApplicationContext? = null
+
+    fun capture(intent: Intent?) {
+        if (intent == null) return
+        val b = Bundle()
+        intent.getStringExtra(EXTRA_PROMPT)?.let { b.putString("prompt", it) }
+        intent.getStringExtra(EXTRA_OPEN_SHEET)?.let { b.putString("openSheet", it) }
+        intent.getStringExtra(EXTRA_OPEN_SESSION)?.let { b.putString("openSession", it) }
+        if (b.isEmpty) return
+        // Consume so a rotation or re-delivery does not run it twice.
+        intent.removeExtra(EXTRA_PROMPT)
+        intent.removeExtra(EXTRA_OPEN_SHEET)
+        intent.removeExtra(EXTRA_OPEN_SESSION)
+        pending = b
+        val ctx = liveContext ?: return
+        try {
+            ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("LaunchIntentEvent", Arguments.fromBundle(b))
+        } catch (_: Exception) {
+        }
+    }
+}
+
+class AppLaunchModule(reactContext: ReactApplicationContext) :
+    ReactContextBaseJavaModule(reactContext) {
+
+    init {
+        LaunchIntents.liveContext = reactContext
+    }
+
+    override fun getName(): String = "AppLaunch"
+
+    @ReactMethod
+    fun addListener(eventName: String) {
+    }
+
+    @ReactMethod
+    fun removeListeners(count: Int) {
+    }
+
+    @ReactMethod
+    fun consumeLaunchIntent(promise: Promise) {
+        val b = LaunchIntents.pending
+        LaunchIntents.pending = null
+        promise.resolve(if (b == null) null else Arguments.fromBundle(b))
+    }
+
+    /** From the assist/share panel: continue in the full app. */
+    @ReactMethod
+    fun openMainApp(prompt: String?, openSheet: String?, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val intent = Intent(ctx, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (!prompt.isNullOrBlank()) putExtra(LaunchIntents.EXTRA_PROMPT, prompt)
+                if (!openSheet.isNullOrBlank()) putExtra(LaunchIntents.EXTRA_OPEN_SHEET, openSheet)
+            }
+            ctx.startActivity(intent)
+            (ctx.currentActivity as? AssistActivity)?.finish()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("OPEN_MAIN_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun closeAssist(promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            (reactApplicationContext.currentActivity as? AssistActivity)?.let {
+                it.finish()
+                it.overridePendingTransition(0, android.R.anim.fade_out)
+            }
+            promise.resolve(true)
+        }
+    }
+
+    @ReactMethod
+    fun isDefaultAssistant(promise: Promise) {
+        promise.resolve(AssistSupport.isDefaultAssistant(reactApplicationContext))
+    }
+
+    @ReactMethod
+    fun setBubbleEnabled(enabled: Boolean, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            try {
+                if (enabled) {
+                    if (!Settings.canDrawOverlays(reactApplicationContext)) {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${reactApplicationContext.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        reactApplicationContext.startActivity(intent)
+                        promise.resolve(false)
+                        return@runOnUiThread
+                    }
+                    FloatingBubble.show(reactApplicationContext.applicationContext)
+                } else {
+                    FloatingBubble.hide()
+                }
+                promise.resolve(FloatingBubble.isShowing())
+            } catch (e: Exception) {
+                promise.reject("BUBBLE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    @ReactMethod
+    fun isBubbleShowing(promise: Promise) {
+        promise.resolve(FloatingBubble.isShowing())
+    }
+}
+
+/** A small orb that floats over other apps; tap opens the assist panel. */
+object FloatingBubble {
+    private var view: View? = null
+
+    fun isShowing(): Boolean = view != null
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun show(ctx: Context) {
+        if (view != null) return
+        val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val density = ctx.resources.displayMetrics.density
+        val size = (52 * density).toInt()
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = ctx.resources.displayMetrics.widthPixels - size - (8 * density).toInt()
+            y = (ctx.resources.displayMetrics.heightPixels * 0.42).toInt()
+        }
+        val orb = ImageView(ctx).apply {
+            setImageResource(R.drawable.assist_bubble)
+            contentDescription = "MobileAgent"
+            elevation = 8 * density
+        }
+        var downX = 0f
+        var downY = 0f
+        var startX = 0
+        var startY = 0
+        orb.setOnTouchListener { v, ev ->
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.rawX
+                    downY = ev.rawY
+                    startX = params.x
+                    startY = params.y
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = startX + (ev.rawX - downX).toInt()
+                    params.y = startY + (ev.rawY - downY).toInt()
+                    try { wm.updateViewLayout(v, params) } catch (_: Exception) {}
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val moved = abs(ev.rawX - downX) > 12 * density || abs(ev.rawY - downY) > 12 * density
+                    if (!moved) {
+                        val intent = Intent(ctx, AssistActivity::class.java).apply {
+                            action = Intent.ACTION_ASSIST
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        ctx.startActivity(intent)
+                    } else {
+                        // Snap to the nearest edge.
+                        val w = ctx.resources.displayMetrics.widthPixels
+                        params.x = if (params.x + size / 2 < w / 2) (8 * density).toInt() else w - size - (8 * density).toInt()
+                        try { wm.updateViewLayout(v, params) } catch (_: Exception) {}
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+        wm.addView(orb, params)
+        view = orb
+    }
+
+    fun hide() {
+        val v = view ?: return
+        try {
+            (v.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+        } catch (_: Exception) {
+        }
+        view = null
+    }
+}

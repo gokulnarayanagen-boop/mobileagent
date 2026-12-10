@@ -1,0 +1,118 @@
+import {
+  buildSystemPrompt,
+  parseToolCalls,
+  requiresApproval,
+  TOOL_SPECS,
+} from '../src/tools/ToolRegistry';
+import type { ToolPolicyItem, UserPreferences } from '../src/types/ui';
+
+const BASE_PREFS: UserPreferences = {
+  displayName: 'Gokul',
+  customInstructions: 'Always confirm before messaging anyone.',
+  responseStyle: 'concise',
+  memoryEnabled: true,
+  memories: [
+    { id: 'm1', text: 'Mom is saved under +919876543210', createdAt: 1000 },
+  ],
+  activeRoutineId: 'r_focus',
+  routines: [
+    {
+      id: 'r_focus',
+      name: 'Deep Focus',
+      subtitle: 'Hold non-urgent alerts',
+      instructions: 'Minimize interruptions unless urgent.',
+      samplePrompt: 'Enable focus mode',
+      builtIn: true,
+    },
+  ],
+};
+
+describe('ToolRegistry', () => {
+  test('registers all 29 tools', () => {
+    expect(Object.keys(TOOL_SPECS)).toHaveLength(29);
+    expect(TOOL_SPECS.create_reminder).toBeDefined();
+    expect(TOOL_SPECS.get_calendar_events).toBeDefined();
+    expect(TOOL_SPECS.fetch_url).toBeDefined();
+    expect(TOOL_SPECS.save_memory).toBeDefined();
+    expect(TOOL_SPECS.forget_memory).toBeDefined();
+    expect(TOOL_SPECS.search_past_chats).toBeDefined();
+    expect(TOOL_SPECS.get_device_status).toBeDefined();
+    expect(TOOL_SPECS.send_sms.defaultConfirm).toBe(true);
+    expect(TOOL_SPECS.read_sms.defaultConfirm).toBe(false);
+  });
+
+  test('parses single and multiple <tool_call> blocks and strips tags from cleanText', () => {
+    const raw =
+      'Checking battery and inbox.\n' +
+      '<tool_call>{"name": "get_device_status", "arguments": {}}</tool_call>\n' +
+      '<tool_call>{"name": "read_sms", "arguments": {"limit": 5}}</tool_call>';
+
+    const parsed = parseToolCalls(raw);
+    expect(parsed.cleanText).toBe('Checking battery and inbox.');
+    expect(parsed.calls).toEqual([
+      { name: 'get_device_status', arguments: {} },
+      { name: 'read_sms', arguments: { limit: 5 } },
+    ]);
+  });
+
+  test('falls back to fenced JSON tool calls when <tool_call> tags are omitted', () => {
+    const raw =
+      'Opening WhatsApp for you.\n```json\n{"name": "open_app", "arguments": {"query": "WhatsApp"}}\n```';
+
+    const parsed = parseToolCalls(raw);
+    expect(parsed.cleanText).toBe('Opening WhatsApp for you.');
+    expect(parsed.calls).toEqual([
+      { name: 'open_app', arguments: { query: 'WhatsApp' } },
+    ]);
+  });
+
+  test('merges native tool_calls and ignores unknown tool names', () => {
+    const raw =
+      'Trying tool.\n<tool_call>{"name": "delete_all_files", "arguments": {}}</tool_call>';
+
+    const parsed = parseToolCalls(raw, [
+      { name: 'search_contacts', arguments: { query: 'Alex' } },
+      { name: 'nonexistent_tool', arguments: {} },
+    ]);
+
+    expect(parsed.calls).toEqual([
+      { name: 'search_contacts', arguments: { query: 'Alex' } },
+    ]);
+  });
+
+  test('enforces default Tier-2 approval and respects user ToolPolicy overrides', () => {
+    expect(requiresApproval('send_sms')).toBe(true);
+    expect(requiresApproval('reply_to_notification')).toBe(true);
+    expect(requiresApproval('make_call')).toBe(true);
+    expect(requiresApproval('perform_ui_action')).toBe(true);
+    expect(requiresApproval('get_device_status')).toBe(false);
+
+    const policies: ToolPolicyItem[] = [
+      {
+        name: 'open_app',
+        label: 'Open App',
+        category: 'Navigation',
+        requireApproval: true,
+      },
+      {
+        name: 'send_sms',
+        label: 'Send SMS',
+        category: 'Messaging',
+        requireApproval: false,
+      },
+    ];
+
+    expect(requiresApproval('open_app', policies)).toBe(true);
+    expect(requiresApproval('send_sms', policies)).toBe(false);
+  });
+
+  test('buildSystemPrompt includes user profile, routine instructions, memories, and tool hints', () => {
+    const prompt = buildSystemPrompt(BASE_PREFS, '2026-12-09T10:00:00.000Z');
+    expect(prompt).toContain('Gokul');
+    expect(prompt).toContain('Always confirm before messaging anyone.');
+    expect(prompt).toContain('Deep Focus');
+    expect(prompt).toContain('Mom is saved under +919876543210');
+    expect(prompt).toContain('<tool_call>');
+    expect(prompt).toContain('get_device_status');
+  });
+});
