@@ -50,7 +50,7 @@ describe('Backup', () => {
   });
 
   it('names the file by date', () => {
-    expect(backupFileName(new Date(2026, 11, 3).getTime())).toBe('mobileagent-backup-2026-12-03.json');
+    expect(backupFileName(new Date(2026, 11, 3).getTime())).toBe('dex-backup-2026-12-03.json');
   });
 
   it('rejects files that are not backups', () => {
@@ -137,7 +137,7 @@ describe('Backup', () => {
     s.messages[1].sources = [{ title: 'T', url: 'https://example.com', site: 'example.com' }];
     const text = chatToText(s, { userName: 'Gokul' });
     expect(text).toContain('Gokul:\nWhat is **this**?');
-    expect(text).toContain('MobileAgent:\nIt is a test');
+    expect(text).toContain('Dex:\nIt is a test');
     expect(text).not.toContain('hmm');
     expect(text).toContain('Sources: https://example.com');
   });

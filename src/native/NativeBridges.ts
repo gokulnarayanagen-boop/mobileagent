@@ -192,6 +192,10 @@ export const AppLaunch = {
       ? LaunchNative.openMainApp(prompt ?? null, openSheet ?? null)
       : Promise.resolve(false);
   },
+  /** First screen drawn: the splash (orb) can go. */
+  appReady(): void {
+    LaunchNative?.appReady?.();
+  },
   closeAssist(): Promise<boolean> {
     return LaunchNative ? LaunchNative.closeAssist() : Promise.resolve(true);
   },

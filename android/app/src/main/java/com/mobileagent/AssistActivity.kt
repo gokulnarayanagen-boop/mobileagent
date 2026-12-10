@@ -9,12 +9,12 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 /**
  * A see-through activity that hosts the compact assist panel (hold home /
- * floating bubble) and the "Shared to MobileAgent" sheet, on top of
+ * floating bubble) and the "Shared to Dex" sheet, on top of
  * whatever app the user is in.
  */
 class AssistActivity : ReactActivity() {
 
-  override fun getMainComponentName(): String = "MobileAgentAssist"
+  override fun getMainComponentName(): String = "DexAssist"
 
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       object : DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled) {

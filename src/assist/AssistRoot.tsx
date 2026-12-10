@@ -1,6 +1,6 @@
 /**
  * The compact panel shown over other apps: "hold home" / floating bubble
- * (assist mode) and the "Shared to MobileAgent" sheet (share mode). Work
+ * (assist mode) and the "Shared to Dex" sheet (share mode). Work
  * is handed to the full app so every conversation lands in chat history.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -342,7 +342,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
                       ? 'Listening…'
                       : phase === 'transcribing'
                         ? 'Getting that down…'
-                        : 'Ask MobileAgent'}
+                        : 'Ask Dex'}
                   </Text>
                   <View style={styles.seeRow}>
                     {canSee ? (
@@ -437,7 +437,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
               </View>
               <View style={styles.sheetHead}>
                 <View style={styles.headText}>
-                  <Text style={styles.sheetTitle}>Shared to MobileAgent</Text>
+                  <Text style={styles.sheetTitle}>Shared to Dex</Text>
                   <Text style={styles.sheetSub}>{toast || 'What should I do with it?'}</Text>
                 </View>
                 <TouchableOpacity accessibilityLabel="Close" style={styles.roundBtn} onPress={close}>

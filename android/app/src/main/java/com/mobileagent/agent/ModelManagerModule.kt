@@ -4,6 +4,9 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
 import android.os.StatFs
 import android.provider.OpenableColumns
 import com.facebook.react.bridge.ActivityEventListener
@@ -122,6 +125,79 @@ class ModelManagerModule(reactContext: ReactApplicationContext) :
             promise.resolve(map)
         } catch (e: Exception) {
             promise.reject("MEMORY_INFO_ERROR", e.message, e)
+        }
+    }
+
+    /** What the phone is made of: cores and their top speeds, chip, Android build. */
+    @ReactMethod
+    fun getDeviceSpecs(promise: Promise) {
+        try {
+            val cpuDirs = File("/sys/devices/system/cpu")
+                .listFiles { f -> f.name.matches(Regex("cpu\\d+")) }
+                ?.sortedBy { it.name.removePrefix("cpu").toIntOrNull() ?: 0 }
+                .orEmpty()
+            val freqs = Arguments.createArray()
+            for (dir in cpuDirs) {
+                val khz = try {
+                    File(dir, "cpufreq/cpuinfo_max_freq").readText().trim().toDouble()
+                } catch (_: Exception) {
+                    0.0
+                }
+                freqs.pushDouble(khz)
+            }
+            val cores = if (cpuDirs.isNotEmpty()) cpuDirs.size else Runtime.getRuntime().availableProcessors()
+
+            val chip = if (Build.VERSION.SDK_INT >= 31) {
+                listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL)
+                    .filter { it.isNotBlank() && it != Build.UNKNOWN }
+                    .joinToString(" ")
+            } else {
+                Build.HARDWARE ?: ""
+            }
+
+            val ctx = reactApplicationContext
+            val appVersion = try {
+                val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+                val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else {
+                    @Suppress("DEPRECATION")
+                    info.versionCode.toLong()
+                }
+                "${info.versionName} ($code)"
+            } catch (_: Exception) {
+                ""
+            }
+
+            val map = Arguments.createMap().apply {
+                putInt("cores", cores)
+                putArray("maxFreqsKhz", freqs)
+                putString("chip", chip)
+                putString("fingerprint", Build.FINGERPRINT ?: "")
+                putString("appVersion", appVersion)
+                putInt("sdk", Build.VERSION.SDK_INT)
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("DEVICE_SPECS_ERROR", e.message, e)
+        }
+    }
+
+    /** Battery saver, battery level and heat: lighter settings when it matters. */
+    @ReactMethod
+    fun getPhoneState(promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val power = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val battery = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val pct = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val map = Arguments.createMap().apply {
+                putBoolean("batterySaver", power.isPowerSaveMode)
+                if (pct in 0..100) putInt("batteryPct", pct) else putNull("batteryPct")
+                putBoolean("charging", battery.isCharging)
+                putInt("thermal", if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0)
+            }
+            promise.resolve(map)
+        } catch (e: Exception) {
+            promise.reject("PHONE_STATE_ERROR", e.message, e)
         }
     }
 

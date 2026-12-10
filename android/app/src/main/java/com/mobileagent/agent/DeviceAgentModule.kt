@@ -409,7 +409,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         UiThreadUtil.runOnUiThread {
             try {
                 val cm = reactApplicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("MobileAgent", text))
+                cm.setPrimaryClip(ClipData.newPlainText("Dex", text))
                 promise.resolve(true)
             } catch (e: Exception) {
                 promise.reject("CLIPBOARD_WRITE_ERROR", e.message, e)

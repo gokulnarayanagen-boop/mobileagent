@@ -110,7 +110,7 @@ object ReminderScheduler {
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 val ch = NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH)
-                ch.description = "Reminders you set with MobileAgent"
+                ch.description = "Reminders you set with Dex"
                 ch.enableVibration(true)
                 nm.createNotificationChannel(ch)
             }
@@ -202,7 +202,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val builder = NotificationCompat.Builder(ctx, ReminderScheduler.CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(item.optString("title", "Reminder"))
-            .setContentText(if (note.isNotBlank()) note else "Reminder from MobileAgent")
+            .setContentText(if (note.isNotBlank()) note else "Reminder from Dex")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setAutoCancel(true)

@@ -629,7 +629,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onTextDelta(
         `Scheduled. I’ll run “${task.prompt}” ${when}${repeatText}, and send you the answer as a notification. ` +
           'It runs with the phone locked too. You’ll find it in Plans, where you can delete it.' +
-          (exact ? '' : '\n\nAndroid may run it a few minutes late. Allow exact alarms for MobileAgent to make it run on time.'),
+          (exact ? '' : '\n\nAndroid may run it a few minutes late. Allow exact alarms for Dex to make it run on time.'),
       );
       const sid = nextAgentId('surf_rem');
       callbacks.onA2UIMessages(buildReminderSurface(sid, item, { guessedTime: !task.hadTime }), sid);
@@ -1089,7 +1089,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (ampm === 'am' && hour === 12) hour = 0;
       const res = await executeToolWithTrace(
         'set_alarm',
-        { hour, minute, label: 'MobileAgent' },
+        { hour, minute, label: 'Dex' },
         callbacks,
       );
       callbacks.onTextDelta(

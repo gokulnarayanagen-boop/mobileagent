@@ -47,14 +47,14 @@ export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose
     <BottomSheet
       visible={visible}
       title="Open it faster"
-      subtitle="Reach MobileAgent from any app"
+      subtitle="Reach Dex from any app"
       onClose={onClose}>
       <View style={[styles.hero, isAssistant && styles.heroDone]}>
         <BreathingMark size={84} />
         <View style={styles.heroText}>
           <Text style={styles.heroTitle}>Hold the home button</Text>
           <Text style={styles.heroSub}>
-            MobileAgent opens on top of whatever you're doing. Ask about the screen or give a
+            Dex opens on top of whatever you're doing. Ask about the screen or give a
             command.
           </Text>
         </View>
@@ -76,7 +76,7 @@ export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose
           </TouchableOpacity>
         )}
         <Text style={styles.heroNote}>
-          Opens Android settings. Choose MobileAgent as the digital assistant app.
+          Opens Android settings. Choose Dex as the digital assistant app.
         </Text>
       </View>
 

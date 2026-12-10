@@ -34,6 +34,7 @@
       <activity
         android:name=".MainActivity"
         android:label="@string/app_name"
+        android:theme="@style/Theme.Dex.Starting"
         android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
         android:launchMode="singleTask"
         android:windowSoftInputMode="adjustResize"
@@ -59,7 +60,7 @@
             <action android:name="android.intent.action.ASSIST" />
             <category android:name="android.intent.category.DEFAULT" />
         </intent-filter>
-        <intent-filter android:label="Ask MobileAgent">
+        <intent-filter android:label="Ask Dex">
             <action android:name="android.intent.action.SEND" />
             <category android:name="android.intent.category.DEFAULT" />
             <data android:mimeType="text/plain" />

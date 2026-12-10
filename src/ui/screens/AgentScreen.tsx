@@ -1350,7 +1350,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                       animated={!!msg.isStreaming}
                       state={msg.isStreaming ? 'thinking' : 'idle'}
                     />
-                    <Text style={styles.agentName}>MobileAgent</Text>
+                    <Text style={styles.agentName}>Dex</Text>
                     {msg.cloudModel ? (
                       <View
                         style={styles.cloudTag}
@@ -1717,7 +1717,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               onFocus={() => setInputFocused(true)}
               onBlur={() => setInputFocused(false)}
               placeholder={
-                isEmpty ? 'Ask MobileAgent anything…' : 'Reply or ask a follow-up…'
+                isEmpty ? 'Ask Dex anything…' : 'Reply or ask a follow-up…'
               }
               placeholderTextColor={colors.textMuted}
               selectionColor={colors.accentBright}

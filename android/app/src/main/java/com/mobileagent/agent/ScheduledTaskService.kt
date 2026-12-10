@@ -35,7 +35,7 @@ class ScheduledTaskService : HeadlessJsTaskService() {
                 val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                     val ch = NotificationChannel(CHANNEL_ID, "Scheduled tasks", NotificationManager.IMPORTANCE_DEFAULT)
-                    ch.description = "Answers from tasks you scheduled in MobileAgent"
+                    ch.description = "Answers from tasks you scheduled in Dex"
                     nm.createNotificationChannel(ch)
                 }
             }
@@ -90,7 +90,7 @@ class ScheduledTaskService : HeadlessJsTaskService() {
         val working = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Working on: $title")
-            .setContentText("MobileAgent is running your scheduled task")
+            .setContentText("Dex is running your scheduled task")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .setSilent(true)

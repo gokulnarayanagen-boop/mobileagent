@@ -30,6 +30,25 @@ export interface GenerateOptions {
   temperature?: number;
 }
 
+/** How fast the model read the prompt and wrote the reply. */
+export interface SpeedSample {
+  /** Prompt tokens it had to read (the rest came from the cache). */
+  promptTokens: number;
+  /** Prompt tokens reused from the last turn, not read again. */
+  cachedTokens: number;
+  promptMs: number;
+  readPerSec: number;
+  replyTokens: number;
+  writePerSec: number;
+}
+
+/** What the loaded model actually runs on. */
+export interface LoadInfo {
+  gpu: boolean;
+  devices: string[];
+  reasonNoGPU: string;
+}
+
 export interface LlamaEngineInterface {
   loadModel(
     modelPath: string,
@@ -49,6 +68,23 @@ export interface LlamaEngineInterface {
     opts?: GenerateOptions,
   ): Promise<LlamaGenerateResult>;
   stop(): Promise<void>;
+  /** Short speed test on the loaded model: tokens a second read and written. */
+  bench?(promptTokens: number, replyTokens: number): Promise<{ readPerSec: number; writePerSec: number } | null>;
+  /** What the loaded model runs on (GPU or not, and why not). */
+  loadInfo?(): LoadInfo | null;
+  /** Hear each reply's speed; returns a function that stops listening. */
+  onSpeed?(cb: (s: SpeedSample) => void): () => void;
+  /** While busy (speed test), chat sees no model and can't start a reply. */
+  setBusy?(busy: boolean): void;
+}
+
+interface CompletionTimings {
+  cache_n?: number;
+  prompt_n?: number;
+  prompt_ms?: number;
+  prompt_per_second?: number;
+  predicted_n?: number;
+  predicted_per_second?: number;
 }
 
 interface LlamaContextLike {
@@ -67,8 +103,18 @@ interface LlamaContextLike {
     tool_calls?: Array<{
       function?: { name?: string; arguments?: string };
     }>;
+    timings?: CompletionTimings;
   }>;
   stopCompletion: () => Promise<void>;
+  bench?: (
+    pp: number,
+    tg: number,
+    pl: number,
+    nr: number,
+  ) => Promise<{ speedPp?: number; speedTg?: number }>;
+  gpu?: boolean;
+  devices?: string[];
+  reasonNoGPU?: string;
   release: () => Promise<void>;
   initMultimodal?: (p: {
     path: string;
@@ -89,6 +135,12 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   private context: LlamaContextLike | null = null;
   private loadedPath: string | null = null;
   private vision = false;
+  private speedListeners = new Set<(s: SpeedSample) => void>();
+  private busy = false;
+
+  setBusy(busy: boolean): void {
+    this.busy = busy;
+  }
 
   async loadModel(
     modelPath: string,
@@ -136,6 +188,60 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     }
   }
 
+  loadInfo(): LoadInfo | null {
+    const ctx = this.context;
+    if (!ctx) return null;
+    return {
+      gpu: !!ctx.gpu,
+      devices: Array.isArray(ctx.devices) ? ctx.devices : [],
+      reasonNoGPU: ctx.reasonNoGPU ?? '',
+    };
+  }
+
+  async bench(
+    promptTokens: number,
+    replyTokens: number,
+  ): Promise<{ readPerSec: number; writePerSec: number } | null> {
+    const ctx = this.context;
+    if (!ctx?.bench) return null;
+    const r = await ctx.bench(promptTokens, replyTokens, 1, 1);
+    const readPerSec = Number(r?.speedPp) || 0;
+    const writePerSec = Number(r?.speedTg) || 0;
+    if (readPerSec <= 0 || writePerSec <= 0) return null;
+    return { readPerSec, writePerSec };
+  }
+
+  onSpeed(cb: (s: SpeedSample) => void): () => void {
+    this.speedListeners.add(cb);
+    return () => {
+      this.speedListeners.delete(cb);
+    };
+  }
+
+  private reportSpeed(t: CompletionTimings | undefined): void {
+    if (!t) return;
+    const sample: SpeedSample = {
+      promptTokens: t.prompt_n ?? 0,
+      cachedTokens: t.cache_n ?? 0,
+      promptMs: Math.round(t.prompt_ms ?? 0),
+      readPerSec: Math.round((t.prompt_per_second ?? 0) * 10) / 10,
+      replyTokens: t.predicted_n ?? 0,
+      writePerSec: Math.round((t.predicted_per_second ?? 0) * 10) / 10,
+    };
+    // One line per reply in the phone's log, to see where the time goes.
+    console.log(
+      `[Dex speed] read ${sample.promptTokens} tokens in ${sample.promptMs} ms` +
+        ` (${sample.cachedTokens} reused) · wrote ${sample.replyTokens} at ${sample.writePerSec}/s`,
+    );
+    this.speedListeners.forEach(cb => {
+      try {
+        cb(sample);
+      } catch {
+        // A listener's problem is not the reply's problem.
+      }
+    });
+  }
+
   supportsImages(): boolean {
     return this.context !== null && this.vision;
   }
@@ -155,7 +261,7 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   }
 
   isLoaded(): boolean {
-    return this.context !== null;
+    return this.context !== null && !this.busy;
   }
 
   getLoadedModelPath(): string | null {
@@ -170,6 +276,9 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   ): Promise<LlamaGenerateResult> {
     if (!this.context) {
       throw new Error('No local model loaded.');
+    }
+    if (this.busy) {
+      throw new Error('The model is being tested; try again in a minute.');
     }
 
     const vision = this.vision;
@@ -203,6 +312,8 @@ class LocalLlamaEngine implements LlamaEngineInterface {
         }
       },
     );
+
+    this.reportSpeed(result.timings);
 
     const nativeToolCalls: LlamaNativeToolCall[] = [];
     if (Array.isArray(result.tool_calls)) {

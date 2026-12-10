@@ -128,7 +128,7 @@ export const PersonalizationSheet: React.FC<PersonalizationSheetProps> = ({
     <BottomSheet
       visible={visible}
       title="Personalize"
-      subtitle="Make MobileAgent yours"
+      subtitle="Make Dex yours"
       onClose={onClose}
       tall
       contentGap={20}>
@@ -219,7 +219,7 @@ export const PersonalizationSheet: React.FC<PersonalizationSheetProps> = ({
               style={styles.textArea}
               value={preferences.customInstructions}
               onChangeText={customInstructions => onUpdatePreferences({ customInstructions })}
-              placeholder="How should MobileAgent act and reply for you?"
+              placeholder="How should Dex act and reply for you?"
               placeholderTextColor={colors.textDim}
               multiline
               textAlignVertical="top"
@@ -277,7 +277,7 @@ export const PersonalizationSheet: React.FC<PersonalizationSheetProps> = ({
       {tab === 'routines' ? (
         <View style={styles.block}>
           <Text style={styles.intro}>
-            A routine sets how MobileAgent behaves. Pick one, or make your own.
+            A routine sets how Dex behaves. Pick one, or make your own.
           </Text>
           {preferences.routines.map(r => {
             const selected = preferences.activeRoutineId === r.id;
@@ -389,7 +389,7 @@ export const PersonalizationSheet: React.FC<PersonalizationSheetProps> = ({
       {tab === 'memory' ? (
         <View style={styles.memBlock}>
           <Text style={styles.intro}>
-            Things MobileAgent remembers in every chat · {preferences.memories.length} saved,
+            Things Dex remembers in every chat · {preferences.memories.length} saved,
             only on this phone. Say “Remember that…” in any chat to add one, or
             “Forget…” to remove it.
           </Text>

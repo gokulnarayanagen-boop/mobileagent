@@ -1,5 +1,5 @@
 /**
- * The activity log: a plain record of everything MobileAgent did on the
+ * The activity log: a plain record of everything Dex did on the
  * phone, kept on the device for 30 days. Tools report here from the
  * orchestrator; the Activity sheet reads it.
  */
@@ -244,7 +244,7 @@ export function describeToolRun(
         category: 'calls',
         toolName,
         title: run.ok ? `Call to ${who}` : `Couldn’t call ${who}`,
-        detail: run.ok ? 'Started from MobileAgent' : fail,
+        detail: run.ok ? 'Started from Dex' : fail,
         outcome,
       };
     }
@@ -334,7 +334,7 @@ export function describeToolRun(
         title: run.ok
           ? `Opened ${str(args.query ?? args.appName ?? args.packageName, 'an app')}`
           : `Couldn’t open ${str(args.query ?? args.appName, 'the app')}`,
-        detail: run.ok ? 'From MobileAgent' : fail,
+        detail: run.ok ? 'From Dex' : fail,
         outcome,
       };
     case 'open_url':

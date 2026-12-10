@@ -233,7 +233,7 @@ export async function startListening(
     return { finish: () => {}, cancel: () => {} };
   }
   if (!(await ensureMic())) {
-    cb.onError?.('Allow the microphone to talk to MobileAgent.');
+    cb.onError?.('Allow the microphone to talk to Dex.');
     cb.onState?.('idle');
     return { finish: () => {}, cancel: () => {} };
   }

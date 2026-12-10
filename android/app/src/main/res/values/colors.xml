@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0C1016</color>
+    <!-- Midnight background: splash screen and the window behind the app. -->
+    <color name="splash_background">#0B1015</color>
+</resources>

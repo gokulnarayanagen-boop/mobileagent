@@ -79,7 +79,7 @@ function pad(n: number): string {
 
 export function backupFileName(now = Date.now()): string {
   const d = new Date(now);
-  return `mobileagent-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
+  return `dex-backup-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.json`;
 }
 
 export type ParseBackupResult =
@@ -91,16 +91,16 @@ export function parseBackup(text: string): ParseBackupResult {
   try {
     raw = JSON.parse(text);
   } catch {
-    return { ok: false, error: 'This file isn’t a MobileAgent backup.' };
+    return { ok: false, error: 'This file isn’t a Dex backup.' };
   }
   const file = raw as Partial<BackupFile> | null;
   if (!file || typeof file !== 'object' || file.format !== BACKUP_FORMAT) {
-    return { ok: false, error: 'This file isn’t a MobileAgent backup.' };
+    return { ok: false, error: 'This file isn’t a Dex backup.' };
   }
   if (typeof file.version !== 'number' || file.version > BACKUP_VERSION) {
     return {
       ok: false,
-      error: 'This backup comes from a newer version of MobileAgent. Update the app first.',
+      error: 'This backup comes from a newer version of Dex. Update the app first.',
     };
   }
   const data = file.data as Partial<BackupData> | undefined;
@@ -320,7 +320,7 @@ export function chatToText(
       body = body ? `${body}\n[Attached: ${names}]` : `[Attached: ${names}]`;
     }
     if (!body) continue;
-    lines.push(`${m.role === 'user' ? me : 'MobileAgent'}:`, body);
+    lines.push(`${m.role === 'user' ? me : 'Dex'}:`, body);
     if (m.sources?.length) {
       lines.push('Sources: ' + m.sources.map(s => s.url).join(' '));
     }

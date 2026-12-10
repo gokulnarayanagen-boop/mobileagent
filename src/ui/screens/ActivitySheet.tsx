@@ -114,7 +114,7 @@ export const ActivitySheet: React.FC<ActivitySheetProps> = ({ visible, onClose }
     <BottomSheet
       visible={visible}
       title="Activity"
-      subtitle="Everything MobileAgent did for you"
+      subtitle="Everything Dex did for you"
       onClose={onClose}
       tall>
       <View style={styles.stats}>
@@ -154,7 +154,7 @@ export const ActivitySheet: React.FC<ActivitySheetProps> = ({ visible, onClose }
         <View style={styles.empty}>
           <Text style={styles.emptyText}>
             {entries.length === 0
-              ? 'Nothing yet. When MobileAgent sends, calls, changes a setting or sets a reminder, it shows up here.'
+              ? 'Nothing yet. When Dex sends, calls, changes a setting or sets a reminder, it shows up here.'
               : 'Nothing of this kind yet.'}
           </Text>
         </View>

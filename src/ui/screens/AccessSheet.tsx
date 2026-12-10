@@ -51,7 +51,7 @@ const LOOK: Record<string, { icon: LucideIcon; tint: TintName; why: string }> = 
   microphone: {
     icon: Mic,
     tint: 'teal',
-    why: 'Turn on the microphone so you can talk to MobileAgent.',
+    why: 'Turn on the microphone so you can talk to Dex.',
   },
   calendar: {
     icon: CalendarDays,

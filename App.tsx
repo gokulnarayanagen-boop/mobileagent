@@ -6,6 +6,19 @@ import {
 } from 'react-native-safe-area-context';
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
+import {
+  adjustForState,
+  countFastCores,
+  recommendModel,
+  recommendSettings,
+  slowerThanTested,
+  testIsStale,
+  threadOptions,
+  toThreadSetting,
+  type DeviceSpecs,
+  type SpeedTest,
+} from './src/llm/DeviceTuning';
+import { runSpeedTest, SpeedTestStore, type SpeedTestStep } from './src/llm/SpeedTest';
 import { MemoryBank } from './src/memory/MemoryBank';
 import { NetSecrets, SECRET_BRAVE_KEY, SECRET_CLOUD_KEY } from './src/native/NetSecrets';
 import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
@@ -27,6 +40,7 @@ import {
   CURATED_GGUF_CATALOG,
   isProjectorFile,
   type DeviceMemoryInfo,
+  type DeviceSpecsInfo,
   type LocalModelFile,
   ModelManager,
 } from './src/native/ModelManager';
@@ -420,6 +434,17 @@ function AppShell() {
     temperature: 0.2,
     gpuOffload: false,
   });
+  // Fitting models and settings to this phone.
+  const [specsInfo, setSpecsInfo] = useState<DeviceSpecsInfo | null>(null);
+  const [speedTests, setSpeedTests] = useState<Record<string, SpeedTest>>({});
+  const [gpuUnsafe, setGpuUnsafe] = useState<string[]>([]);
+  const [speedTestStep, setSpeedTestStep] = useState<SpeedTestStep | null>(null);
+  const [lightReason, setLightReason] = useState<string | null>(null);
+  const [slowReplies, setSlowReplies] = useState(false);
+  const speedSamples = useRef<number[]>([]);
+  const speedTestCancel = useRef(false);
+  /** The settings were chosen (by the user or a test), so specs don't override them. */
+  const configChosen = useRef(false);
   const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
     mapPermissionsToItems({
       smsRead: false,
@@ -553,6 +578,7 @@ function AppShell() {
           }));
         }
         if (saved.runtimeConfig) {
+          configChosen.current = true;
           setRuntimeConfig(saved.runtimeConfig);
         }
         if (saved.toolPolicies) {
@@ -645,6 +671,13 @@ function AppShell() {
     toolPolicies,
     voiceSettings,
   ]);
+
+  // Saved chats are on screen: let the splash (orb) go after this frame.
+  useEffect(() => {
+    if (!hydrated) return;
+    const raf = requestAnimationFrame(() => AppLaunch.appReady());
+    return () => cancelAnimationFrame(raf);
+  }, [hydrated]);
 
   // Reminders change from notifications (Done / Snooze) and after reboots.
   useEffect(() => PlansNativeApi.subscribe(() => PlansStore.refresh()), []);
@@ -1048,15 +1081,21 @@ function AppShell() {
   );
 
   const loadModel = useCallback(
-    async (modelId: string) => {
+    async (modelId: string, configOverride?: RuntimeConfig) => {
       const target = models.find(m => m.id === modelId);
       if (!target?.localPath) return;
       setLoadingModelId(modelId);
       setLoadProgress(0);
       try {
+        // Lighter while battery saver is on, the battery is low, or it's hot.
+        const phone = await ModelManager.getPhoneState();
+        const { config, reason } = adjustForState(configOverride ?? runtimeConfig, phone);
+        setLightReason(reason);
+        speedSamples.current = [];
+        setSlowReplies(false);
         await llamaEngine.loadModel(
           target.localPath,
-          runtimeConfig,
+          config,
           progress => setLoadProgress(progress / 100),
           { mmprojPath: target.vision?.path },
         );
@@ -1087,6 +1126,144 @@ function AppShell() {
       ),
     );
   }, []);
+
+  // What this phone is made of, past speed tests, and a GPU try that crashed.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      await SpeedTestStore.recoverFromCrash().catch(() => null);
+      const [info, tests, unsafe] = await Promise.all([
+        ModelManager.getDeviceSpecs(),
+        SpeedTestStore.all(),
+        SpeedTestStore.gpuUnsafe(),
+      ]);
+      if (!alive) return;
+      setSpecsInfo(info);
+      setSpeedTests(tests);
+      setGpuUnsafe(unsafe);
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const deviceSpecs = useMemo<DeviceSpecs | null>(() => {
+    if (!specsInfo || !memoryInfo) return null;
+    return {
+      totalRamGb: memoryInfo.totalRamBytes / 1024 ** 3,
+      availRamGb: memoryInfo.availRamBytes / 1024 ** 3,
+      freeDiskGb: memoryInfo.freeDiskBytes / 1024 ** 3,
+      cores: specsInfo.cores,
+      fastCores: countFastCores(specsInfo.maxFreqsKhz),
+      chip: specsInfo.chip || undefined,
+      fingerprint: specsInfo.fingerprint || undefined,
+      appVersion: specsInfo.appVersion || undefined,
+    };
+  }, [specsInfo, memoryInfo]);
+
+  // First run: start from settings that suit this phone instead of fixed defaults.
+  useEffect(() => {
+    if (!hydrated || !deviceSpecs || configChosen.current) return;
+    configChosen.current = true;
+    setRuntimeConfig(prev => ({ ...prev, ...recommendSettings(deviceSpecs, null) }));
+  }, [hydrated, deviceSpecs]);
+
+  const bestModelId = useMemo(
+    () =>
+      recommendModel(
+        CURATED_GGUF_CATALOG.map(c => ({ id: c.id, sizeGb: c.sizeGb, minRamGb: c.minRamGb })),
+        deviceSpecs,
+      ),
+    [deviceSpecs],
+  );
+  const modelsForSheet = useMemo(
+    () => (bestModelId ? models.map(m => ({ ...m, recommended: m.id === bestModelId })) : models),
+    [models, bestModelId],
+  );
+
+  const loadedFile = models.find(m => m.id === loadedModelId)?.fileName ?? null;
+  const loadedTest = loadedFile ? speedTests[loadedFile] ?? null : null;
+  const loadedTestStale = loadedFile
+    ? testIsStale(loadedTest, {
+        modelFile: loadedFile,
+        fingerprint: deviceSpecs?.fingerprint,
+        appVersion: deviceSpecs?.appVersion,
+      })
+    : false;
+  const recommendedConfig = useMemo(
+    () => recommendSettings(deviceSpecs, loadedTestStale ? null : loadedTest),
+    [deviceSpecs, loadedTest, loadedTestStale],
+  );
+
+  // Replies much slower than the test showed: suggest testing again.
+  const slowCheck = useRef({ test: loadedTest, config: runtimeConfig, light: lightReason });
+  slowCheck.current = { test: loadedTest, config: runtimeConfig, light: lightReason };
+  useEffect(() => {
+    const off = llamaEngine.onSpeed?.(sample => {
+      if (sample.replyTokens < 20) return; // too short to time fairly
+      speedSamples.current = [...speedSamples.current.slice(-9), sample.writePerSec];
+      const { test, config, light } = slowCheck.current;
+      // Only when running as tested; lighter settings are slower on purpose.
+      const asTested =
+        !!test && config.threads === test.best.threads && config.gpuOffload === test.best.gpu;
+      if (!light && asTested && slowerThanTested(speedSamples.current, test)) {
+        setSlowReplies(true);
+      }
+    });
+    return off;
+  }, []);
+
+  const runSpeedTestFor = useCallback(
+    async (modelId: string) => {
+      const target = models.find(m => m.id === modelId);
+      if (!target?.localPath || !target.fileName || speedTestStep) return;
+      const file = target.fileName;
+      speedTestCancel.current = false;
+      setSpeedTestStep({ step: 0, total: 1, label: 'Getting ready' });
+      await llamaEngine.stop();
+      llamaEngine.setBusy?.(true);
+      let next: RuntimeConfig = runtimeConfig;
+      try {
+        const result = await runSpeedTest({
+          engine: llamaEngine,
+          modelPath: target.localPath,
+          modelFile: file,
+          base: runtimeConfig,
+          threadOptions: threadOptions(deviceSpecs ?? { cores: 4, fastCores: 4 }),
+          tryGpu: !gpuUnsafe.includes(file),
+          fingerprint: deviceSpecs?.fingerprint,
+          appVersion: deviceSpecs?.appVersion,
+          onStep: setSpeedTestStep,
+          isCancelled: () => speedTestCancel.current,
+        });
+        if (result) {
+          await SpeedTestStore.save(result);
+          setSpeedTests(prev => ({ ...prev, [file]: result }));
+          next = {
+            ...runtimeConfig,
+            threads: toThreadSetting(result.best.threads),
+            gpuOffload: result.best.gpu,
+          };
+          configChosen.current = true;
+          setRuntimeConfig(next);
+        }
+      } catch {
+        // Fall through: load it back the way it was.
+      } finally {
+        llamaEngine.setBusy?.(false);
+        setSpeedTestStep(null);
+      }
+      await loadModel(modelId, next);
+    },
+    [deviceSpecs, gpuUnsafe, loadModel, models, runtimeConfig, speedTestStep],
+  );
+
+  const applyRecommendedSettings = useCallback(() => {
+    const next: RuntimeConfig = { ...runtimeConfig, ...recommendedConfig };
+    configChosen.current = true;
+    setRuntimeConfig(next);
+    if (loadedModelId) loadModel(loadedModelId, next);
+  }, [loadModel, loadedModelId, recommendedConfig, runtimeConfig]);
 
   const deleteModel = useCallback(
     async (modelId: string) => {
@@ -1307,15 +1484,28 @@ function AppShell() {
 
       <ModelsSheet
         visible={activeSheet === 'models'}
-        models={models}
+        models={modelsForSheet}
         loadedModelId={loadedModelId}
         loadingModelId={loadingModelId}
         loadProgress={loadProgress}
         memoryInfo={memoryInfo}
         runtimeConfig={runtimeConfig}
-        onUpdateRuntimeConfig={next =>
-          setRuntimeConfig(prev => ({ ...prev, ...next }))
-        }
+        onUpdateRuntimeConfig={next => {
+          configChosen.current = true;
+          setRuntimeConfig(prev => ({ ...prev, ...next }));
+        }}
+        maxThreads={Math.max(4, deviceSpecs?.fastCores ?? 6)}
+        speedTest={loadedTestStale ? null : loadedTest}
+        speedTestOld={!!loadedTest && loadedTestStale}
+        slowReplies={slowReplies}
+        speedTestStep={speedTestStep}
+        onRunSpeedTest={() => loadedModelId && runSpeedTestFor(loadedModelId)}
+        onCancelSpeedTest={() => {
+          speedTestCancel.current = true;
+        }}
+        lightReason={lightReason}
+        recommendedConfig={recommendedConfig}
+        onApplyRecommended={applyRecommendedSettings}
         onStartDownload={startDownload}
         onCancelDownload={cancelDownload}
         onLoadModel={loadModel}

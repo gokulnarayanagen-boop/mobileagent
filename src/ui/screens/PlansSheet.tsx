@@ -186,7 +186,7 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
         kind: 'reminder',
         title: r.title,
         sub: r.prompt
-          ? 'Task · MobileAgent runs it and sends the answer'
+          ? 'Task · Dex runs it and sends the answer'
           : r.sourceSessionId
           ? 'Reminder · made in chat'
           : 'Reminder',

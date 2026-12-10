@@ -136,7 +136,7 @@ export const A2UIGalleryModal: React.FC<A2UIGalleryModalProps> = ({
     <BottomSheet
       visible={visible}
       title="Widget Lab"
-      subtitle="Try the interactive cards MobileAgent can show"
+      subtitle="Try the interactive cards Dex can show"
       onClose={onClose}
       tall
       contentGap={14}

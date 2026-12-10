@@ -54,6 +54,11 @@ object AssistSupport {
     }
 }
 
+/** Set once the app has drawn its first screen; the splash waits for it. */
+object AppReady {
+    @Volatile var ready = false
+}
+
 /** What the app was opened with: a shared link, a prompt handed over, etc. */
 object LaunchIntents {
     const val EXTRA_PROMPT = "mobileagent.prompt"
@@ -99,6 +104,12 @@ class AppLaunchModule(reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun removeListeners(count: Int) {
+    }
+
+    /** The app's first screen is up: let the splash go. */
+    @ReactMethod
+    fun appReady() {
+        AppReady.ready = true
     }
 
     @ReactMethod
@@ -198,7 +209,7 @@ object FloatingBubble {
         }
         val orb = ImageView(ctx).apply {
             setImageResource(R.drawable.assist_bubble)
-            contentDescription = "MobileAgent"
+            contentDescription = "Dex"
             elevation = 8 * density
         }
         var downX = 0f

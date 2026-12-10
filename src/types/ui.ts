@@ -204,7 +204,7 @@ export interface ProactiveSummary {
 
 export interface RuntimeConfig {
   contextLength: 2048 | 4096 | 8192;
-  threads: 2 | 4 | 6;
+  threads: 2 | 4 | 6 | 8;
   temperature: number;
   gpuOffload: boolean;
 }

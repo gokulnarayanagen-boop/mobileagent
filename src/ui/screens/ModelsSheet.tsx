@@ -10,8 +10,11 @@ import {
 } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import {
+  BatteryLow,
+  Check,
   Download,
   FolderOpen,
+  Gauge,
   Minus,
   Plus,
   ScanEye,
@@ -19,6 +22,8 @@ import {
   TriangleAlert,
 } from 'lucide-react-native';
 import type { DeviceMemoryInfo } from '../../native/ModelManager';
+import { describeRun, wordsPerSecond, type SpeedTest } from '../../llm/DeviceTuning';
+import type { SpeedTestStep } from '../../llm/SpeedTest';
 import type { CloudSettings, ModelItem, RuntimeConfig } from '../../types/ui';
 import { CloudSettingsCard } from '../components/CloudSettingsCard';
 import { BreathingMark } from '../components/BreathingMark';
@@ -55,11 +60,31 @@ interface ModelsSheetProps {
   cloud?: CloudSettings;
   onUpdateCloud?: (next: Partial<CloudSettings>) => void;
   onSaveCloudKey?: (key: string) => Promise<void>;
+  /** Most CPU threads worth offering (the phone's fast cores). */
+  maxThreads?: number;
+  /** Speed test for the running model, if it's still current. */
+  speedTest?: SpeedTest | null;
+  /** There was a test, but the phone, Dex or the model changed since. */
+  speedTestOld?: boolean;
+  /** Replies keep coming much slower than the test showed. */
+  slowReplies?: boolean;
+  speedTestStep?: SpeedTestStep | null;
+  onRunSpeedTest?: () => void;
+  onCancelSpeedTest?: () => void;
+  /** Why lighter settings are on right now (battery saver, heat…). */
+  lightReason?: string | null;
+  /** What suits this phone best. */
+  recommendedConfig?: Pick<RuntimeConfig, 'contextLength' | 'threads' | 'gpuOffload'>;
+  onApplyRecommended?: () => void;
   onClose: () => void;
 }
 
 const GB = 1024 ** 3;
-const THREAD_STEPS: RuntimeConfig['threads'][] = [2, 4, 6];
+const ALL_THREAD_STEPS: RuntimeConfig['threads'][] = [2, 4, 6, 8];
+
+function settingsLabel(c: Pick<RuntimeConfig, 'contextLength' | 'threads' | 'gpuOffload'>): string {
+  return `${c.contextLength / 1024}K memory · ${c.threads} threads · GPU ${c.gpuOffload ? 'on' : 'off'}`;
+}
 
 function gb(n: number): string {
   return n >= 10 ? `${Math.round(n)} GB` : `${n.toFixed(1)} GB`;
@@ -138,8 +163,24 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
   cloud,
   onUpdateCloud,
   onSaveCloudKey,
+  maxThreads = 6,
+  speedTest,
+  speedTestOld,
+  slowReplies,
+  speedTestStep,
+  onRunSpeedTest,
+  onCancelSpeedTest,
+  lightReason,
+  recommendedConfig,
+  onApplyRecommended,
   onClose,
 }) => {
+  const THREAD_STEPS = ALL_THREAD_STEPS.filter(n => n <= maxThreads);
+  const matchesBest =
+    !!recommendedConfig &&
+    recommendedConfig.contextLength === runtimeConfig.contextLength &&
+    recommendedConfig.threads === runtimeConfig.threads &&
+    recommendedConfig.gpuOffload === runtimeConfig.gpuOffload;
   const [customName, setCustomName] = useState('');
   const [customUrl, setCustomUrl] = useState('');
   const scrollRef = useRef<ScrollView | null>(null);
@@ -216,7 +257,7 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
     return (
       <Text style={styles.status}>
         {sizeLabel(m.sizeGb)} · needs {m.minRamGb} GB memory
-        {m.recommended ? ' · Recommended' : ''}
+        {m.recommended ? ' · Best for your phone' : ''}
       </Text>
     );
   };
@@ -266,6 +307,87 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
     );
   };
 
+  /** "How fast on this phone" inside the running card. */
+  const renderSpeed = () => {
+    if (speedTestStep) {
+      const frac = speedTestStep.total ? speedTestStep.step / speedTestStep.total : 0;
+      return (
+        <View style={styles.speedBox}>
+          <View style={styles.speedRow}>
+            <Gauge size={15} color={colors.accentBright} />
+            <Text style={[styles.speedText, { color: colors.accentBright }]}>
+              Testing speed · {speedTestStep.step} of {speedTestStep.total}
+              {speedTestStep.step > 0 ? ` · ${speedTestStep.label}` : ''}
+            </Text>
+          </View>
+          <Bar value={Math.max(0.04, frac)} />
+          <View style={styles.speedRow}>
+            <Text style={[styles.speedNote, styles.flex]}>
+              About a minute. Keep Dex open; Basic mode answers meanwhile.
+            </Text>
+            {onCancelSpeedTest ? (
+              <TouchableOpacity style={styles.btnNeutral} onPress={onCancelSpeedTest}>
+                <Text style={styles.btnNeutralText}>Stop</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        </View>
+      );
+    }
+    if (!onRunSpeedTest) return null;
+    const tested = !!speedTest;
+    const words = speedTest ? wordsPerSecond(speedTest.best.writePerSec) : 0;
+    return (
+      <View style={styles.speedBox}>
+        <View style={styles.speedRow}>
+          <Gauge size={15} color={tested ? tints.green.fg : colors.textMuted} />
+          <Text style={[styles.speedText, tested ? { color: tints.green.fg } : null]}>
+            {speedTest
+              ? describeRun(speedTest.best)
+              : speedTestOld
+                ? 'Your phone, Dex or the model changed since the last speed test'
+                : 'Not tested on this phone yet'}
+          </Text>
+        </View>
+        {slowReplies ? (
+          <View style={styles.warnRow}>
+            <TriangleAlert size={13} color={colors.statusWarn} />
+            <Text style={styles.warnText}>Replies are slower than the last test</Text>
+          </View>
+        ) : null}
+        {speedTest && words < 6 ? (
+          <Text style={styles.speedNote}>Feels slow? Smaller models answer faster.</Text>
+        ) : null}
+        {speedTest?.gpuNote ? (
+          <Text style={styles.speedNote}>GPU doesn’t speed up this model on your phone.</Text>
+        ) : null}
+        {lightReason ? (
+          <View style={styles.speedRow}>
+            <BatteryLow size={14} color={colors.statusWarn} />
+            <Text style={[styles.speedNote, styles.flex]}>
+              Lighter settings for now: {lightReason}. Load again later for full speed.
+            </Text>
+          </View>
+        ) : null}
+        {tested && !slowReplies ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            style={styles.linkBtn}
+            onPress={onRunSpeedTest}>
+            <Text style={styles.linkText}>Test again</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            accessibilityRole="button"
+            style={styles.btnSolidWide}
+            onPress={onRunSpeedTest}>
+            <Text style={styles.btnSolidText}>Find best settings · about 1 min</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+    );
+  };
+
   const renderAction = (m: ModelItem) => {
     if (loadingModelId === m.id) return null;
     if (m.status === 'downloading') {
@@ -285,8 +407,8 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
             <Trash2 size={16} color={colors.textMuted} />
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.btnSolid, loadingModelId ? styles.dim : null]}
-            disabled={!!loadingModelId}
+            style={[styles.btnSolid, loadingModelId || speedTestStep ? styles.dim : null]}
+            disabled={!!loadingModelId || !!speedTestStep}
             onPress={() => onLoadModel(m.id)}>
             <Text style={styles.btnSolidText}>Load</Text>
           </TouchableOpacity>
@@ -359,7 +481,7 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
                   <View style={styles.liveDot} />
                   <Text style={styles.liveText} numberOfLines={1}>
                     Running · {sizeLabel(loaded.sizeGb)}
-                    {loaded.recommended ? ' · Recommended' : ''}
+                    {loaded.recommended ? ' · Best for your phone' : ''}
                   </Text>
                 </View>
               </View>
@@ -380,6 +502,7 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
                 <Text style={styles.miniValue}>{runtimeConfig.gpuOffload ? 'On' : 'Off'}</Text>
               </View>
             </View>
+            {renderSpeed()}
             <View style={styles.twoBtns}>
               <TouchableOpacity style={styles.btnWide} onPress={onUnloadModel}>
                 <Text style={styles.btnNeutralText}>Unload</Text>
@@ -534,6 +657,37 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
 
       <View onLayout={e => (tuneY.current = e.nativeEvent.layout.y)}>
         <Section label="TUNE SETTINGS">
+          {recommendedConfig && onApplyRecommended ? (
+            <View style={[styles.card, styles.bestCard]}>
+              {matchesBest ? (
+                <View style={styles.speedRow}>
+                  <Check size={16} color={tints.green.fg} />
+                  <Text style={[styles.speedText, { color: tints.green.fg }]}>
+                    Using the best settings for your phone
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View style={styles.flex}>
+                    <Text style={styles.tuneTitle}>Best for your phone</Text>
+                    <Text style={styles.tuneSub}>
+                      {settingsLabel(recommendedConfig)}
+                      {speedTest ? ' · from your speed test' : ' · from your phone’s specs'}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    style={[styles.btnSolidWide, speedTestStep ? styles.dim : null]}
+                    disabled={!!speedTestStep}
+                    onPress={onApplyRecommended}>
+                    <Text style={styles.btnSolidText}>
+                      {loaded ? 'Use these and reload' : 'Use these settings'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          ) : null}
           <View style={styles.card0}>
             <View style={styles.tuneBlock}>
               <View style={styles.tuneHead}>
@@ -1002,6 +1156,41 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: colors.textPrimary,
+  },
+  speedBox: {
+    gap: 8,
+    paddingTop: 4,
+  },
+  speedRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  speedText: {
+    flex: 1,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  speedNote: {
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.textMuted,
+  },
+  linkBtn: {
+    alignSelf: 'flex-start',
+    minHeight: 32,
+    justifyContent: 'center',
+  },
+  linkText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.accentBright,
+  },
+  bestCard: {
+    gap: 10,
+    marginBottom: 8,
   },
   footNote: {
     paddingHorizontal: 4,

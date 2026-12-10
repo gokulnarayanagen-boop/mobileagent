@@ -115,6 +115,8 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     // Turns camera photos upright.
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Splash screen (the orb) on every Android version.
+    implementation("androidx.core:core-splashscreen:1.0.1")
 
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")

@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Midnight orb (same design as the launcher icon), for the splash screen.
+  288dp canvas: Android shows the middle 192dp circle, so everything sits
+  within radius 341 of the 1024 viewport.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+
+    <!-- Soft aura behind the orb -->
+    <path android:pathData="M512,232a280,280 0,1 1,0 560a280,280 0,1 1,0 -560z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="512"
+                android:centerY="512"
+                android:gradientRadius="280">
+                <item android:offset="0" android:color="#292DD4BF" />
+                <item android:offset="0.6" android:color="#0D14B8A6" />
+                <item android:offset="1" android:color="#000B1015" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Outer orbit -->
+    <path
+        android:pathData="M512,202a310,310 0,1 1,0 620a310,310 0,1 1,0 -620z"
+        android:strokeColor="#3D2DD4BF"
+        android:strokeWidth="4" />
+
+    <!-- Bright arc on the outer orbit -->
+    <path
+        android:pathData="M522.82,202.19A310,310 0,0 1,806.83 416.21"
+        android:strokeColor="#FF5EEAD4"
+        android:strokeLineCap="round"
+        android:strokeWidth="11" />
+
+    <!-- Inner orbit -->
+    <path
+        android:pathData="M512,278a234,234 0,1 1,0 468a234,234 0,1 1,0 -468z"
+        android:strokeColor="#262DD4BF"
+        android:strokeWidth="3" />
+
+    <!-- The orb -->
+    <path android:pathData="M512,344a168,168 0,1 1,0 336a168,168 0,1 1,0 -336z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="464.96"
+                android:centerY="444.8"
+                android:gradientRadius="241.92">
+                <item android:offset="0" android:color="#FFE6FFFA" />
+                <item android:offset="0.32" android:color="#FF5EEAD4" />
+                <item android:offset="0.68" android:color="#FF0D9488" />
+                <item android:offset="1" android:color="#FF064E47" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

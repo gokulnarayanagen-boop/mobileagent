@@ -65,7 +65,7 @@ jest.mock('lucide-react-native', () => {
   );
 });
 
-test('renders MobileAgent app shell correctly', async () => {
+test('renders Dex app shell correctly', async () => {
   let tree: ReactTestRenderer.ReactTestRenderer;
   await ReactTestRenderer.act(async () => {
     tree = ReactTestRenderer.create(<App />);

@@ -66,7 +66,7 @@ class FilesModule(reactContext: ReactApplicationContext) :
     private fun begin(promise: Promise, request: Int, intent: Intent) {
         val activity = reactApplicationContext.currentActivity
         if (activity == null) {
-            promise.reject("NO_ACTIVITY", "Open MobileAgent first")
+            promise.reject("NO_ACTIVITY", "Open Dex first")
             return
         }
         if (pending != null) {

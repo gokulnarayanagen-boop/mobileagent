@@ -424,7 +424,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
           <View style={styles.brandRow}>
             <BreathingMark size={32} animated={false} />
             <View style={styles.flex}>
-              <Text style={styles.brandTitle}>MobileAgent</Text>
+              <Text style={styles.brandTitle}>Dex</Text>
               <Text style={styles.brandSub} numberOfLines={1}>
                 Private · runs on your phone
               </Text>

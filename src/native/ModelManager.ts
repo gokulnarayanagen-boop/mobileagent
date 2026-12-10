@@ -18,6 +18,23 @@ export interface DeviceMemoryInfo {
   totalDiskBytes: number;
 }
 
+export interface DeviceSpecsInfo {
+  cores: number;
+  /** Top speed of each core in kHz (0 when unknown). */
+  maxFreqsKhz: number[];
+  chip: string;
+  fingerprint: string;
+  appVersion: string;
+  sdk: number;
+}
+
+export interface PhoneStateInfo {
+  batterySaver: boolean;
+  batteryPct: number | null;
+  charging: boolean;
+  thermal: number;
+}
+
 export interface ModelDownloadProgressEvent {
   fileName: string;
   bytesDownloaded: number;
@@ -131,6 +148,24 @@ export const ModelManager = {
       };
     }
     return native.getDeviceMemoryInfo();
+  },
+
+  async getDeviceSpecs(): Promise<DeviceSpecsInfo | null> {
+    if (!native?.getDeviceSpecs) return null;
+    try {
+      return await native.getDeviceSpecs();
+    } catch {
+      return null;
+    }
+  },
+
+  async getPhoneState(): Promise<PhoneStateInfo | null> {
+    if (!native?.getPhoneState) return null;
+    try {
+      return await native.getPhoneState();
+    } catch {
+      return null;
+    }
   },
 
   async listModels(): Promise<LocalModelFile[]> {

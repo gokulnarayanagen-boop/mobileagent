@@ -449,19 +449,35 @@ export function buildSystemPrompt(
     ? `\nUser instructions: ${preferences.customInstructions.trim()}`
     : '';
 
+  // Order matters for speed: the model reuses whatever start of the prompt
+  // it saw last turn, so what never changes goes first (tools), what changes
+  // now and then next (style, memories), and the clock last.
   return [
-    `You are MobileAgent, an on-device Android assistant helping ${preferences.displayName || 'the user'}.`,
-    `Current time: ${nowIso}`,
-    styleGuide,
+    `You are Dex, an on-device Android assistant helping ${preferences.displayName || 'the user'}.`,
+    `To call a device tool, output:\n<tool_call>{"name": "tool_name", "arguments": {...}}</tool_call>`,
+    `Only call tools listed below. After receiving tool results, reply cleanly without mentioning internal tool names.\nAvailable tools:\n${toolLines}`,
+    pastChatsLine,
+    `\n${styleGuide}`,
     customBlock,
     routineBlock,
     memoriesBlock,
-    pastChatsLine,
-    `\nTo call a device tool, output:\n<tool_call>{"name": "tool_name", "arguments": {...}}</tool_call>`,
-    `Only call tools listed below. After receiving tool results, reply cleanly without mentioning internal tool names.\nAvailable tools:\n${toolLines}`,
+    `\nCurrent time: ${promptTime(nowIso)}`,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * Local time to the minute, e.g. "Thursday 2026-12-10 10:54". Seconds would
+ * change the prompt every turn for nothing.
+ */
+export function promptTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${WEEKDAYS[d.getDay()]} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function parseToolCalls(
