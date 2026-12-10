@@ -576,7 +576,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
      * WhatsApp doesn't let other apps send for you: the user taps Send there.
      */
     @ReactMethod
-    fun openWhatsAppChat(phoneNumber: String, message: String, promise: Promise) {
+    fun openWhatsAppChat(phoneNumber: String, message: String, autoSend: Boolean, promise: Promise) {
         try {
             val ctx = reactApplicationContext
             val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
@@ -609,11 +609,19 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 promise.reject("NO_WHATSAPP", "WhatsApp isn't installed on this phone")
                 return
             }
-            promise.resolve(Arguments.createMap().apply {
-                putBoolean("opened", true)
-                putString("phoneNumber", "+$digits")
-                putString("app", opened)
-            })
+            val pkg: String = opened
+            val reply = { sent: Boolean ->
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("opened", true)
+                    putBoolean("sent", sent)
+                    putString("phoneNumber", "+$digits")
+                    putString("app", pkg)
+                })
+            }
+            // With "Screen reader & taps" on, press Send for the user.
+            if (!(autoSend && message.isNotBlank() && AgentAccessibilityService.armSend(pkg, message, 12000L, reply))) {
+                reply(false)
+            }
         } catch (e: Exception) {
             promise.reject("WHATSAPP_ERROR", e.message, e)
         }
@@ -627,7 +635,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         }
         try {
             val q = query.trim().lowercase()
-            val safeLimit = limit.coerceIn(1, 30)
+            // Up to the whole address book, for spelling-tolerant matching on the phone.
+            val safeLimit = limit.coerceIn(1, 5000)
             val arr = Arguments.createArray()
             val seen = HashSet<String>()
 

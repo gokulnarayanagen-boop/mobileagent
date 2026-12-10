@@ -29,6 +29,17 @@ export interface UserPreferences {
   webSearch?: WebSearchSettings;
   /** Cloud "smart mode"; the API key itself lives in the Android keystore. */
   cloud?: CloudSettings;
+  /** The daily morning brief. */
+  brief?: BriefSettings;
+}
+
+export interface BriefSettings {
+  enabled?: boolean;
+  /** "07:30" */
+  time?: string;
+  city?: string;
+  /** The daily task that posts it. */
+  taskId?: string;
 }
 
 export type WebSearchProvider = 'basic' | 'brave' | 'searxng';

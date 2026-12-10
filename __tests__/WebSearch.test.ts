@@ -206,7 +206,12 @@ describe('agent turns with web search', () => {
     );
     const done = s.traces.find(t => t.toolName === 'web_search' && t.status === 'success');
     expect(done?.args.query).toBe('capital of Peru');
-    expect(urls.every(u => u.includes('capital%20of%20Peru'))).toBe(true);
+    // Searches carry only the cleaned words; the Wikipedia summary asks for a found article by name.
+    const searches = urls.filter(u => !u.includes('/page/summary/'));
+    expect(searches.every(u => u.includes('capital%20of%20Peru'))).toBe(true);
+    expect(urls.filter(u => u.includes('/page/summary/'))).toEqual([
+      'https://en.wikipedia.org/api/rest_v1/page/summary/Peru',
+    ]);
     expect(s.sources.map(x => x.site)).toEqual(['en.wikipedia.org', 'en.wikipedia.org']);
     expect(s.deltas[s.deltas.length - 1]).toContain('Lima is the capital of Peru.');
   });

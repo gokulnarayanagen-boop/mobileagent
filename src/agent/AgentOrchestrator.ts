@@ -66,7 +66,13 @@ import type {
 import {
   buildSearchQuery,
   DEFAULT_WEB_SEARCH,
+  cityOffset,
   describeResults,
+  isFactQuestion,
+  searchNews,
+  searchWeather,
+  topHeadlines,
+  picturesSubject,
   freshnessFor,
   looksLikePerson,
   nameCandidates,
@@ -78,7 +84,15 @@ import {
   toSources,
   type WebSearchOutcome,
 } from '../web/WebSearch';
-import { buildWebSearchConfirmSurface, providerLabel } from '../web/webSurfaces';
+import { describeQuote, fetchQuote, formatPrice, parseQuoteRequest, type Quote, type QuoteRequest } from '../web/Quotes';
+import {
+  buildFactSurface,
+  buildQuoteSurface,
+  buildPicturesSurface,
+  buildWeatherSurface,
+  buildWebSearchConfirmSurface,
+  providerLabel,
+} from '../web/webSurfaces';
 import {
   buildSummaryRequest,
   cleanSummary,
@@ -96,10 +110,18 @@ import {
   buildRealScreenSummarySurface,
   buildRealUiElementsSurface,
 } from './RealSurfaceBuilder';
+import { briefCity, buildMorningBrief, isBriefRequest } from '../brief/MorningBrief';
+import { describeTime, describeTimeElsewhere, parseTimeQuestion } from './LocalAnswers';
 import {
+  fuzzyContacts,
+  noticeFrom,
+  parseReadRequest,
+  parseReplyRequest,
   looksLikePhoneNumber,
   numberCameFromUser,
+  parseCallRequest,
   parseMessageRequest,
+  stripHonorifics,
   rankContacts,
   relationAliases,
   type ContactLike,
@@ -572,11 +594,63 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const outcome = await webSearchStep(query, removed, settings, freshness, callbacks);
     if (!outcome || token.cancelled) return;
     if (outcome.results.length > 0) callbacks.onSources?.(toSources(outcome));
+
+    // Quick answers: no need to wait for the model.
+    if (outcome.kind === 'weather' && outcome.weather) {
+      const w = outcome.weather;
+      const today =
+        w.min != null && w.max != null
+          ? ` Today ${w.min}–${w.max}°C${w.rainChance != null ? `, ${w.rainChance}% chance of rain` : ''}.`
+          : '';
+      const plain = `${w.emoji} **${w.place}:** ${w.temp}°C and ${w.desc} right now.${today}`;
+      const sid = nextAgentId('surf_weather');
+      callbacks.onA2UIMessages(buildWeatherSurface(sid, w), sid);
+      const tomorrow = w.tomorrow
+        ? ` Tomorrow ${w.tomorrow.min}–${w.tomorrow.max}°C, ${w.tomorrow.desc}.`
+        : '';
+      await speak(
+        prompt,
+        history,
+        ctx,
+        token,
+        callbacks,
+        `Live weather (Open-Meteo): ${w.place} now ${w.temp}°C, ${w.desc}.${today}${tomorrow}${w.humidity != null ? ` Humidity ${w.humidity}%.` : ''}`,
+        plain,
+      );
+      return;
+    }
+    if (outcome.kind === 'pictures' && outcome.pictures?.length) {
+      const subject = picturesSubject(outcome.query) ?? outcome.query;
+      callbacks.onTextDelta(`Here are pictures of ${subject}. Tap one to open it.`);
+      const sid = nextAgentId('surf_pics');
+      callbacks.onA2UIMessages(buildPicturesSurface(sid, subject, outcome.pictures), sid);
+      return;
+    }
+    if (outcome.kind === 'news') {
+      if (llm.isLoaded() && outcome.results.length > 0) {
+        // A real answer in its own words, from the headlines (no page reads, so it's quick).
+        await runLocalLlmMode(prompt, history, ctx, token, callbacks, {
+          extraContext: resultsForModel(outcome),
+        });
+        return;
+      }
+      callbacks.onTextDelta(describeResults(outcome));
+      return;
+    }
+    const fact = outcome.fact;
+    const showFact = () => {
+      if (!fact?.image) return;
+      const sid = nextAgentId('surf_fact');
+      callbacks.onA2UIMessages(buildFactSurface(sid, fact), sid);
+    };
+
     if (llm.isLoaded() && (outcome.results.length > 0 || outcome.answer)) {
-      // Read the top page for detail (same private, cookie-free request).
-      let pageText: string | undefined;
+      showFact();
+      // Read the top page for detail (same private, cookie-free request);
+      // a Wikipedia summary already is that detail.
+      let pageText: string | undefined = fact?.extract;
       const top = outcome.results[0];
-      if (top) {
+      if (top && !pageText) {
         const page = await executeToolWithTrace('fetch_url', { url: top.url }, callbacks);
         if (token.cancelled) return;
         if (page.ok) pageText = (page.result as { text?: string }).text;
@@ -584,6 +658,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       await runLocalLlmMode(prompt, history, ctx, token, callbacks, {
         extraContext: resultsForModel(outcome, pageText),
       });
+      return;
+    }
+    if (fact) {
+      // Without a model: Wikipedia's own summary, with the photo.
+      const words = fact.extract.length > 600 ? `${fact.extract.slice(0, 599).trimEnd()}…` : fact.extract;
+      callbacks.onTextDelta(`${words} [1]`);
+      showFact();
       return;
     }
     callbacks.onTextDelta(describeResults(outcome));
@@ -599,16 +680,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     who: { name?: string; number?: string },
     userTexts: string[],
     callbacks: AgentTurnCallbacks,
-  ): Promise<{ name: string; number: string; note: string; matches?: ContactLike[] }> {
+  ): Promise<{ name: string; number: string; note: string; matches?: ContactLike[]; certain?: boolean }> {
     const rawName = (who.name ?? '').trim();
     const rawNumber = (who.number ?? '').trim();
     if (rawNumber && numberCameFromUser(rawNumber, userTexts)) {
-      return { name: rawName || rawNumber, number: rawNumber, note: '' };
+      return { name: rawName || rawNumber, number: rawNumber, note: '', certain: true };
     }
     if (looksLikePhoneNumber(rawName) && numberCameFromUser(rawName, userTexts)) {
-      return { name: rawName, number: rawName, note: '' };
+      return { name: rawName, number: rawName, note: '', certain: true };
     }
-    const name = looksLikePhoneNumber(rawName) ? '' : rawName;
+    const name = looksLikePhoneNumber(rawName) ? '' : stripHonorifics(rawName);
     if (!name) {
       return { name: '', number: '', note: 'Who should I send it to? Tap Choose contact, or type a name or number in To.' };
     }
@@ -635,6 +716,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       number: best.phoneNumber,
       note: ambiguous ? 'More than one contact matches. Pick the right one on the card.' : '',
       matches: ambiguous ? ranked : undefined,
+      // Sure enough to send without a card: one person, by name or family word,
+      // not a spelling guess.
+      certain: !ambiguous && best.score <= 3,
     };
   }
 
@@ -667,20 +751,401 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         if (Array.isArray(more)) all.push(...more);
       }
     }
-    return { matches: rankContacts(name, all, aliases) };
+    const ranked = rankContacts(name, all, aliases);
+    if (ranked.length > 0) return { matches: ranked };
+    // Spelled differently in contacts (Yugender / Yugendher): compare by sound.
+    const everyone = await device.searchContacts('', 5000).catch(() => [] as ContactLike[]);
+    return { matches: fuzzyContacts(name, Array.isArray(everyone) ? everyone : []) };
   }
 
-  /** A message to someone: look them up, then show the card to check and send. */
+  /** "Brief me": weather, gold, news, today's plans and messages, no model needed. */
+  async function runBriefRoute(
+    prompt: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const web = { ...DEFAULT_WEB_SEARCH, ...(ctx.preferences.webSearch ?? {}) };
+    const online = web.enabled;
+    const traceId = nextAgentId('tool');
+    const started = Date.now();
+    callbacks.onToolTraceUpsert({ id: traceId, toolName: 'morning_brief', args: {}, status: 'running' });
+    const brief = await buildMorningBrief(
+      { city: briefCity(ctx.preferences), name: ctx.preferences.displayName },
+      {
+        weather: async city => {
+          if (!online) return null;
+          logOutgoing(`Open-Meteo weather: ${city}`);
+          return (await searchWeather(city))?.weather ?? null;
+        },
+        news: async q => {
+          if (!online) return [];
+          logOutgoing(`Google News: ${q}`);
+          return searchNews(q);
+        },
+        topNews: async () => {
+          if (!online) return [];
+          logOutgoing('Google News: top stories');
+          return topHeadlines();
+        },
+        agenda: async () => {
+          const end = new Date();
+          end.setHours(24, 0, 0, 0);
+          const { items } = await buildAgenda(Date.now(), end.getTime());
+          return items
+            .filter(i => !('done' in i && i.done))
+            .map(i => `${i.title} at ${i.timeLabel}`);
+        },
+        notifications: async () => {
+          const list = await device.getRecentNotifications(undefined, 30);
+          return Array.isArray(list) ? list : [];
+        },
+      },
+    );
+    if (token.cancelled) return;
+    callbacks.onToolTraceUpsert({
+      id: traceId,
+      toolName: 'morning_brief',
+      args: {},
+      status: 'success',
+      durationMs: Date.now() - started,
+    });
+    if (brief.sources.length) callbacks.onSources?.(brief.sources);
+    await speak(
+      prompt,
+      history,
+      ctx,
+      token,
+      callbacks,
+      `The user's brief for today:\n${brief.text}\nRetell it as a short, friendly brief with the same facts and keep the [n] citations.`,
+      brief.text,
+    );
+  }
+
+  /** Notifications from one person, newest first. */
+  async function noticesFrom(name: string): Promise<CapturedNotificationInfo[]> {
+    const list = await device.getRecentNotifications(undefined, 60).catch(() => [] as CapturedNotificationInfo[]);
+    return (Array.isArray(list) ? list : [])
+      .filter(n => noticeFrom(name, n.title))
+      .sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  function ago(ts: number): string {
+    const mins = Math.max(0, Math.round((Date.now() - ts) / 60000));
+    if (mins < 1) return 'just now';
+    if (mins < 60) return `${mins} min ago`;
+    const h = Math.round(mins / 60);
+    return h < 24 ? `${h} h ago` : `${Math.round(h / 24)} d ago`;
+  }
+
+  /** "What did Amma say?": her latest messages from notifications, with Reply. */
+  async function runReadFromRoute(
+    prompt: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
+    from: string,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const traceId = nextAgentId('tool');
+    callbacks.onToolTraceUpsert({ id: traceId, toolName: 'get_recent_notifications', args: { from }, status: 'running' });
+    const found = await noticesFrom(from);
+    if (token.cancelled) return;
+    callbacks.onToolTraceUpsert({
+      id: traceId,
+      toolName: 'get_recent_notifications',
+      args: { from },
+      status: 'success',
+      resultSummary: `${found.length} from ${from}`,
+    });
+    if (found.length === 0) {
+      // Not in notifications: their texts (SMS), if Dex may read them.
+      const sms = await executeToolWithTrace('read_sms', { limit: 20 }, callbacks);
+      if (token.cancelled) return;
+      const theirs = (sms.ok && Array.isArray(sms.result) ? (sms.result as SmsMessageInfo[]) : [])
+        .filter(m => m.isInbox && noticeFrom(from, m.contactName || m.address))
+        .slice(0, 3);
+      if (theirs.length > 0) {
+        callbacks.onTextDelta(
+          theirs
+            .map(m => `**${m.contactName || m.address}** · SMS, ${ago(m.timestamp)}\n${m.body}`)
+            .join('\n\n'),
+        );
+        const sid = nextAgentId('surf_sms');
+        callbacks.onA2UIMessages(buildRealInboxSurface(sid, [], theirs), sid);
+        return;
+      }
+      callbacks.onTextDelta(
+        `No recent messages from ${from}. Dex sees WhatsApp and other app messages that arrive while App notifications is on (not ones already opened or cleared), and texts if Messages is allowed in Phone access & safety.`,
+      );
+      return;
+    }
+    const lines = found.slice(0, 3).map(n => {
+      const who = n.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '');
+      const text = n.text.length > 400 ? `${n.text.slice(0, 399)}…` : n.text;
+      return `**${who}** · ${n.appName}, ${ago(n.timestamp)}\n${text}`;
+    });
+    const canReply = found.some(n => n.canReply);
+    const sid = nextAgentId('surf_inbox');
+    callbacks.onA2UIMessages(buildRealInboxSurface(sid, found.slice(0, 3), []), sid);
+    await speak(
+      prompt,
+      history,
+      ctx,
+      token,
+      callbacks,
+      `Latest messages from ${from} (from the phone's notifications):\n${lines.join('\n\n')}\nTell the user what ${from} said, in a sentence or two, without adding anything.${canReply ? ` Mention they can say "reply: …" to answer.` : ''}`,
+      `${lines.join('\n\n')}${canReply ? `\n\nSay "reply: …" to answer ${from}.` : ''}`,
+    );
+  }
+
+  /** "Reply to Amma: I'll call in 10 minutes": answer from her notification. */
+  async function runReplyRoute(
+    to: string,
+    body: string,
+    userTexts: string[],
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    autoSend = false,
+  ): Promise<void> {
+    const latest = (await noticesFrom(to)).find(n => n.canReply);
+    if (token.cancelled) return;
+    if (latest) {
+      const who = latest.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '');
+      if (autoSend) {
+        const res = await executeToolWithTrace(
+          'reply_to_notification',
+          { key: latest.key, message: body, recipient: who, appName: latest.appName },
+          callbacks,
+        );
+        if (res.ok) {
+          callbacks.onTextDelta(`✓ Replied to ${who} on ${latest.appName}: “${body}”`);
+          return;
+        }
+      }
+      callbacks.onTextDelta(`Reply to ${who} on ${latest.appName}? Check it and tap Send Now.`);
+      const sid = nextAgentId('surf_draft');
+      callbacks.onA2UIMessages(
+        buildRealMessageDraftSurface(sid, {
+          recipient: who,
+          notificationKey: latest.key,
+          channel: latest.appName,
+          body,
+        }),
+        sid,
+      );
+      return;
+    }
+    // No message to answer: start a new WhatsApp message instead.
+    await draftMessage(
+      { recipient: to, body, channel: 'WhatsApp' },
+      userTexts,
+      token,
+      callbacks,
+      `There's no recent message from ${to} to reply to, so here's a new WhatsApp message.`,
+      autoSend,
+    );
+  }
+
+  /** "reply: ok" with no name: whoever the last read or reply was about. */
+  function lastPerson(history: ChatMessage[]): string | null {
+    for (let i = history.length - 1; i >= 0; i--) {
+      const m = history[i];
+      if (m.role !== 'user') continue;
+      const read = parseReadRequest(m.text ?? '');
+      if (read) return read.from;
+      const reply = parseReplyRequest(m.text ?? '');
+      if (reply?.to) return reply.to;
+      const msg = parseMessageRequest(m.text ?? '');
+      if (msg) return msg.recipient;
+    }
+    return null;
+  }
+
+  /**
+   * The reply itself: with a model loaded, the model writes it from the facts
+   * Dex gathered (a real chatbot answer); without one, the plain text.
+   */
+  async function speak(
+    prompt: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    facts: string,
+    fallback: string,
+  ): Promise<void> {
+    if (!llm.isLoaded()) {
+      callbacks.onTextDelta(fallback);
+      return;
+    }
+    await runLocalLlmMode(prompt, history, ctx, token, callbacks, {
+      extraContext: `${facts}\nAnswer the user naturally and briefly from these facts only. Do not call any tools.`,
+    });
+  }
+
+  /** Every request that leaves the phone goes in the Activity log. */
+  function logOutgoing(what: string, ok = true, error?: string) {
+    try {
+      const entry = describeToolRun('web_search', { query: what, removed: [] }, { ok, result: null, error }, false);
+      if (entry) ActivityLog.record(entry);
+    } catch {
+      // Logging must never break an answer.
+    }
+  }
+
+  /** "Sensex value", "Reliance share price", "dollar rate": the live price. */
+  async function runQuoteRoute(
+    prompt: string,
+    history: ChatMessage[],
+    req: QuoteRequest,
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    if ('company' in req) {
+      // A company name, never a person's: checked against profile, memories and contacts.
+      const prep = await prepareSearch(req.company, ctx);
+      if (prep.removed.length > 0 || !prep.query) return false;
+    }
+    const traceId = nextAgentId('tool');
+    const started = Date.now();
+    const label = 'symbol' in req ? req.name : req.company;
+    callbacks.onToolTraceUpsert({ id: traceId, toolName: 'live_price', args: { what: label }, status: 'running' });
+    let quote: Quote | null = null;
+    try {
+      quote = await fetchQuote(req);
+      logOutgoing(`Yahoo Finance: ${'symbol' in req ? req.symbol : req.company}`);
+    } catch (e) {
+      logOutgoing(`Yahoo Finance: ${'symbol' in req ? req.symbol : req.company}`, false, e instanceof Error ? e.message : String(e));
+      callbacks.onToolTraceUpsert({
+        id: traceId,
+        toolName: 'live_price',
+        args: { what: label },
+        status: 'error',
+        durationMs: Date.now() - started,
+        resultSummary: e instanceof Error ? e.message : String(e),
+      });
+      return false;
+    }
+    if (token.cancelled) return true;
+    callbacks.onToolTraceUpsert({
+      id: traceId,
+      toolName: 'live_price',
+      args: { what: label },
+      status: quote ? 'success' : 'error',
+      durationMs: Date.now() - started,
+      resultSummary: quote ? `${quote.name} ${quote.price}` : 'not found',
+    });
+    if (!quote) return false;
+    const d = describeQuote(quote);
+    const range =
+      quote.dayLow != null && quote.dayHigh != null
+        ? `Today's range ${formatPrice(quote.dayLow, quote.symbol.startsWith('^') ? '' : quote.currency)} – ${formatPrice(quote.dayHigh, quote.symbol.startsWith('^') ? '' : quote.currency)}`
+        : undefined;
+    const sid = nextAgentId('surf_quote');
+    callbacks.onA2UIMessages(buildQuoteSurface(sid, { name: quote.name, ...d, range }), sid);
+    await speak(
+      prompt,
+      history,
+      ctx,
+      token,
+      callbacks,
+      `Live price (Yahoo Finance): ${quote.name} ${d.headline}, ${d.change}. ${d.when}.${range ? ` ${range}.` : ''}`,
+      `**${quote.name}: ${d.headline}**, ${d.change}. ${d.when}.`,
+    );
+    return true;
+  }
+
+  /** "Call Yugendher sir": find them, then the card to check and call. */
+  async function draftCall(
+    recipient: string,
+    userTexts: string[],
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    lead?: string,
+    autoCall = false,
+  ): Promise<void> {
+    const who = await resolveRecipient({ name: recipient }, userTexts, callbacks);
+    if (token.cancelled) return;
+    if (autoCall && who.certain && who.number) {
+      const res = await executeToolWithTrace('make_call', { phoneNumber: who.number, contactName: who.name }, callbacks);
+      if (res.ok) {
+        callbacks.onTextDelta(`📞 Calling ${who.name} (${who.number}).`);
+        return;
+      }
+    }
+    const text = who.number
+      ? `${lead ? `${lead}\n\n` : ''}Call ${who.name} (${who.number})? Tap Call Now.${who.note ? `\n\n${who.note}` : ''}`
+      : who.note;
+    callbacks.onTextDelta(text);
+    const sid = nextAgentId('surf_call');
+    callbacks.onA2UIMessages(
+      buildRealCallConfirmationSurface(sid, who.name || recipient, who.number, who.matches ?? []),
+      sid,
+    );
+  }
+
+  /**
+   * Send without a card (the user turned off asking). True when it went out,
+   * or WhatsApp was left open for the last tap.
+   */
+  async function sendNow(
+    who: { name: string; number: string },
+    body: string,
+    channel: MessageChannel,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    if (channel === 'Telegram') return false;
+    if (channel === 'SMS') {
+      const res = await executeToolWithTrace('send_sms', { phoneNumber: who.number, message: body, contactName: who.name }, callbacks);
+      if (!res.ok) {
+        callbacks.onTextDelta(`I couldn't send it: ${res.error ?? 'the text failed'}.`);
+        return true;
+      }
+      callbacks.onTextDelta(`✓ Sent to ${who.name} (${who.number}) by SMS: “${body}”`);
+      return true;
+    }
+    // WhatsApp: reply from their latest message if there is one (stays in Dex).
+    const recent = (await noticesFrom(who.name)).find(n => n.canReply && /whatsapp/i.test(n.packageName));
+    if (recent) {
+      const res = await executeToolWithTrace('reply_to_notification', { key: recent.key, message: body, recipient: who.name, appName: 'WhatsApp' }, callbacks);
+      if (res.ok) {
+        callbacks.onTextDelta(`✓ Sent to ${who.name} on WhatsApp: “${body}”`);
+        return true;
+      }
+    }
+    const res = await executeToolWithTrace('send_whatsapp', { phoneNumber: who.number, message: body, recipient: who.name }, callbacks);
+    if (!res.ok) {
+      callbacks.onTextDelta(`I couldn't open WhatsApp: ${res.error ?? 'unknown problem'}.`);
+      return true;
+    }
+    const sent = !!(res.result as { sent?: boolean } | null)?.sent;
+    callbacks.onTextDelta(
+      sent
+        ? `✓ Sent to ${who.name} on WhatsApp: “${body}”`
+        : `WhatsApp is open with your message to ${who.name}. Tap Send there.\n\nTo have Dex press Send for you, turn on Screen reader & taps in Phone access & safety.`,
+    );
+    return true;
+  }
+
+  /** A message to someone: look them up, then send, or show the card to check first. */
   async function draftMessage(
     req: { recipient: string; number?: string; body: string; channel: MessageChannel | null },
     userTexts: string[],
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
     lead?: string,
+    autoSend = false,
   ): Promise<void> {
     const who = await resolveRecipient({ name: req.recipient, number: req.number }, userTexts, callbacks);
     if (token.cancelled) return;
     const channel = req.channel ?? 'SMS';
+    // Asking is off and it's clearly this person: just send.
+    if (autoSend && who.certain && who.number && req.body.trim()) {
+      if (await sendNow(who, req.body.trim(), channel, callbacks)) return;
+    }
     const to = who.number ? `${who.name} (${who.number})` : who.name || 'someone';
     const how =
       channel === 'WhatsApp'
@@ -1460,7 +1925,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                 : who.note,
             );
             callbacks.onA2UIMessages(
-              buildRealCallConfirmationSurface(sid, who.name || 'Contact', who.number),
+              buildRealCallConfirmationSurface(sid, who.name || 'Contact', who.number, who.matches ?? []),
               sid,
             );
           } else if (call.name === 'perform_ui_action') {
@@ -1730,6 +2195,26 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (await runMemoryRoute(prompt, ctx, token, callbacks)) {
         return;
       }
+      // The time, date or day: the phone knows; no search, no model.
+      const timeQ = parseTimeQuestion(prompt);
+      if (timeQ) {
+        if (timeQ.place) {
+          const web = { ...DEFAULT_WEB_SEARCH, ...(ctx.preferences.webSearch ?? {}) };
+          const there = web.enabled
+            ? await cityOffset(timeQ.place).catch(() => null)
+            : null;
+          if (there) logOutgoing(`Open-Meteo time zone: ${timeQ.place}`);
+          if (token.cancelled) return;
+          const plain = there
+            ? describeTimeElsewhere(there.name, there.offsetSeconds)
+            : `I couldn't find the time in ${timeQ.place}${web.enabled ? '' : ' (web search is off)'}. ${describeTime({ kind: 'time' })}`;
+          await speak(prompt, history, ctx, token, callbacks, `Fact from the phone's clock: ${plain.replace(/\*\*/g, '')}`, plain);
+          return;
+        }
+        const plain = describeTime(timeQ);
+        await speak(prompt, history, ctx, token, callbacks, `Fact from the phone's clock: ${plain.replace(/\*\*/g, '')}`, plain);
+        return;
+      }
       const past = parsePastChatIntent(prompt);
       if (past && !llm.isLoaded()) {
         if (ctx.temporary) {
@@ -1747,11 +2232,58 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (await runPlansRoute(prompt, prompt.toLowerCase(), token, callbacks)) {
         return;
       }
+      if (isBriefRequest(prompt)) {
+        await runBriefRoute(prompt, history, ctx, token, callbacks);
+        return;
+      }
+      // "What did Amma say?" / "Reply to Amma: …" — straight from notifications.
+      const readReq = parseReadRequest(prompt);
+      if (readReq) {
+        await runReadFromRoute(prompt, history, ctx, readReq.from, token, callbacks);
+        return;
+      }
+      const replyReq = parseReplyRequest(prompt);
+      if (replyReq) {
+        const to = replyReq.to ?? lastPerson(history);
+        if (!to) {
+          callbacks.onTextDelta('Who should I reply to? Say, for example, "reply to Amma: I\'ll call soon".');
+          return;
+        }
+        await runReplyRoute(
+          to,
+          replyReq.body,
+          userTextsOf(history, prompt),
+          token,
+          callbacks,
+          !requiresApproval('reply_to_notification', ctx.toolPolicies),
+        );
+        return;
+      }
       // "Send hi to Amma on WhatsApp": read straight from the words, so no
       // model guesses who or which number.
       const msgReq = parseMessageRequest(prompt);
       if (msgReq) {
-        await draftMessage(msgReq, userTextsOf(history, prompt), token, callbacks);
+        await draftMessage(
+          msgReq,
+          userTextsOf(history, prompt),
+          token,
+          callbacks,
+          undefined,
+          !requiresApproval('send_sms', ctx.toolPolicies),
+        );
+        return;
+      }
+      // "Call Yugendher sir": the same, for calls.
+      const callReq = parseCallRequest(prompt);
+      if (callReq) {
+        await draftCall(
+          callReq.recipient,
+          userTextsOf(history, prompt),
+          token,
+          callbacks,
+          undefined,
+          !requiresApproval('make_call', ctx.toolPolicies),
+        );
         return;
       }
       if (wantsCloud && !cloudTried) {
@@ -1771,7 +2303,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         ...DEFAULT_WEB_SEARCH,
         ...(ctx.preferences.webSearch ?? {}),
       };
-      if (ctx.forceWebSearch || (webSettings.enabled && !past && needsWebSearch(prompt))) {
+      // Live prices: Sensex, Nifty, shares, currencies.
+      const quoteReq = webSettings.enabled ? parseQuoteRequest(prompt) : null;
+      if (quoteReq && (await runQuoteRoute(prompt, history, quoteReq, ctx, token, callbacks))) {
+        return;
+      }
+      // Without a model, "who is…" questions get Wikipedia's answer instead of none.
+      const factWithoutModel = !llm.isLoaded() && isFactQuestion(prompt);
+      if (
+        ctx.forceWebSearch ||
+        (webSettings.enabled && !past && (needsWebSearch(prompt) || factWithoutModel))
+      ) {
         if (!webSettings.enabled) {
           callbacks.onTextDelta(
             'Web search is turned off. Turn it on in Phone access & safety › Web search.',
@@ -1836,6 +2378,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           const body = String(context.body ?? '').trim();
           const notificationKey = String(context.notificationKey ?? '').trim();
           let phoneNumber = String(context.phoneNumber ?? '').trim();
+          let waSent = false;
 
           if (!body) {
             callbacks.onTextDelta('Please enter a message before sending.');
@@ -1903,11 +2446,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               );
               return;
             }
+            waSent = viaWhatsApp && !!(smsRes.result as { sent?: boolean } | null)?.sent;
           }
 
           if (token.cancelled) return;
-          // WhatsApp only opens with the message typed in; the user sends it there.
-          const openedOnly = channel === 'WhatsApp' && !notificationKey;
+          // WhatsApp opens with the message typed in; Dex presses Send when it can.
+          const openedOnly = channel === 'WhatsApp' && !notificationKey && !waSent;
           callbacks.onA2UIMessages([
             {
               updateDataModel: {
@@ -1960,7 +2504,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           ]);
           callbacks.onTextDelta(
             openedOnly
-              ? `WhatsApp is open with your message to ${recipient || phoneNumber}. Tap Send there.`
+              ? `WhatsApp is open with your message to ${recipient || phoneNumber}. Tap Send there.\n\nTo have Dex press Send for you, turn on Screen reader & taps in Phone access & safety.`
               : `Sent to ${recipient || phoneNumber} via ${channel}.`,
           );
           return;

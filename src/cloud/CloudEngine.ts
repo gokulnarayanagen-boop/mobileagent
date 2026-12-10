@@ -73,6 +73,50 @@ export interface CloudRequest {
 }
 
 /** System prompt and messages exactly as they will leave the phone. */
+/** Tools that read or act on the phone's own data. */
+const PERSONAL_TOOLS = new Set([
+  'get_recent_notifications',
+  'read_sms',
+  'search_contacts',
+  'send_sms',
+  'send_whatsapp',
+  'reply_to_notification',
+  'make_call',
+  'read_screen_text',
+  'get_ui_elements',
+  'perform_ui_action',
+  'get_calendar_events',
+  'search_past_chats',
+  'save_memory',
+  'forget_memory',
+  'morning_brief',
+  'create_reminder',
+  'list_reminders',
+  'get_device_status',
+  'list_installed_apps',
+]);
+
+/** Indexes of messages from turns that used phone data (the reply and the question before it). */
+export function personalTurns(history: ChatMessage[]): Set<number> {
+  const out = new Set<number>();
+  history.forEach((m, i) => {
+    if (m.role !== 'assistant') return;
+    const touched =
+      (m.toolCalls ?? []).some(t => PERSONAL_TOOLS.has(t.toolName)) || (m.surfaceIds?.length ?? 0) > 0;
+    if (!touched) return;
+    out.add(i);
+    if (i > 0 && history[i - 1].role === 'user') out.add(i - 1);
+  });
+  return out;
+}
+
+/** Phone numbers and email addresses never go to the cloud. */
+export function redactContactDetails(text: string): string {
+  return text
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, '[email]')
+    .replace(/(?:\+?\d[\d\s().-]{7,}\d)/g, m => (m.replace(/\D/g, '').length >= 8 ? '[number]' : m));
+}
+
 export function buildCloudRequest(req: CloudRequest): {
   system: string;
   messages: Anthropic.Beta.BetaMessageParam[];
@@ -98,11 +142,17 @@ export function buildCloudRequest(req: CloudRequest): {
   }
 
   // Newest messages first until the room is used, then back in order.
+  // Turns that touched the phone's own data (messages, contacts, calendar…)
+  // stay on the phone, question and answer both.
+  const privateTurns = personalTurns(req.history);
   const picked: Anthropic.Beta.BetaMessageParam[] = [];
   let used = 0;
   for (let i = req.history.length - 1; i >= 0 && picked.length < MAX_HISTORY_MESSAGES; i -= 1) {
     const m = req.history[i];
-    const text = messageTextWithAttachments(visibleText(m.text), m.attachments).trim();
+    if (privateTurns.has(i)) continue;
+    const text = redactContactDetails(
+      messageTextWithAttachments(visibleText(m.text), m.attachments),
+    ).trim();
     if (!text) continue;
     const clipped = text.length > 2000 ? `${text.slice(0, 2000)}…` : text;
     if (used + clipped.length > HISTORY_CHARS) break;
@@ -111,9 +161,8 @@ export function buildCloudRequest(req: CloudRequest): {
   }
   while (picked.length && picked[0].role !== 'user') picked.shift();
 
-  const question = req.attachmentText
-    ? `${req.attachmentText}\n\n${req.question}`
-    : req.question;
+  const asked = redactContactDetails(req.question);
+  const question = req.attachmentText ? `${req.attachmentText}\n\n${asked}` : asked;
   return {
     system: lines.join('\n'),
     messages: [...picked, { role: 'user', content: question }],

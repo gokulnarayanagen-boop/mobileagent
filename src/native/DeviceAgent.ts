@@ -215,12 +215,16 @@ export const DeviceAgent = {
     return r && r.phoneNumber ? { name: String(r.name ?? ''), phoneNumber: String(r.phoneNumber) } : null;
   },
 
-    /** Opens WhatsApp on that chat with the message typed in; the user taps Send. */
+    /**
+   * Opens WhatsApp on that chat with the message typed in. With "Screen reader
+   * & taps" on, Dex presses Send itself (sent: true); otherwise the user does.
+   */
   async openWhatsAppChat(
     phoneNumber: string,
     message: string,
-  ): Promise<{ opened: boolean; phoneNumber: string; app: string }> {
-    return requireNative().openWhatsAppChat(phoneNumber, message);
+    autoSend = true,
+  ): Promise<{ opened: boolean; sent?: boolean; phoneNumber: string; app: string }> {
+    return requireNative().openWhatsAppChat(phoneNumber, message, autoSend);
   },
 
   async searchContacts(query: string, limit = 10): Promise<ContactMatch[]> {

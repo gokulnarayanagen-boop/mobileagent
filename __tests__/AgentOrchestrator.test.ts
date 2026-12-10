@@ -236,7 +236,7 @@ describe('AgentOrchestrator', () => {
     const spy = makeCallbacks();
 
     await orchestrator.runAgentTurn(
-      'Did Mom text me?',
+      'Anything important from Mom lately?',
       [],
       makeContext(),
       { cancelled: false },
@@ -429,6 +429,186 @@ describe('AgentOrchestrator', () => {
     await orchestrator.runAgentTurn('send hi to amma on whatsapp', [], makeContext(), { cancelled: false }, spy.callbacks);
     expect(device.requestRuntimePermissions).toHaveBeenCalledWith(['contacts']);
     expect(draftOf(spy.a2ui)).toMatchObject({ recipient: 'Mummy', phoneNumber: '+91 66666 66666', channel: 'WhatsApp' });
+  });
+
+  test('"call to yugendher sir" finds Yugender in contacts and shows the call card', async () => {
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => true,
+      getLoadedModelPath: () => '/m.gguf',
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+    const book = [
+      { name: 'Yugender Sir', phoneNumber: '+91 90000 00001' },
+      { name: 'Ravi', phoneNumber: '+91 90000 00003' },
+    ];
+    const device = makeDeviceMock({
+      searchContacts: jest.fn(async (q: string) =>
+        q ? book.filter(c => c.name.toLowerCase().includes(q.toLowerCase())) : book,
+      ),
+    });
+    const orchestrator = createAgentOrchestrator({ llm, device });
+    const spy = makeCallbacks();
+    await orchestrator.runAgentTurn('call to yugendher sir', [], makeContext(), { cancelled: false }, spy.callbacks);
+    expect(llm.generate).not.toHaveBeenCalled();
+    expect(device.makeCall).not.toHaveBeenCalled();
+    expect(draftOf(spy.a2ui)).toMatchObject({ recipient: 'Yugender Sir', phoneNumber: '+91 90000 00001' });
+    expect(spy.deltas[spy.deltas.length - 1]).toContain('Call Yugender Sir (+91 90000 00001)?');
+  });
+
+  test('"what did amma say" then "reply: …" answers from her WhatsApp notification', async () => {
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => false,
+      getLoadedModelPath: () => null,
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+    const device = makeDeviceMock({
+      getRecentNotifications: jest.fn(async () => [
+        { key: 'k1', packageName: 'com.whatsapp', appName: 'WhatsApp', title: 'Amma (2 messages)', text: 'Call me when free', timestamp: Date.now() - 5 * 60000, canReply: true },
+        { key: 'k2', packageName: 'com.whatsapp', appName: 'WhatsApp', title: 'Ravi', text: 'Hi', timestamp: Date.now(), canReply: true },
+      ]),
+    });
+    const orchestrator = createAgentOrchestrator({ llm, device });
+
+    const read = makeCallbacks();
+    await orchestrator.runAgentTurn('What did Amma say?', [], makeContext(), { cancelled: false }, read.callbacks);
+    expect(read.deltas[read.deltas.length - 1]).toContain('**Amma** · WhatsApp, 5 min ago\nCall me when free');
+
+    const reply = makeCallbacks();
+    const history = [{ id: 'u1', role: 'user' as const, text: 'What did Amma say?', timestamp: 1 }];
+    await orchestrator.runAgentTurn("reply: I'll call in 10 minutes", history, makeContext(), { cancelled: false }, reply.callbacks);
+    expect(draftOf(reply.a2ui)).toMatchObject({
+      recipient: 'Amma',
+      notificationKey: 'k1',
+      channel: 'WhatsApp',
+      body: "I'll call in 10 minutes",
+    });
+    expect(device.replyToNotification).not.toHaveBeenCalled();
+  });
+
+  describe('sending without asking (the user turned it off)', () => {
+    const noAsk = () => ({
+      ...makeContext(),
+      toolPolicies: [
+        { name: 'send_sms', label: 'Sending messages', category: 'x', requireApproval: false },
+        { name: 'make_call', label: 'Calls', category: 'x', requireApproval: false },
+        { name: 'reply_to_notification', label: 'Replies', category: 'x', requireApproval: false },
+      ],
+    });
+    const offline: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => false,
+      getLoadedModelPath: () => null,
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+
+    test('with a model loaded, the model writes the reply from the facts Dex gathered', async () => {
+    const generate = jest.fn(async () => ({
+      text: 'Amma wants you to call her when you are free.',
+      content: 'Amma wants you to call her when you are free.',
+      nativeToolCalls: [],
+    }));
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => true,
+      getLoadedModelPath: () => '/m.gguf',
+      generate,
+      stop: jest.fn(),
+    };
+    const device = makeDeviceMock({
+      getRecentNotifications: jest.fn(async () => [
+        { key: 'k1', packageName: 'com.whatsapp', appName: 'WhatsApp', title: 'Amma', text: 'Call me when free', timestamp: Date.now(), canReply: true },
+      ]),
+    });
+    const spy = makeCallbacks();
+    await createAgentOrchestrator({ llm, device }).runAgentTurn('What did Amma say?', [], makeContext(), { cancelled: false }, spy.callbacks);
+    expect(generate).toHaveBeenCalledTimes(1);
+    const sent = JSON.stringify((generate.mock.calls[0] as unknown[])[0]);
+    expect(sent).toContain('Call me when free');
+    expect(spy.deltas[spy.deltas.length - 1]).toBe('Amma wants you to call her when you are free.');
+    expect(spy.surfaces).toHaveLength(1); // the messages card stays
+  });
+
+  test('SMS to a clear contact goes straight out', async () => {
+      const device = makeDeviceMock();
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'text Mom saying reached home', [], noAsk(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.sendSms).toHaveBeenCalledWith('+15550199', 'reached home');
+      expect(spy.surfaces).toHaveLength(0);
+      expect(spy.deltas[spy.deltas.length - 1]).toContain('✓ Sent to Mom');
+    });
+
+    test('WhatsApp: replies from her latest message when there is one', async () => {
+      const device = makeDeviceMock({
+        getRecentNotifications: jest.fn(async () => [
+          { key: 'k1', packageName: 'com.whatsapp', appName: 'WhatsApp', title: 'Mom', text: 'Where are you', timestamp: Date.now(), canReply: true },
+        ]),
+      });
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'send hi to mom on whatsapp', [], noAsk(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.replyToNotification).toHaveBeenCalledWith('k1', 'hi');
+      expect(device.openWhatsAppChat).not.toHaveBeenCalled();
+      expect(spy.deltas[spy.deltas.length - 1]).toContain('✓ Sent to Mom on WhatsApp');
+    });
+
+    test('WhatsApp: otherwise opens the chat, and Dex presses Send when it can', async () => {
+      const device = makeDeviceMock({
+        openWhatsAppChat: jest.fn(async (phoneNumber: string) => ({ opened: true, sent: true, phoneNumber, app: 'com.whatsapp' })),
+      });
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'send hi to mom on whatsapp', [], noAsk(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.openWhatsAppChat).toHaveBeenCalledWith('+15550199', 'hi');
+      expect(spy.deltas[spy.deltas.length - 1]).toContain('✓ Sent to Mom on WhatsApp');
+    });
+
+    test('still shows the card when it is not sure who', async () => {
+      const device = makeDeviceMock({
+        searchContacts: jest.fn(async () => [
+          { name: 'Ravi Kumar', phoneNumber: '1111111111' },
+          { name: 'Ravi Shankar', phoneNumber: '2222222222' },
+        ]),
+      });
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'text ravi saying hi', [], noAsk(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.sendSms).not.toHaveBeenCalled();
+      expect(spy.surfaces).toHaveLength(1);
+    });
+
+    test('calls a clear contact directly', async () => {
+      const device = makeDeviceMock();
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'call mom', [], noAsk(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.makeCall).toHaveBeenCalledWith('+15550199');
+      expect(spy.deltas[spy.deltas.length - 1]).toContain('Calling Mom');
+    });
+
+    test('with asking on (the default), it always shows the card', async () => {
+      const device = makeDeviceMock();
+      const spy = makeCallbacks();
+      await createAgentOrchestrator({ llm: offline, device }).runAgentTurn(
+        'text Mom saying reached home', [], makeContext(), { cancelled: false }, spy.callbacks,
+      );
+      expect(device.sendSms).not.toHaveBeenCalled();
+      expect(spy.surfaces).toHaveLength(1);
+    });
   });
 
   test('a picked contact fills To and the number', () => {

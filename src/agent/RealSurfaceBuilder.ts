@@ -682,7 +682,9 @@ export function buildRealCallConfirmationSurface(
   surfaceId: string,
   recipient: string,
   phoneNumber: string,
+  matches: Array<{ name: string; phoneNumber: string }> = [],
 ): A2UIMessage[] {
+  const choices = matches.filter(m => m.name && m.phoneNumber).slice(0, 4);
   return [
     { createSurface: { surfaceId, rootId: 'root' } },
     {
@@ -691,8 +693,14 @@ export function buildRealCallConfirmationSurface(
         path: '/',
         value: {
           status: 'Review Call',
-          recipient,
-          phoneNumber,
+          // Same shape as the message card, so Choose contact fills both.
+          draft: {
+            recipient,
+            resolvedFor: recipient,
+            phoneNumber,
+            numberLabel: numberLabel(phoneNumber),
+            matchNumbers: Object.fromEntries(choices.map(m => [m.name, m.phoneNumber])),
+          },
         },
       },
     },
@@ -705,7 +713,14 @@ export function buildRealCallConfirmationSurface(
             id: 'root',
             component: 'Card',
             tone: 'warning',
-            children: ['top_row', 'num_field', 'btn_row'],
+            children: [
+              'top_row',
+              'who',
+              ...(choices.length > 1 ? ['match_chips'] : []),
+              'num_field',
+              'pick_btn',
+              'btn_row',
+            ],
           },
           {
             id: 'top_row',
@@ -717,7 +732,7 @@ export function buildRealCallConfirmationSurface(
             id: 'title',
             component: 'Text',
             variant: 'title',
-            text: `Call ${recipient}`,
+            text: 'Call',
           },
           {
             id: 'badge',
@@ -726,10 +741,36 @@ export function buildRealCallConfirmationSurface(
             tone: 'warning',
           },
           {
+            id: 'who',
+            component: 'Text',
+            variant: 'title',
+            text: '@path:/draft/recipient',
+          },
+          {
+            id: 'match_chips',
+            component: 'ChipGroup',
+            label: 'Which one?',
+            options: choices.map(m => m.name),
+            bindPath: '/draft/recipient',
+            action: {
+              name: 'choose_contact_match',
+              payload: { matchNumbers: '@path:/draft/matchNumbers' },
+            },
+          },
+          {
             id: 'num_field',
             component: 'TextField',
-            label: 'Phone Number',
-            bindPath: '/phoneNumber',
+            label: 'Phone number',
+            placeholder: 'Number, or tap Choose contact',
+            keyboardType: 'phone-pad',
+            bindPath: '/draft/phoneNumber',
+          },
+          {
+            id: 'pick_btn',
+            component: 'Button',
+            label: 'Choose contact',
+            variant: 'secondary',
+            action: { name: 'pick_contact', payload: {} },
           },
           {
             id: 'btn_row',
@@ -757,8 +798,8 @@ export function buildRealCallConfirmationSurface(
             action: {
               name: 'confirm_make_call',
               payload: {
-                recipient: '@path:/recipient',
-                phoneNumber: '@path:/phoneNumber',
+                recipient: '@path:/draft/recipient',
+                phoneNumber: '@path:/draft/phoneNumber',
               },
             },
           },

@@ -317,10 +317,15 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
             try {
                 recognizer?.destroy()
                 val ctx = reactApplicationContext
-                val useOnDevice = preferOffline && Build.VERSION.SDK_INT >= 31 &&
+                val useOnDevice = Build.VERSION.SDK_INT >= 31 &&
                     SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
-                if (!useOnDevice && !SpeechRecognizer.isRecognitionAvailable(ctx)) {
-                    promise.reject("STT_UNAVAILABLE", "No speech recognizer on this phone")
+                // Private by design: never the online recognizer, which can send
+                // the voice to a server. No on-device one: use Whisper instead.
+                if (!useOnDevice) {
+                    promise.reject(
+                        "STT_PRIVATE_ONLY",
+                        "This phone can't recognise speech offline. Download Whisper in Voice settings: your voice stays on the phone."
+                    )
                     return@runOnUiThread
                 }
                 val r = if (useOnDevice) {
@@ -365,7 +370,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, preferOffline)
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
                     val tag = if (language.isNullOrBlank() || language == "auto") {
                         Locale.getDefault().toLanguageTag()
                     } else {

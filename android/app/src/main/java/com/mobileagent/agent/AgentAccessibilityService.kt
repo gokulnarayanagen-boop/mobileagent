@@ -4,7 +4,10 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
+import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -73,6 +76,35 @@ class AgentAccessibilityService : AccessibilityService() {
             val svc = instance ?: return Pair(false, "Accessibility service is not enabled.")
             return svc.executeUiAction(action, elementIndex, text)
         }
+
+        /** A message Dex opened in a chat app and will press Send on, once. */
+        private class PendingSend(
+            val pkg: String,
+            val message: String,
+            val done: (Boolean) -> Unit,
+        )
+
+        @Volatile
+        private var pendingSend: PendingSend? = null
+        private val main = Handler(Looper.getMainLooper())
+
+        /**
+         * After the chat opens with [message] typed in, press its Send button
+         * (only if the typed text is exactly that message), then come back to
+         * Dex. [done] gets false if it couldn't within [timeoutMs].
+         */
+        fun armSend(pkg: String, message: String, timeoutMs: Long, done: (Boolean) -> Unit): Boolean {
+            if (instance == null) return false
+            val p = PendingSend(pkg, message, done)
+            pendingSend = p
+            main.postDelayed({
+                if (pendingSend === p) {
+                    pendingSend = null
+                    p.done(false)
+                }
+            }, timeoutMs)
+            return true
+        }
     }
 
     private var cachedLiveNodes: MutableList<AccessibilityNodeInfo> = mutableListOf()
@@ -96,6 +128,7 @@ class AgentAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == applicationContext.packageName) return
+        pendingSend?.let { if (it.pkg == pkg) trySend(root, it) }
 
         val now = System.currentTimeMillis()
         if (now - lastCaptureMs < 550L) return
@@ -106,6 +139,29 @@ class AgentAccessibilityService : AccessibilityService() {
             lastExternalScreen = textSnap
         }
         lastExternalElements = collectInteractiveElements(root, 50)
+    }
+
+    private fun trySend(root: AccessibilityNodeInfo, p: PendingSend) {
+        // Only when the box holds exactly our message: never send anything else.
+        val entry = root.findAccessibilityNodeInfosByViewId("${p.pkg}:id/entry").firstOrNull()
+        val typed = entry?.text?.toString()?.trim()
+        if (typed == null || typed != p.message.trim()) return
+        val button = root.findAccessibilityNodeInfosByViewId("${p.pkg}:id/send")
+            .firstOrNull { it.isEnabled && it.isVisibleToUser }
+            ?: return
+        if (!button.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return
+        pendingSend = null
+        p.done(true)
+        // Back to Dex once it has gone.
+        main.postDelayed({
+            try {
+                val back = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                }
+                if (back != null) startActivity(back)
+            } catch (_: Exception) {
+            }
+        }, 700)
     }
 
     private fun captureCurrentWindow(maxChars: Int): ScreenTextSnapshot? {

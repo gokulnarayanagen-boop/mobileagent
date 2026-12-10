@@ -32,7 +32,8 @@ import {
   startOfDay,
   whenLabel,
 } from '../../plans/timeParser';
-import type { CalendarEventItem, VoiceSettings } from '../../types/ui';
+import type { BriefSettings, CalendarEventItem, VoiceSettings } from '../../types/ui';
+import { MorningBriefCard } from '../components/MorningBriefCard';
 import { startListening, type ListenSession } from '../../voice/VoiceService';
 import { colors, tints } from '../theme';
 import { BottomSheet, SegmentedControl, SmallButton } from '../components/Sheet';
@@ -44,6 +45,9 @@ interface PlansSheetProps {
   voiceSettings: VoiceSettings;
   /** Open with the "Remind me to…" box focused. */
   focusAdd?: boolean;
+  /** Morning brief settings. */
+  brief?: BriefSettings;
+  onChangeBrief?: (next: Partial<BriefSettings>) => void;
   onClose: () => void;
 }
 
@@ -102,6 +106,8 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
   visible,
   voiceSettings,
   focusAdd,
+  brief,
+  onChangeBrief,
   onClose,
 }) => {
   const reminders = useReminders();
@@ -461,6 +467,7 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
           );
         })}
       </View>
+      {onChangeBrief ? <MorningBriefCard settings={brief ?? {}} onChange={onChangeBrief} /> : null}
     </BottomSheet>
   );
 };

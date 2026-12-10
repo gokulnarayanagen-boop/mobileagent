@@ -20,6 +20,7 @@ import {
   type SpeedTest,
 } from './src/llm/DeviceTuning';
 import { runSpeedTest, SpeedTestStore, type SpeedTestStep } from './src/llm/SpeedTest';
+import { DEFAULT_BRIEF_TIME, nextBriefTime } from './src/brief/MorningBrief';
 import { MemoryBank } from './src/memory/MemoryBank';
 import { NetSecrets, SECRET_BRAVE_KEY, SECRET_CLOUD_KEY } from './src/native/NetSecrets';
 import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
@@ -60,6 +61,7 @@ import {
 } from './src/storage/localStore';
 import type {
   ActiveSheet,
+  BriefSettings,
   ChatSession,
   ModelItem,
   PermissionItem,
@@ -1272,6 +1274,37 @@ function AppShell() {
     if (loadedModelId) loadModel(loadedModelId, next);
   }, [loadModel, loadedModelId, recommendedConfig, runtimeConfig]);
 
+  /** Morning brief on/off, time, city: keeps one daily "Morning brief" task in step. */
+  const handleBriefChange = useCallback(
+    async (next: Partial<BriefSettings>) => {
+      const merged: BriefSettings = { time: DEFAULT_BRIEF_TIME, ...(preferences.brief ?? {}), ...next };
+      try {
+        const existing = merged.taskId ? PlansStore.find(merged.taskId) : undefined;
+        if (merged.enabled) {
+          const dueAt = nextBriefTime(merged.time ?? DEFAULT_BRIEF_TIME);
+          if (existing) {
+            await PlansStore.update(existing.id, { dueAt, repeat: 'daily', done: false });
+          } else {
+            const { item } = await PlansStore.add({
+              title: 'Morning brief',
+              dueAt,
+              repeat: 'daily',
+              prompt: 'morning brief',
+            });
+            merged.taskId = item.id;
+          }
+        } else if (existing) {
+          await PlansStore.remove(existing.id);
+          merged.taskId = undefined;
+        }
+      } catch {
+        // Saved anyway; the task is set again on the next change.
+      }
+      setPreferences(prev => ({ ...prev, brief: merged }));
+    },
+    [preferences.brief],
+  );
+
   const deleteModel = useCallback(
     async (modelId: string) => {
       const target = models.find(m => m.id === modelId);
@@ -1581,6 +1614,8 @@ function AppShell() {
         visible={activeSheet === 'plans'}
         voiceSettings={voiceSettings}
         focusAdd={plansFocusAdd}
+        brief={preferences.brief}
+        onChangeBrief={handleBriefChange}
         onClose={() => {
           setPlansFocusAdd(false);
           closeSheet();

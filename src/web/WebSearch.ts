@@ -32,30 +32,72 @@ export interface WebResult {
   news?: boolean;
 }
 
-export interface WebSearchOutcome {
+export interface WeatherInfo {
+  place: string;
+  temp: number;
+  desc: string;
+  emoji: string;
+  min?: number;
+  max?: number;
+  rainChance?: number;
+  humidity?: number;
+  tomorrow?: { min: number; max: number; desc: string; emoji: string };
+}
+
+/** A Wikipedia summary with its photo, for "who is / what is" questions. */
+export interface FactCard {
+  title: string;
+  extract: string;
+  image?: string;
+  url: string;
+}
+
+export interface PictureResult {
+  thumb: string;
+  title: string;
+  page: string;
+}
+
+export type ResultKind = 'weather' | 'news' | 'facts' | 'pictures';
+
+interface ProviderResult {
+  answer?: string;
+  results: WebResult[];
+  kind?: ResultKind;
+  weather?: WeatherInfo;
+  fact?: FactCard;
+  pictures?: PictureResult[];
+}
+
+export interface WebSearchOutcome extends ProviderResult {
   /** The words actually sent. */
   query: string;
   /** Personal details taken out before sending. */
   removed: string[];
   provider: WebSearchProvider;
-  /** A direct answer (DuckDuckGo instant answer), when there is one. */
-  answer?: string;
-  results: WebResult[];
 }
 
 // ---------------------------------------------------------------------------
 // 5. Only when needed
 
 const ASKS_WEB =
-  /\b(search (?:the )?(?:web|internet|online|google)|google (?:it|this|for)|look (?:it |this )?up online|on the (?:web|internet)|online)\b/i;
+  /\b(search (?:the )?(?:web|internet|online|google|wikipedia)|google (?:it|this|for)|look (?:it |this )?up online|on the (?:web|internet)|online|(?:pictures?|photos?|images?|pics) of|wikipedia)\b/i;
+// Things that change and that a model can't know. Plain words like "current",
+// "today" or "now" alone are not enough ("what time is it currently").
 const CURRENT =
-  /\b(news|headlines?|latest|breaking|today'?s|tonight'?s|this week'?s|currently|current|right now|live|score|scores|match|who won|winners?|results?|standings|price|prices|cost of|how much (?:is|does|are|do)|exchange rate|rates?|stock|share price|weather|forecast|temperature in|release date|launch(?:ed|ing)?|trending|elections?|box office|traffic|petrol|diesel|gold rate|silver rate)\b/i;
+  /\b(news|headlines?|latest news|breaking|score|scores|who won|winners? of|standings|price|prices|cost of|exchange rate|stock price|share price|weather|forecast|temperature in|release date|trending|elections?|election results?|box office|petrol|diesel|gold rate|silver rate|(?:gold|silver|petrol|diesel|onion|tomato) price|current (?:ceo|president|prime minister|pm|chief minister|cm|captain|champion|governor|chairman))\b/i;
 const PHONE =
   /\b(my (?:messages|texts|notifications|calendar|plans|schedule|reminders|battery|phone|screen|contacts|chats?|day|alarms?)|unread|notifications?|sms|remind me|reminders?|alarm|timer|volume|brightness|flashlight|torch|wi-?fi|bluetooth|battery)\b/i;
 
 /** "my latest messages", "new texts", "unread chats" — about the phone, not the news. */
 const PHONE_INBOX =
   /\b(?:my|unread|new)\b(?:\s+\w+){0,2}\s+(?:messages|texts|emails|mails|chats|notifications|calls)\b/i;
+
+/** "Who is…", "what is…", "tell me about…": a fact Wikipedia can answer. */
+export function isFactQuestion(prompt: string): boolean {
+  return /^\s*(?:(?:who|what)(?:'s|\s+is|\s+was|\s+are|\s+were)\s+\S|tell me about\s+\S|(?:explain|define)\s+\S)/i.test(prompt) &&
+    !PHONE.test(prompt) && !PHONE_INBOX.test(prompt);
+}
 
 export function needsWebSearch(prompt: string): boolean {
   if (ASKS_WEB.test(prompt)) return true;
@@ -71,7 +113,7 @@ export function buildSearchQuery(prompt: string): string {
       '',
     )
     .replace(
-      /\b(?:search (?:the )?(?:web|internet|online|google) (?:for|about)?|google (?:it|this|for)|look (?:it |this )?up(?: online)?(?: for)?|find out|tell me|let me know|i want to know|do you know)\b/gi,
+      /\b(?:search (?:the )?(?:web|internet|online|google|wikipedia) (?:for|about)?|(?:on|from|in) wikipedia|google (?:it|this|for)|look (?:it |this )?up(?: online)?(?: for)?|find out|tell me|let me know|i want to know|do you know)\b/gi,
       ' ',
     )
     .replace(/\b(?:on the (?:web|internet)|online|for me|please)\b/gi, ' ')
@@ -275,7 +317,7 @@ export function parseWikipedia(json: unknown, lang = 'en'): WebResult[] {
 
 /** "today gold rate", "latest news", "IPL score": wants something current. */
 export function wantsCurrent(query: string): boolean {
-  return CURRENT.test(query) || freshnessFor(query) !== null;
+  return CURRENT.test(query);
 }
 
 /** "weather in Chennai today", "Chennai weather" → "Chennai". */
@@ -383,6 +425,62 @@ const WMO: Record<number, string> = {
   95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with hail',
 };
 
+const WEATHER_EMOJI = (code: number): string =>
+  code === 0 || code === 1
+    ? '☀️'
+    : code === 2
+      ? '⛅'
+      : code === 3
+        ? '☁️'
+        : code === 45 || code === 48
+          ? '🌫️'
+          : code >= 95
+            ? '⛈️'
+            : (code >= 71 && code <= 77) || code === 85 || code === 86
+              ? '❄️'
+              : code >= 51
+                ? '🌧️'
+                : '🌤️';
+
+export function parseWeather(place: string, json: unknown): WeatherInfo | null {
+  const j = json as {
+    current?: { temperature_2m?: number; weather_code?: number; relative_humidity_2m?: number };
+    daily?: {
+      temperature_2m_max?: number[];
+      temperature_2m_min?: number[];
+      precipitation_probability_max?: number[];
+      weather_code?: number[];
+    };
+  };
+  const c = j.current;
+  if (!c || typeof c.temperature_2m !== 'number') return null;
+  const code = c.weather_code ?? -1;
+  const d = j.daily;
+  const info: WeatherInfo = {
+    place,
+    temp: Math.round(c.temperature_2m),
+    desc: WMO[code] ?? 'mixed',
+    emoji: WEATHER_EMOJI(code),
+    humidity: typeof c.relative_humidity_2m === 'number' ? c.relative_humidity_2m : undefined,
+  };
+  if (d?.temperature_2m_max?.length && d.temperature_2m_min?.length) {
+    info.min = Math.round(d.temperature_2m_min[0]);
+    info.max = Math.round(d.temperature_2m_max[0]);
+    const rain = d.precipitation_probability_max?.[0];
+    if (typeof rain === 'number') info.rainChance = rain;
+  }
+  if (d?.temperature_2m_max && d.temperature_2m_max.length > 1 && d.temperature_2m_min?.[1] != null) {
+    const tc = d.weather_code?.[1] ?? -1;
+    info.tomorrow = {
+      min: Math.round(d.temperature_2m_min[1]),
+      max: Math.round(d.temperature_2m_max[1]),
+      desc: WMO[tc] ?? 'mixed',
+      emoji: WEATHER_EMOJI(tc),
+    };
+  }
+  return info;
+}
+
 export function describeWeather(place: string, json: unknown): string | null {
   const j = json as {
     current?: { temperature_2m?: number; weather_code?: number; relative_humidity_2m?: number; wind_speed_10m?: number };
@@ -415,8 +513,28 @@ export function describeWeather(place: string, json: unknown): string | null {
 }
 
 const STOP_WORDS = new Set(
-  'the a an of in on at for to is are was were what whats who how much price prices rate rates today latest news current now about tell me and or with from by'.split(' '),
+  ('the a an of in on at for to is are was were what whats who how much price prices rate rates today latest news ' +
+    'current currently now right about tell me and or with from by it its please can you give show find search ' +
+    'internet web online any some this that there here do does did will would')
+    .split(' '),
 );
+
+/**
+ * Headlines that are really about the question: at least half of its
+ * meaningful words in the title ("gold rate today" → "gold").
+ */
+export function relevantNews(query: string, results: WebResult[]): WebResult[] {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w.length > 2 && !STOP_WORDS.has(w));
+  if (words.length === 0) return [];
+  const need = Math.ceil(words.length / 2);
+  return results.filter(r => {
+    const title = r.title.toLowerCase();
+    return words.filter(w => title.includes(w)).length >= need;
+  });
+}
 
 /** Drops encyclopedia hits that share no real word with the question. */
 export function relevantTo(query: string, results: WebResult[]): WebResult[] {
@@ -437,7 +555,14 @@ async function getText(url: string): Promise<string> {
   return reply.body;
 }
 
-async function searchNews(query: string): Promise<WebResult[]> {
+/** Today's top stories for the phone's country. */
+export async function topHeadlines(): Promise<WebResult[]> {
+  const r = await phoneRegion();
+  const xml = await getText(`https://news.google.com/rss?hl=${r.hl}&gl=${r.gl}&ceid=${encodeURIComponent(r.ceid)}`);
+  return parseNewsRss(xml);
+}
+
+export async function searchNews(query: string): Promise<WebResult[]> {
   const r = await phoneRegion();
   const xml = await getText(
     `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${r.hl}&gl=${r.gl}&ceid=${encodeURIComponent(r.ceid)}`,
@@ -483,7 +608,21 @@ async function geocode(name: string, country?: string): Promise<GeoPlace[]> {
   return geo.results ?? [];
 }
 
-async function searchWeather(place: string): Promise<{ answer?: string; results: WebResult[] } | null> {
+/** A city's name and UTC offset (seconds), for "what time is it in London". */
+export async function cityOffset(place: string): Promise<{ name: string; offsetSeconds: number } | null> {
+  // The best-known city of that name anywhere (Dubai is the one in the UAE,
+  // not a village of the same name at home).
+  const places = await geocode(officialPlaceName(place));
+  const spot = pickPlace(places, '');
+  if (!spot) return null;
+  const json = (await getJson(
+    `https://api.open-meteo.com/v1/forecast?latitude=${spot.latitude}&longitude=${spot.longitude}&current=temperature_2m&timezone=auto&forecast_days=1`,
+  )) as { utc_offset_seconds?: number };
+  if (typeof json.utc_offset_seconds !== 'number') return null;
+  return { name: [spot.name, spot.country].filter(Boolean).join(', '), offsetSeconds: json.utc_offset_seconds };
+}
+
+export async function searchWeather(place: string): Promise<ProviderResult | null> {
   const home = (await phoneRegion()).gl;
   const official = officialPlaceName(place);
   // In the phone's own country first; then anywhere.
@@ -499,9 +638,12 @@ async function searchWeather(place: string): Promise<{ answer?: string; results:
   );
   const name = [spot.name, spot.admin1].filter(Boolean).join(', ');
   const answer = describeWeather(name, json);
-  if (!answer) return null;
+  const weather = parseWeather(name, json);
+  if (!answer || !weather) return null;
   return {
     answer,
+    kind: 'weather',
+    weather,
     results: [
       {
         title: `Weather in ${name}`,
@@ -513,7 +655,7 @@ async function searchWeather(place: string): Promise<{ answer?: string; results:
   };
 }
 
-async function getJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
+export async function getJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
   const reply = await NetSecrets.httpGet(url, { Accept: 'application/json', ...headers });
   if (reply.status === 401 || reply.status === 403) throw new Error('The search key was refused');
   if (reply.status === 429) throw new Error('Too many searches right now; try again in a minute');
@@ -525,11 +667,76 @@ async function getJson(url: string, headers: Record<string, string> = {}): Promi
   }
 }
 
+/** "pictures of the Taj Mahal", "show me photos of tigers" → what to show. */
+export function picturesSubject(query: string): string | null {
+  const m =
+    query.match(/\b(?:pictures?|photos?|images?|pics)\s+of\s+(?:a\s+|an\s+|the\s+)?(.+)$/i) ??
+    query.match(/^(?:show me\s+|find\s+)?(.+?)\s+(?:pictures|photos|images|pics)$/i);
+  const subject = m?.[1]?.replace(/[?.!]+$/, '').trim();
+  return subject && subject.length > 1 ? subject : null;
+}
+
+export function parseCommons(json: unknown): PictureResult[] {
+  const j = json as {
+    query?: {
+      pages?: Record<
+        string,
+        { title?: string; index?: number; imageinfo?: Array<{ thumburl?: string; descriptionurl?: string; mime?: string }> }
+      >;
+    };
+  };
+  return Object.values(j.query?.pages ?? {})
+    .sort((a, b) => (a.index ?? 0) - (b.index ?? 0))
+    .map(p => {
+      const info = p.imageinfo?.[0];
+      if (!info?.thumburl || !/^image\/(jpeg|png|webp)$/.test(info.mime ?? '')) return null;
+      return {
+        thumb: info.thumburl,
+        title: (p.title ?? '').replace(/^File:/, '').replace(/\.[a-z]+$/i, '').replace(/[_-]+/g, ' '),
+        page: info.descriptionurl ?? info.thumburl,
+      };
+    })
+    .filter((x): x is PictureResult => !!x)
+    .slice(0, 10);
+}
+
+async function searchPictures(subject: string): Promise<PictureResult[]> {
+  const json = await getJson(
+    'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=14' +
+      `&gsrsearch=${encodeURIComponent(subject)}&prop=imageinfo&iiprop=url|mime&iiurlwidth=480&format=json`,
+  );
+  return parseCommons(json);
+}
+
+export function parseWikiSummary(json: unknown): FactCard | null {
+  const j = json as {
+    type?: string;
+    title?: string;
+    extract?: string;
+    thumbnail?: { source?: string };
+    content_urls?: { mobile?: { page?: string }; desktop?: { page?: string } };
+  };
+  if (!j.extract || j.type === 'disambiguation') return null;
+  return {
+    title: j.title ?? '',
+    extract: j.extract,
+    image: j.thumbnail?.source,
+    url: j.content_urls?.mobile?.page ?? j.content_urls?.desktop?.page ?? '',
+  };
+}
+
+async function wikiSummary(title: string): Promise<FactCard | null> {
+  const json = await getJson(
+    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+  );
+  return parseWikiSummary(json);
+}
+
 async function searchProvider(
   query: string,
   settings: WebSearchSettings,
   freshness: 'day' | 'week' | null,
-): Promise<{ answer?: string; results: WebResult[] }> {
+): Promise<ProviderResult> {
   const q = encodeURIComponent(query);
   if (settings.provider === 'brave') {
     const key = await NetSecrets.getSecret(SECRET_BRAVE_KEY);
@@ -550,6 +757,18 @@ async function searchProvider(
     const json = await getJson(`${base}/search?q=${q}&format=json&safesearch=1${range}`);
     return { results: parseSearxng(json) };
   }
+  // Pictures, whichever search is set: Wikimedia Commons (free to show).
+  const subject = picturesSubject(query);
+  if (subject) {
+    const pictures = await searchPictures(subject).catch(() => [] as PictureResult[]);
+    if (pictures.length > 0) {
+      return {
+        kind: 'pictures',
+        pictures,
+        results: [{ title: `Pictures of ${subject}`, url: `https://commons.wikimedia.org/w/index.php?search=${encodeURIComponent(subject)}`, snippet: '', site: 'commons.wikimedia.org' }],
+      };
+    }
+  }
   // Basic: free services, no key and no account.
   // Weather: Open-Meteo.
   const place = weatherPlace(query);
@@ -559,8 +778,8 @@ async function searchProvider(
   }
   // News, prices, scores, anything "today": Google News headlines.
   if (wantsCurrent(query)) {
-    const news = await searchNews(query).catch(() => [] as WebResult[]);
-    if (news.length > 0) return { results: news };
+    const news = relevantNews(query, await searchNews(query).catch(() => [] as WebResult[]));
+    if (news.length > 0) return { kind: 'news', results: news };
   }
   // Facts: DuckDuckGo instant answers and Wikipedia, only hits that match.
   const [instant, wiki] = await Promise.all([
@@ -574,13 +793,22 @@ async function searchProvider(
       .catch(() => [] as WebResult[]),
   ]);
   const results = [...instant.results];
-  for (const w of relevantTo(query, wiki)) if (!results.some(r => r.url === w.url)) results.push(w);
+  const goodWiki = relevantTo(query, wiki);
+  for (const w of goodWiki) if (!results.some(r => r.url === w.url)) results.push(w);
   if (results.length === 0 && !instant.answer) {
     // Nothing in the encyclopedia: headlines may still answer it.
-    const news = await searchNews(query).catch(() => [] as WebResult[]);
-    return { results: news };
+    const news = relevantNews(query, await searchNews(query).catch(() => [] as WebResult[]));
+    return { kind: 'news', results: news };
   }
-  return { answer: instant.answer, results: results.slice(0, 6) };
+  // The best Wikipedia article as a card with its photo.
+  const fact = goodWiki[0] ? await wikiSummary(goodWiki[0].title).catch(() => null) : null;
+  if (fact) {
+    // The article the answer comes from is source [1].
+    const first = result(fact.title, fact.url || goodWiki[0].url, fact.extract);
+    const rest = results.filter(r => r.title.toLowerCase() !== fact.title.toLowerCase());
+    return { kind: 'facts', answer: instant.answer, results: [first, ...rest].slice(0, 6), fact };
+  }
+  return { kind: 'facts', answer: instant.answer, results: results.slice(0, 6) };
 }
 
 /** Runs one search with an already-cleaned query. */
@@ -590,8 +818,8 @@ export async function runWebSearch(
   settings: WebSearchSettings,
   freshness: 'day' | 'week' | null,
 ): Promise<WebSearchOutcome> {
-  const { answer, results } = await searchProvider(query, settings, freshness);
-  return { query, removed, provider: settings.provider, answer, results };
+  const found = await searchProvider(query, settings, freshness);
+  return { ...found, query, removed, provider: settings.provider };
 }
 
 // ---------------------------------------------------------------------------

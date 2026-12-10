@@ -1,4 +1,8 @@
 import {
+  fuzzyContacts,
+  nameKey,
+  parseCallRequest,
+  stripHonorifics,
   rankContacts,
   relationAliases,
   isAmbiguous,
@@ -93,5 +97,44 @@ describe('finding people by name', () => {
   test('saved only as Mummy: found through the family word', () => {
     const ranked = rankContacts('amma', [{ name: 'Mummy', phoneNumber: '+91 66666 66666' }], relationAliases('amma'));
     expect(ranked[0]).toMatchObject({ name: 'Mummy', score: 3 });
+  });
+});
+
+describe('calls and names', () => {
+  test.each([
+    ['call to yugendher sir', 'yugendher'],
+    ['Call Yugendher sir', 'Yugendher'],
+    ['can you call amma', 'amma'],
+    ['please call Dr. Ramesh', 'Ramesh'],
+    ['ring Ravi anna now', 'Ravi'],
+    ['call Suresh garu', 'Suresh'],
+    ['dial +91 98765 43210', '+91 98765 43210'],
+  ])('%s', (prompt, recipient) => {
+    expect(parseCallRequest(prompt)).toEqual({ recipient });
+  });
+
+  test.each(['call me later', 'call back', 'call a taxi', 'what is a phone call'])('not a call: %s', p => {
+    expect(parseCallRequest(p)).toBeNull();
+  });
+
+  test('polite words come off, a lone family word stays', () => {
+    expect(stripHonorifics('Yugendher sir')).toBe('Yugendher');
+    expect(stripHonorifics('Mr. Kumar')).toBe('Kumar');
+    expect(stripHonorifics('Anna')).toBe('Anna');
+  });
+
+  test('spellings meet', () => {
+    expect(nameKey('Yugendher')).toBe(nameKey('Yugender'));
+    expect(nameKey('Yugendher')).toBe(nameKey('Yugandher'));
+    expect(nameKey('Sreenivas')).toBe(nameKey('Srinivas'));
+  });
+
+  test('found despite a different spelling, and nobody unrelated', () => {
+    const all = [
+      { name: 'Yugender Reddy', phoneNumber: '+91 90000 00001' },
+      { name: 'Yogesh', phoneNumber: '+91 90000 00002' },
+      { name: 'Ravi', phoneNumber: '+91 90000 00003' },
+    ];
+    expect(fuzzyContacts('yugendher', all).map(c => c.name)).toEqual(['Yugender Reddy']);
   });
 });

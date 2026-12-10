@@ -21,6 +21,9 @@ interface StepTimelinePillProps {
 /** [while running, when done] */
 const STEP_LABELS: Record<string, [string, string]> = {
   get_device_status: ['Checking your phone', 'Checked your phone'],
+  morning_brief: ['Putting your brief together', 'Brief ready'],
+  live_price: ['Getting the live price', 'Got the live price'],
+  send_whatsapp: ['Opening WhatsApp', 'Opened WhatsApp'],
   list_installed_apps: ['Looking at your apps', 'Checked your apps'],
   open_app: ['Opening the app', 'Opened the app'],
   open_url: ['Opening the link', 'Opened the link'],
@@ -54,7 +57,7 @@ const STEP_LABELS: Record<string, [string, string]> = {
   schedule_task: ['Scheduling the task', 'Scheduled the task'],
 };
 
-function stepLabel(trace: ToolCallTrace): string {
+export function stepLabel(trace: ToolCallTrace): string {
   if (trace.toolName === 'ask_cloud') {
     const model = String(trace.args.model ?? 'Claude');
     if (trace.status === 'running') return `Asking ${model}`;

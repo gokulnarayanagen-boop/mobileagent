@@ -35,11 +35,50 @@ function clean(s: string): string {
     .trim();
 }
 
+/** Polite words around a name that aren't saved in contacts: "Yugendher sir" → "Yugendher". */
+const HONORIFIC_BEFORE = /^(?:mr|mrs|ms|miss|dr|prof|sri|shri|smt|thiru|thirumathi)\.?\s+/i;
+const HONORIFIC_AFTER =
+  /\s+(?:sir|madam|mam|maam|ma'am|ji|garu|gaaru|avargal|saab|sahab|uncle|aunty|auntie|anna|akka|bhai|bhaiya|didi|bro|sis)$/i;
+
+export function stripHonorifics(name: string): string {
+  let n = name.trim();
+  // Only when a name is left: "Anna" alone is a person (or a family word).
+  for (let i = 0; i < 2; i++) {
+    const before = n.replace(HONORIFIC_BEFORE, '');
+    if (before && before !== n) n = before;
+    const after = n.replace(HONORIFIC_AFTER, '');
+    if (after && after !== n) n = after;
+  }
+  return n.trim();
+}
+
 function cleanRecipient(s: string): string {
-  return clean(s)
-    .replace(/^(?:my|our)\s+/i, '')
-    .replace(/\s+(?:please|pls|now|right now)$/i, '')
+  return stripHonorifics(
+    clean(s)
+      .replace(/^(?:my|our)\s+/i, '')
+      .replace(/\s+(?:please|pls|now|right now)$/i, '')
+      .trim(),
+  );
+}
+
+/** "Call to Yugendher sir", "ring amma", "phone Ravi now" → who to call. */
+export function parseCallRequest(prompt: string): { recipient: string } | null {
+  const text = prompt
+    .trim()
+    .replace(/[?.!]+$/, '')
+    .replace(/^(?:hey\s+dex[,\s]+)?/i, '')
+    .replace(/^(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+|pls\s+)?/i, '')
+    .replace(/^(?:please|pls)\s+/i, '')
     .trim();
+  const m = text.match(
+    /^(?:make\s+a\s+)?(?:call|ring|dial)\s+(?:to\s+)?(.+?)(?:\s+(?:on|via|using)\s+(?:whats\s?app|phone|mobile))?$/i,
+  );
+  if (!m) return null;
+  const recipient = cleanRecipient(m[1]);
+  if (!recipient || NOT_A_PERSON.test(recipient) || /^(?:me|us|it|back)\b/i.test(recipient)) return null;
+  if (/^(?:a\s+)?(?:taxi|cab|uber|ola|ambulance|meeting)$/i.test(recipient)) return null;
+  if (recipient.split(/\s+/).length > 4) return null;
+  return { recipient };
 }
 
 export function parseMessageRequest(prompt: string): MessageRequest | null {
@@ -201,4 +240,109 @@ export function rankContacts(
     out.push({ ...m, score });
   }
   return out.sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
+}
+
+/**
+ * Spelling-free form of a name, so Yugendher, Yugender and Yugandher meet:
+ * no h after a consonant, one of each doubled letter, ee→i, oo→u, w→v, and
+ * a/e in the middle treated alike.
+ */
+export function nameKey(word: string): string {
+  return word
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z]/g, '')
+    .replace(/([bcdgjkpstz])h/g, '$1')
+    .replace(/ee|ea|ie/g, 'i')
+    .replace(/oo|ou/g, 'u')
+    .replace(/w/g, 'v')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/(?<=.)[ae](?=.)/g, 'a');
+}
+
+function editDistance(a: string, b: string): number {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] = Math.min(
+        dp[i - 1][j] + 1,
+        dp[i][j - 1] + 1,
+        dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+/**
+ * Contacts whose name sounds like the one asked for (score 5), for when the
+ * exact spelling found nothing. Every word asked for must match a word.
+ */
+export function fuzzyContacts(name: string, all: ContactLike[]): RankedContact[] {
+  const want = name.split(/\s+/).map(nameKey).filter(k => k.length >= 3);
+  if (want.length === 0) return [];
+  const out: RankedContact[] = [];
+  const seen = new Set<string>();
+  for (const c of all) {
+    if (!c?.phoneNumber) continue;
+    const have = words(c.name).map(nameKey).filter(Boolean);
+    const ok = want.every(w =>
+      have.some(h => h === w || (w.length >= 5 && h.length >= 4 && editDistance(w, h) <= 1) || (w.length >= 4 && h.startsWith(w))),
+    );
+    if (!ok) continue;
+    const key = `${c.name.toLowerCase()}|${digitsOf(c.phoneNumber).slice(-10)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...c, score: 5 });
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 6);
+}
+
+/** "What did Amma say?", "any messages from Ravi", "did Amma message me" → whose messages. */
+export function parseReadRequest(prompt: string): { from: string } | null {
+  const text = prompt.trim().replace(/[?.!]+$/, '').replace(/\s+on\s+(?:whats\s?app|telegram)$/i, '');
+  const patterns = [
+    /^what\s+(?:did|has|have)\s+(.+?)\s+(?:say|said|sent|send|message|messaged|text|texted|write|written)(?:\s+(?:me|to me))?$/i,
+    /^(?:any|show(?:\s+me)?|read(?:\s+me)?|check)\s+(?:new\s+|the\s+|my\s+)?(?:messages?|texts?|chats?)\s+from\s+(.+)$/i,
+    /^(?:read|show(?:\s+me)?|check)\s+(.+?)['’]s\s+(?:messages?|texts?|chat)$/i,
+    /^did\s+(.+?)\s+(?:message|text|reply|write)(?:\s+(?:me|back))?$/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (!m) continue;
+    const from = stripHonorifics(m[1].replace(/^(?:my|our)\s+/i, '').trim());
+    if (!from || NOT_A_PERSON.test(from) || from.split(/\s+/).length > 4) return null;
+    return { from };
+  }
+  return null;
+}
+
+/** "Reply to Amma: I'll call in 10 minutes", "reply: ok" (to whoever we just read). */
+export function parseReplyRequest(prompt: string): { to: string | null; body: string } | null {
+  const text = prompt.trim().replace(/^(?:please\s+)?/i, '');
+  const named = text.match(/^reply\s+(?:to\s+)?(.+?)\s*(?::|\s+saying\s+|\s+that\s+|\s+with\s+)\s*(.+)$/i);
+  if (named) {
+    const to = stripHonorifics(named[1].replace(/^(?:my|our)\s+/i, '').trim());
+    const body = clean(named[2]);
+    if (to && body && !NOT_A_PERSON.test(to) && to.split(/\s+/).length <= 4) return { to, body };
+  }
+  const bare = text.match(/^(?:reply|answer|respond)\s*(?::|saying|with)\s*(.+)$/i);
+  if (bare) {
+    const body = clean(bare[1]);
+    return body ? { to: null, body } : null;
+  }
+  return null;
+}
+
+/** Is this notification from that person? Names, spellings and family words all count. */
+export function noticeFrom(name: string, title: string): boolean {
+  const who = title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '').trim().toLowerCase();
+  const n = name.trim().toLowerCase();
+  if (!who || !n) return false;
+  if (who === n || who.includes(n)) return true;
+  const titleWords = words(who);
+  const keys = titleWords.map(nameKey);
+  const wanted = [n, ...relationAliases(n)];
+  return wanted.some(w => titleWords.includes(w) || keys.includes(nameKey(w)));
 }

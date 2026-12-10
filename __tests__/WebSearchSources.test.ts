@@ -1,4 +1,9 @@
 import {
+  isFactQuestion,
+  parseCommons,
+  parseWeather,
+  parseWikiSummary,
+  picturesSubject,
   officialPlaceName,
   describeResults,
   describeWeather,
@@ -101,5 +106,65 @@ describe('reading results', () => {
     expect(relevantTo('today gold rate', [r('Monetary policy'), r('Gold standard')]).map(x => x.title)).toEqual([
       'Gold standard',
     ]);
+  });
+});
+
+describe('pictures and facts', () => {
+  test('what to show pictures of', () => {
+    expect(picturesSubject('show me pictures of Taj Mahal')).toBe('Taj Mahal');
+    expect(picturesSubject('photos of a tiger')).toBe('tiger');
+    expect(picturesSubject('Nellore beach images')).toBe('Nellore beach');
+    expect(picturesSubject('weather in Nellore')).toBeNull();
+  });
+
+  test('Commons pictures: photos only, in search order', () => {
+    const pics = parseCommons({
+      query: {
+        pages: {
+          '2': { index: 2, title: 'File:Taj_at_night.jpg', imageinfo: [{ thumburl: 'https://upload/2.jpg', descriptionurl: 'https://commons/2', mime: 'image/jpeg' }] },
+          '1': { index: 1, title: 'File:Taj-Mahal.png', imageinfo: [{ thumburl: 'https://upload/1.png', descriptionurl: 'https://commons/1', mime: 'image/png' }] },
+          '3': { index: 3, title: 'File:Map.pdf', imageinfo: [{ thumburl: 'https://upload/3.jpg', mime: 'application/pdf' }] },
+        },
+      },
+    });
+    expect(pics).toEqual([
+      { thumb: 'https://upload/1.png', title: 'Taj Mahal', page: 'https://commons/1' },
+      { thumb: 'https://upload/2.jpg', title: 'Taj at night', page: 'https://commons/2' },
+    ]);
+  });
+
+  test('Wikipedia summary with photo; disambiguation pages skipped', () => {
+    expect(
+      parseWikiSummary({
+        type: 'standard',
+        title: 'Sundar Pichai',
+        extract: 'Pichai Sundararajan is …',
+        thumbnail: { source: 'https://upload/sp.jpg' },
+        content_urls: { mobile: { page: 'https://en.m.wikipedia.org/wiki/Sundar_Pichai' } },
+      }),
+    ).toEqual({
+      title: 'Sundar Pichai',
+      extract: 'Pichai Sundararajan is …',
+      image: 'https://upload/sp.jpg',
+      url: 'https://en.m.wikipedia.org/wiki/Sundar_Pichai',
+    });
+    expect(parseWikiSummary({ type: 'disambiguation', extract: 'may refer to' })).toBeNull();
+  });
+
+  test('fact questions', () => {
+    expect(isFactQuestion('who is Sundar Pichai')).toBe(true);
+    expect(isFactQuestion("what's photosynthesis")).toBe(true);
+    expect(isFactQuestion('tell me about Nellore')).toBe(true);
+    expect(isFactQuestion('what is my battery')).toBe(false);
+    expect(isFactQuestion('send hi to amma')).toBe(false);
+  });
+
+  test('weather with icons', () => {
+    const w = parseWeather('Nellore', {
+      current: { temperature_2m: 29.2, weather_code: 0, relative_humidity_2m: 62 },
+      daily: { temperature_2m_max: [29, 30], temperature_2m_min: [20, 21], precipitation_probability_max: [0, 10], weather_code: [0, 61] },
+    });
+    expect(w).toMatchObject({ place: 'Nellore', temp: 29, emoji: '☀️', min: 20, max: 29, rainChance: 0 });
+    expect(w?.tomorrow).toEqual({ min: 21, max: 30, desc: 'light rain', emoji: '🌧️' });
   });
 });

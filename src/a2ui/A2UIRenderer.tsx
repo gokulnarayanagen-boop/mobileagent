@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
+  Image,
+  Linking,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -353,6 +356,63 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
       case 'Divider':
         return <View style={styles.divider} />;
 
+      // A picture from the web (https only); tap opens where it came from.
+      case 'Image': {
+        const url = String(resolve(node.url) ?? '');
+        if (!/^https:\/\//i.test(url)) return null;
+        const link = node.link ? String(resolve(node.link) ?? '') : '';
+        const height = typeof node.height === 'number' ? node.height : 180;
+        const caption = node.caption ? String(resolve(node.caption) ?? '') : '';
+        const img = (
+          <View style={styles.imageWrap}>
+            <Image
+              source={{ uri: url }}
+              style={[styles.image, { height }]}
+              resizeMode="cover"
+              accessibilityIgnoresInvertColors
+            />
+            {caption ? <Text style={styles.imageCaption}>{caption}</Text> : null}
+          </View>
+        );
+        return /^https:\/\//i.test(link) ? (
+          <TouchableOpacity accessibilityRole="imagebutton" onPress={() => Linking.openURL(link)}>
+            {img}
+          </TouchableOpacity>
+        ) : (
+          img
+        );
+      }
+
+      // A row of pictures to swipe through.
+      case 'ImageStrip': {
+        const items = Array.isArray(node.images)
+          ? (node.images as Array<{ url?: string; caption?: string; link?: string }>).filter(
+              i => typeof i.url === 'string' && /^https:\/\//i.test(i.url),
+            )
+          : [];
+        if (items.length === 0) return null;
+        const height = typeof node.height === 'number' ? node.height : 150;
+        return (
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.stripRow}>
+            {items.map((it, i) => (
+              <TouchableOpacity
+                key={`${it.url}_${i}`}
+                accessibilityRole="imagebutton"
+                accessibilityLabel={it.caption || 'Picture'}
+                disabled={!it.link || !/^https:\/\//i.test(it.link)}
+                onPress={() => it.link && Linking.openURL(it.link)}>
+                <Image
+                  source={{ uri: it.url }}
+                  style={[styles.stripImage, { height, width: Math.round(height * 1.25) }]}
+                  resizeMode="cover"
+                  accessibilityIgnoresInvertColors
+                />
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        );
+      }
+
       case 'Spacer': {
         const size = typeof node.size === 'number' ? node.size : spacing.sm;
         return <View style={{ height: size, width: size }} />;
@@ -493,6 +553,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
                 !editable && styles.textInputDisabled,
               ]}
               value={value}
+              keyboardType={node.keyboardType === 'phone-pad' ? 'phone-pad' : 'default'}
               placeholder={placeholder}
               placeholderTextColor={colors.textMuted}
               multiline={multiline}
@@ -1159,6 +1220,25 @@ const styles = StyleSheet.create({
   },
   textShrink: {
     flexShrink: 1,
+  },
+  imageWrap: {
+    gap: 4,
+  },
+  image: {
+    width: '100%',
+    borderRadius: 12,
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+  },
+  imageCaption: {
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  stripRow: {
+    gap: 8,
+  },
+  stripImage: {
+    borderRadius: 12,
+    backgroundColor: 'rgba(148, 163, 184, 0.12)',
   },
   listTitleRow: {
     flexDirection: 'row',

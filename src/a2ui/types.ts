@@ -13,7 +13,9 @@ export type A2UIComponentType =
   | 'Slider'
   | 'ChipGroup'
   | 'Button'
-  | 'ListItem';
+  | 'ListItem'
+  | 'Image'
+  | 'ImageStrip';
 
 export interface A2UIActionBinding {
   name: string;

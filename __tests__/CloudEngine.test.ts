@@ -69,3 +69,50 @@ describe('CloudEngine', () => {
     expect(looksHard('summarize this https://example.com/article')).toBe(false);
   });
 });
+
+describe('phone data never goes to smart mode', () => {
+  const { buildCloudRequest, personalTurns, redactContactDetails, DEFAULT_CLOUD } = require('../src/cloud/CloudEngine');
+  const prefs = {
+    displayName: 'Gokul',
+    customInstructions: '',
+    responseStyle: 'concise',
+    memoryEnabled: true,
+    memories: [{ id: 'm', text: 'Amma is +91 98765 43210', createdAt: 1 }],
+    activeRoutineId: null,
+    routines: [],
+  };
+  const history = [
+    { id: '1', role: 'user', text: 'What did Amma say?', timestamp: 1 },
+    {
+      id: '2',
+      role: 'assistant',
+      text: '**Amma** · WhatsApp\nCall me when free',
+      timestamp: 2,
+      toolCalls: [{ id: 't', toolName: 'get_recent_notifications', args: {}, status: 'success' }],
+    },
+    { id: '3', role: 'user', text: 'Explain compound interest', timestamp: 3 },
+    { id: '4', role: 'assistant', text: 'It is interest on interest.', timestamp: 4 },
+  ];
+
+  test('turns that read the phone are left out, question and answer', () => {
+    expect([...personalTurns(history as any)].sort()).toEqual([0, 1]);
+    const req = buildCloudRequest({
+      question: 'Give me an example',
+      history: history as any,
+      preferences: prefs as any,
+      settings: DEFAULT_CLOUD,
+    });
+    const sent = JSON.stringify(req);
+    expect(sent).not.toContain('Amma');
+    expect(sent).not.toContain('Call me when free');
+    expect(sent).toContain('compound interest');
+    // Memories stay home unless the user chose to share them.
+    expect(sent).not.toContain('98765');
+  });
+
+  test('numbers and emails are blanked, ordinary numbers kept', () => {
+    expect(redactContactDetails('call +91 98765 43210 or mail a.b@x.com, it costs 1200 rupees in 2026')).toBe(
+      'call [number] or mail [email], it costs 1200 rupees in 2026',
+    );
+  });
+});

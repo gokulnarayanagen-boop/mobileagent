@@ -106,7 +106,7 @@ import {
 } from '../../attachments/Attachments';
 import { Files, isCancel, type PickedFile } from '../../native/Files';
 import { cloudModelLabel, DEFAULT_CLOUD } from '../../cloud/CloudEngine';
-import { StepTimelinePill } from '../components/StepTimelinePill';
+import { StepTimelinePill, stepLabel } from '../components/StepTimelinePill';
 import { VoiceOverlay } from '../components/VoiceOverlay';
 import {
   accentFill,
@@ -1129,6 +1129,25 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       }
     : null;
 
+  // Voice mode: what Dex is doing now, and the reply's card.
+  const voiceTraces = voiceMsg?.toolCalls ?? [];
+  const voiceActivity = voiceTraces.length ? stepLabel(voiceTraces[voiceTraces.length - 1]) : null;
+  const voiceCard =
+    voiceMsg && !voiceMsg.isStreaming && voiceMsg.surfaceIds?.length
+      ? voiceMsg.surfaceIds.map(sid => {
+          const surface = session.surfaces?.[sid];
+          return surface ? (
+            <A2UISurfaceView
+              key={sid}
+              surface={surface}
+              showInspectorToggle={false}
+              onAction={handleSurfaceAction}
+              onDataChange={handleSurfaceDataChange}
+            />
+          ) : null;
+        })
+      : null;
+
   const GlanceIcon = proactiveLook.icon;
   const runGlance = () => {
     if (proactiveSummary.kind === 'plans' && onOpenSheet) {
@@ -1806,6 +1825,9 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         }}
         lastReply={lastVoiceReply}
         agentBusy={isBusy}
+        modelName={loadedModelName}
+        activity={voiceActivity}
+        card={voiceCard}
       />
 
       <ComposerPlusSheet
