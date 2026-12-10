@@ -126,6 +126,12 @@ describe('battery and heat', () => {
       reason: 'battery saver is on',
     });
     expect(adjustForState({ ...BASE, threads: 8 }, { ...calm, thermal: 3 }).config.threads).toBe(4);
+    // Phones that never report heat but cap the CPU (like this iQOO: ~52% while hot)
+    expect(adjustForState(BASE, { ...calm, cpuCap: 0.52 })).toEqual({
+      config: { ...BASE, threads: 4 },
+      reason: 'your phone is hot and running slower',
+    });
+    expect(adjustForState(BASE, { ...calm, cpuCap: 0.95 }).reason).toBeNull();
     expect(adjustForState(BASE, { ...calm, batteryPct: 10 }).reason).toBe('the battery is low');
     // low but charging: fine
     expect(adjustForState(BASE, { ...calm, batteryPct: 10, charging: true }).reason).toBeNull();

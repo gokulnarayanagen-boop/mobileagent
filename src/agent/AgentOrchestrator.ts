@@ -96,6 +96,15 @@ import {
   buildRealScreenSummarySurface,
   buildRealUiElementsSurface,
 } from './RealSurfaceBuilder';
+import {
+  looksLikePhoneNumber,
+  numberCameFromUser,
+  parseMessageRequest,
+  rankContacts,
+  relationAliases,
+  type ContactLike,
+  type MessageChannel,
+} from './MessageRequest';
 
 export interface AgentCancelToken {
   cancelled: boolean;
@@ -582,6 +591,122 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
   /** Reminders and calendar, understood without an AI model. */
   /** "Every morning at 8, brief me": a task that runs on its own later. */
+  /**
+   * Who a message or call goes to. A number counts only if the user typed it;
+   * otherwise the name is looked up in contacts. The model never picks a number.
+   */
+  async function resolveRecipient(
+    who: { name?: string; number?: string },
+    userTexts: string[],
+    callbacks: AgentTurnCallbacks,
+  ): Promise<{ name: string; number: string; note: string; matches?: ContactLike[] }> {
+    const rawName = (who.name ?? '').trim();
+    const rawNumber = (who.number ?? '').trim();
+    if (rawNumber && numberCameFromUser(rawNumber, userTexts)) {
+      return { name: rawName || rawNumber, number: rawNumber, note: '' };
+    }
+    if (looksLikePhoneNumber(rawName) && numberCameFromUser(rawName, userTexts)) {
+      return { name: rawName, number: rawName, note: '' };
+    }
+    const name = looksLikePhoneNumber(rawName) ? '' : rawName;
+    if (!name) {
+      return { name: '', number: '', note: 'Who should I send it to? Tap Choose contact, or type a name or number in To.' };
+    }
+    const found = await findContacts(name, callbacks);
+    if (found.error) {
+      return {
+        name,
+        number: '',
+        note: found.noPermission
+          ? `I can't search your contacts without permission. Tap Choose contact to pick ${name}, or allow Contacts in Phone access & safety.`
+          : `I couldn't look up ${name}. Tap Choose contact, or type the number in To.`,
+      };
+    }
+    const ranked = found.matches;
+    const best = ranked[0];
+    if (!best) {
+      return { name, number: '', note: `I couldn't find "${name}" in your contacts. Tap Choose contact, or type the number in To.` };
+    }
+    // Several different people as good as the best one: let the user pick.
+    const tied = ranked.filter(r => r.score === best.score);
+    const ambiguous = new Set(tied.map(r => r.name.trim().toLowerCase())).size > 1;
+    return {
+      name: best.name,
+      number: best.phoneNumber,
+      note: ambiguous ? 'More than one contact matches. Pick the right one on the card.' : '',
+      matches: ambiguous ? ranked : undefined,
+    };
+  }
+
+  /**
+   * Contacts for a name, best first. Asks for the Contacts permission the
+   * first time, and also tries family words ("amma" → Mom, Mummy, Maa).
+   */
+  async function findContacts(
+    name: string,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<{ matches: ReturnType<typeof rankContacts>; error?: string; noPermission?: boolean }> {
+    const search = (query: string) =>
+      executeToolWithTrace('search_contacts', { query, limit: 6 }, callbacks);
+    let res = await search(name);
+    if (!res.ok && /permission/i.test(res.error ?? '')) {
+      // Android's own "Allow Dex to access your contacts?" prompt.
+      const status = await device.requestRuntimePermissions(['contacts']).catch(() => null);
+      if (!status?.contacts) return { matches: [], error: res.error, noPermission: true };
+      res = await search(name);
+    }
+    if (!res.ok) return { matches: [], error: res.error };
+    const all: ContactLike[] = Array.isArray(res.result) ? [...(res.result as ContactLike[])] : [];
+    const aliases = relationAliases(name);
+    // A real name match wins; family words only when the name itself found nothing exact.
+    const direct = rankContacts(name, all);
+    if (!direct.length || direct[0].score > 1) {
+      // Quietly: one "searched contacts" step is enough to show.
+      for (const alias of aliases.slice(0, 6)) {
+        const more = await device.searchContacts(alias, 6).catch(() => [] as ContactLike[]);
+        if (Array.isArray(more)) all.push(...more);
+      }
+    }
+    return { matches: rankContacts(name, all, aliases) };
+  }
+
+  /** A message to someone: look them up, then show the card to check and send. */
+  async function draftMessage(
+    req: { recipient: string; number?: string; body: string; channel: MessageChannel | null },
+    userTexts: string[],
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    lead?: string,
+  ): Promise<void> {
+    const who = await resolveRecipient({ name: req.recipient, number: req.number }, userTexts, callbacks);
+    if (token.cancelled) return;
+    const channel = req.channel ?? 'SMS';
+    const to = who.number ? `${who.name} (${who.number})` : who.name || 'someone';
+    const how =
+      channel === 'WhatsApp'
+        ? 'Check it, then tap Send Now: WhatsApp opens with it typed in, and you tap Send there.'
+        : 'Check it, then tap Send Now.';
+    const text = who.number
+      ? `${lead ? `${lead}\n\n` : ''}Here's your ${channel} message to ${to}. ${how}`
+      : who.note;
+    callbacks.onTextDelta(who.number && who.note ? `${text}\n\n${who.note}` : text);
+    const sid = nextAgentId('surf_draft');
+    callbacks.onA2UIMessages(
+      buildRealMessageDraftSurface(sid, {
+        recipient: who.name || req.recipient,
+        phoneNumber: who.number,
+        channel,
+        body: req.body,
+        matches: who.matches,
+      }),
+      sid,
+    );
+  }
+
+  function userTextsOf(history: ChatMessage[], prompt: string): string[] {
+    return [...history.filter(m => m.role === 'user').map(m => m.text ?? ''), prompt];
+  }
+
   async function runTaskRoute(
     prompt: string,
     ctx: AgentContext,
@@ -1137,16 +1262,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       images?: string[];
     } = {},
   ): Promise<void> {
-    // Memory tools only when memory is on; nothing about other chats in a temporary one.
-    const blocked = new Set<string>();
-    if (!ctx.preferences.memoryEnabled || ctx.temporary) {
-      blocked.add('save_memory');
-      blocked.add('forget_memory');
-    }
-    if (ctx.temporary) blocked.add('search_past_chats');
-    const systemPrompt = buildSystemPrompt(ctx.preferences, undefined, {
-      exclude: Array.from(blocked),
-    });
+    const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary);
+    const blocked = blockedTools(ctx.preferences, !!ctx.temporary);
     let userContent = extra.extraContext ? `${prompt}\n\n[${extra.extraContext}]` : prompt;
     if (extra.attachmentText) {
       userContent = `${extra.attachmentText}\n\n${userContent}`;
@@ -1289,7 +1406,20 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         if (requiresApproval(call.name, ctx.toolPolicies)) {
           pausedForConfirmation = true;
           const sid = nextAgentId('surf_confirm');
-          if (call.name === 'send_sms' || call.name === 'reply_to_notification') {
+          if (call.name === 'send_sms' || call.name === 'send_whatsapp') {
+            await draftMessage(
+              {
+                recipient: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
+                number: call.arguments.phoneNumber ? String(call.arguments.phoneNumber) : undefined,
+                body: String(call.arguments.message ?? call.arguments.body ?? ''),
+                channel: call.name === 'send_whatsapp' ? 'WhatsApp' : 'SMS',
+              },
+              userTextsOf(history, prompt),
+              token,
+              callbacks,
+              finalProse || undefined,
+            );
+          } else if (call.name === 'reply_to_notification') {
             const recipient = String(
               call.arguments.recipient ?? call.arguments.phoneNumber ?? 'Contact',
             );
@@ -1309,20 +1439,28 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                 notificationKey: call.arguments.key
                   ? String(call.arguments.key)
                   : '',
-                channel: call.name === 'send_sms' ? 'SMS' : 'WhatsApp',
+                channel: String(call.arguments.appName ?? 'WhatsApp'),
                 body,
               }),
               sid,
             );
           } else if (call.name === 'make_call') {
-            const num = String(
-              call.arguments.phoneNumber ?? call.arguments.number ?? '',
+            const who = await resolveRecipient(
+              {
+                name: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
+                number: String(call.arguments.phoneNumber ?? call.arguments.number ?? ''),
+              },
+              userTextsOf(history, prompt),
+              callbacks,
             );
+            if (token.cancelled) return;
             callbacks.onTextDelta(
-              finalProse || `Confirm the number below before calling:`,
+              who.number
+                ? `Call ${who.name} (${who.number})? Confirm below.${who.note ? `\n\n${who.note}` : ''}`
+                : who.note,
             );
             callbacks.onA2UIMessages(
-              buildRealCallConfirmationSurface(sid, num || 'Contact', num),
+              buildRealCallConfirmationSurface(sid, who.name || 'Contact', who.number),
               sid,
             );
           } else if (call.name === 'perform_ui_action') {
@@ -1350,6 +1488,25 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         if (blocked.has(call.name)) {
           observations.push(`Tool ${call.name} result: {"error": "Not available in this chat"}`);
           continue;
+        }
+        // Sending or calling without a check first: the number must still be
+        // one the user typed or a contact's, never the model's.
+        if (call.name === 'send_sms' || call.name === 'make_call' || call.name === 'send_whatsapp') {
+          const who = await resolveRecipient(
+            {
+              name: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
+              number: String(call.arguments.phoneNumber ?? call.arguments.number ?? ''),
+            },
+            userTextsOf(history, prompt),
+            callbacks,
+          );
+          if (!who.number) {
+            observations.push(
+              `Tool ${call.name} result: {"error": ${JSON.stringify(`${who.note} Ask the user; do not guess a number.`)}}`,
+            );
+            continue;
+          }
+          call.arguments = { ...call.arguments, phoneNumber: who.number, recipient: who.name };
         }
         const exec = await executeToolWithTrace(
           call.name,
@@ -1590,6 +1747,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (await runPlansRoute(prompt, prompt.toLowerCase(), token, callbacks)) {
         return;
       }
+      // "Send hi to Amma on WhatsApp": read straight from the words, so no
+      // model guesses who or which number.
+      const msgReq = parseMessageRequest(prompt);
+      if (msgReq) {
+        await draftMessage(msgReq, userTextsOf(history, prompt), token, callbacks);
+        return;
+      }
       if (wantsCloud && !cloudTried) {
         const res = await runCloudRoute(prompt, history, ctx, token, callbacks);
         if (res.answered) return;
@@ -1688,7 +1852,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               callbacks.onTextDelta(res.error ?? 'Could not send reply.');
               return;
             }
+          } else if (channel === 'Telegram') {
+            callbacks.onTextDelta(
+              'Dex can answer Telegram only from a Telegram notification for now. Pick SMS or WhatsApp to send this one.',
+            );
+            return;
           } else {
+            // The To field was changed after the number was found: look it up again.
+            const resolvedFor = String(context.resolvedFor ?? '').trim();
+            if (phoneNumber && resolvedFor && recipient && recipient !== resolvedFor) {
+              phoneNumber = '';
+            }
             if (!phoneNumber) {
               if (/^[+\d\s()-]{6,}$/.test(recipient)) {
                 phoneNumber = recipient;
@@ -1717,24 +1891,29 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               return;
             }
 
+            const viaWhatsApp = channel === 'WhatsApp';
             const smsRes = await executeToolWithTrace(
-              'send_sms',
+              viaWhatsApp ? 'send_whatsapp' : 'send_sms',
               { phoneNumber, message: body, contactName: recipient || phoneNumber },
               callbacks,
             );
             if (!smsRes.ok) {
-              callbacks.onTextDelta(smsRes.error ?? 'Failed to send SMS.');
+              callbacks.onTextDelta(
+                smsRes.error ?? (viaWhatsApp ? 'Could not open WhatsApp.' : 'Failed to send SMS.'),
+              );
               return;
             }
           }
 
           if (token.cancelled) return;
+          // WhatsApp only opens with the message typed in; the user sends it there.
+          const openedOnly = channel === 'WhatsApp' && !notificationKey;
           callbacks.onA2UIMessages([
             {
               updateDataModel: {
                 surfaceId,
                 path: '/status',
-                value: 'Sent ✓',
+                value: openedOnly ? 'Opened in WhatsApp' : 'Sent ✓',
               },
             },
             {
@@ -1758,7 +1937,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                     id: 'title',
                     component: 'Text',
                     variant: 'title',
-                    text: `Sent to ${recipient || phoneNumber} · ${channel}`,
+                    text: openedOnly
+                      ? `To ${recipient || phoneNumber} · WhatsApp`
+                      : `Sent to ${recipient || phoneNumber} · ${channel}`,
                   },
                   {
                     id: 'status_badge',
@@ -1778,7 +1959,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             },
           ]);
           callbacks.onTextDelta(
-            `Sent to ${recipient || phoneNumber} via ${channel}.`,
+            openedOnly
+              ? `WhatsApp is open with your message to ${recipient || phoneNumber}. Tap Send there.`
+              : `Sent to ${recipient || phoneNumber} via ${channel}.`,
           );
           return;
         }
@@ -2007,3 +2190,28 @@ const defaultOrchestrator = createAgentOrchestrator({
 
 export const runAgentTurn = defaultOrchestrator.runAgentTurn;
 export const handleAgentA2UIAction = defaultOrchestrator.handleAgentA2UIAction;
+
+/**
+ * The instructions an on-phone chat starts with. Shared with the warm-up after
+ * loading, so the model has already read exactly this when the first message comes.
+ */
+export function chatSystemPrompt(
+  preferences: UserPreferences,
+  temporary = false,
+  nowIso?: string,
+): string {
+  return buildSystemPrompt(preferences, nowIso, {
+    exclude: Array.from(blockedTools(preferences, temporary)),
+  });
+}
+
+/** Memory tools only when memory is on; nothing about other chats in a temporary one. */
+function blockedTools(preferences: UserPreferences, temporary: boolean): Set<string> {
+  const blocked = new Set<string>();
+  if (!preferences.memoryEnabled || temporary) {
+    blocked.add('save_memory');
+    blocked.add('forget_memory');
+  }
+  if (temporary) blocked.add('search_past_chats');
+  return blocked;
+}

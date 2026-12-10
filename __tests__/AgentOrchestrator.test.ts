@@ -82,6 +82,12 @@ function makeDeviceMock(
     searchContacts: jest.fn(async () => [
       { name: 'Mom', phoneNumber: '+15550199' },
     ]),
+    pickContact: jest.fn(async () => null),
+    openWhatsAppChat: jest.fn(async (phoneNumber: string) => ({
+      opened: true,
+      phoneNumber,
+      app: 'com.whatsapp',
+    })),
     readSms: jest.fn(async () => [
       {
         id: '1',
@@ -244,18 +250,25 @@ describe('AgentOrchestrator', () => {
     expect(spy.completed).toBe(true);
   });
 
-  test('Local LLM Mode pauses Tier-2 send_sms behind A2UI confirmation card instead of auto-sending', async () => {
+  function draftOf(a2ui: A2UIMessage[]): Record<string, string> | undefined {
+    for (const m of a2ui) {
+      if ('updateDataModel' in m) {
+        const v = (m.updateDataModel as { value?: { draft?: Record<string, string> } }).value;
+        if (v?.draft) return v.draft;
+      }
+    }
+    return undefined;
+  }
+
+  test('Local LLM Mode pauses Tier-2 send_sms behind A2UI confirmation card, with the contact’s number, never the model’s', async () => {
+    const call =
+      '<tool_call>{"name": "send_sms", "arguments": {"recipient": "Mom", "phoneNumber": "+19998887777", "message": "On my way!"}}</tool_call>';
     const llm: LlamaEngineInterface = {
       loadModel: jest.fn(),
       unloadModel: jest.fn(),
       isLoaded: () => true,
       getLoadedModelPath: () => '/models/qwen.gguf',
-      generate: jest.fn(async () => ({
-        text: '<tool_call>{"name": "send_sms", "arguments": {"phoneNumber": "+15550199", "message": "On my way!"}}</tool_call>',
-        content:
-          '<tool_call>{"name": "send_sms", "arguments": {"phoneNumber": "+15550199", "message": "On my way!"}}</tool_call>',
-        nativeToolCalls: [],
-      })),
+      generate: jest.fn(async () => ({ text: call, content: call, nativeToolCalls: [] })),
       stop: jest.fn(),
     };
     const device = makeDeviceMock();
@@ -263,7 +276,7 @@ describe('AgentOrchestrator', () => {
     const spy = makeCallbacks();
 
     await orchestrator.runAgentTurn(
-      'Text Mom on my way',
+      'Let Mom know I am on my way',
       [],
       makeContext(),
       { cancelled: false },
@@ -271,9 +284,161 @@ describe('AgentOrchestrator', () => {
     );
 
     expect(device.sendSms).not.toHaveBeenCalled();
+    expect(device.searchContacts).toHaveBeenCalledWith('Mom', 6);
     expect(spy.surfaces).toHaveLength(1);
-    expect(spy.deltas[spy.deltas.length - 1]).toContain('Review this message');
+    expect(draftOf(spy.a2ui)?.phoneNumber).toBe('+15550199');
+    expect(spy.deltas[spy.deltas.length - 1]).toContain('SMS message to Mom (+15550199)');
     expect(spy.completed).toBe(true);
+  });
+
+  test('a made-up number with no name is not used', async () => {
+    const call =
+      'Performing the action: send_sms{"phoneNumber": "+15550100", "message": "hi"}';
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => true,
+      getLoadedModelPath: () => '/models/qwen.gguf',
+      generate: jest.fn(async () => ({ text: call, content: call, nativeToolCalls: [] })),
+      stop: jest.fn(),
+    };
+    const device = makeDeviceMock();
+    const orchestrator = createAgentOrchestrator({ llm, device });
+    const spy = makeCallbacks();
+
+    await orchestrator.runAgentTurn('yes', [], makeContext(), { cancelled: false }, spy.callbacks);
+
+    expect(device.sendSms).not.toHaveBeenCalled();
+    expect(draftOf(spy.a2ui)?.phoneNumber).toBe('');
+    expect(spy.deltas[spy.deltas.length - 1]).toContain('Who should I send it to?');
+  });
+
+  test('"send hi message to amma on WhatsApp" goes straight to a WhatsApp draft, no model guessing', async () => {
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => true,
+      getLoadedModelPath: () => '/models/qwen.gguf',
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+    const device = makeDeviceMock({
+      searchContacts: jest.fn(async () => [{ name: 'Amma', phoneNumber: '+91 98765 43210' }]),
+    });
+    const orchestrator = createAgentOrchestrator({ llm, device });
+    const spy = makeCallbacks();
+
+    await orchestrator.runAgentTurn(
+      'Can u send hi message to amma on WhatsApp',
+      [],
+      makeContext(),
+      { cancelled: false },
+      spy.callbacks,
+    );
+
+    expect(llm.generate).not.toHaveBeenCalled();
+    expect(draftOf(spy.a2ui)).toMatchObject({
+      recipient: 'Amma',
+      phoneNumber: '+91 98765 43210',
+      channel: 'WhatsApp',
+      body: 'hi',
+    });
+
+    // Send Now on a WhatsApp draft opens WhatsApp; it never sends an SMS.
+    const sendSpy = makeCallbacks();
+    await orchestrator.handleAgentA2UIAction(
+      {
+        action: {
+          name: 'confirm_send_message',
+          surfaceId: 'surf_x',
+          timestamp: 1733745600000,
+          context: {
+            recipient: 'Amma',
+            resolvedFor: 'Amma',
+            phoneNumber: '+91 98765 43210',
+            channel: 'WhatsApp',
+            body: 'hi',
+          },
+        },
+      },
+      makeContext(),
+      { cancelled: false },
+      sendSpy.callbacks,
+    );
+    expect(device.sendSms).not.toHaveBeenCalled();
+    expect(device.openWhatsAppChat).toHaveBeenCalledWith('+91 98765 43210', 'hi');
+    expect(sendSpy.deltas[sendSpy.deltas.length - 1]).toContain('Tap Send there');
+  });
+
+  test('several matching contacts become choices on the card; none found still offers Choose contact', async () => {
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => false,
+      getLoadedModelPath: () => null,
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+    const device = makeDeviceMock({
+      searchContacts: jest.fn(async () => [
+        { name: 'Ravi Kumar', phoneNumber: '+91 11111 11111' },
+        { name: 'Ravi Shankar', phoneNumber: '+91 22222 22222' },
+      ]),
+    });
+    const orchestrator = createAgentOrchestrator({ llm, device });
+    const spy = makeCallbacks();
+    await orchestrator.runAgentTurn('text ravi saying hi', [], makeContext(), { cancelled: false }, spy.callbacks);
+    const draft = draftOf(spy.a2ui) as unknown as { matchNumbers: Record<string, string> };
+    expect(draft.matchNumbers).toEqual({
+      'Ravi Kumar': '+91 11111 11111',
+      'Ravi Shankar': '+91 22222 22222',
+    });
+    expect(JSON.stringify(spy.a2ui)).toContain('choose_contact_match');
+    expect(spy.deltas[spy.deltas.length - 1]).toContain('Pick the right one');
+
+    const none = makeDeviceMock({ searchContacts: jest.fn(async () => []) });
+    const o2 = createAgentOrchestrator({ llm, device: none });
+    const spy2 = makeCallbacks();
+    await o2.runAgentTurn('text zoya saying hi', [], makeContext(), { cancelled: false }, spy2.callbacks);
+    expect(JSON.stringify(spy2.a2ui)).toContain('pick_contact');
+    expect(spy2.deltas[spy2.deltas.length - 1]).toContain('Choose contact');
+  });
+
+  test('no Contacts permission: asks for it, then finds Amma saved as "Mummy"', async () => {
+    const llm: LlamaEngineInterface = {
+      loadModel: jest.fn(),
+      unloadModel: jest.fn(),
+      isLoaded: () => false,
+      getLoadedModelPath: () => null,
+      generate: jest.fn(),
+      stop: jest.fn(),
+    };
+    let allowed = false;
+    const device = makeDeviceMock({
+      searchContacts: jest.fn(async (q: string) => {
+        if (!allowed) throw new Error('Contacts permission is not granted');
+        return q === 'mummy' ? [{ name: 'Mummy', phoneNumber: '+91 66666 66666' }] : [];
+      }),
+      requestRuntimePermissions: jest.fn(async () => {
+        allowed = true;
+        return { contacts: true } as any;
+      }),
+    });
+    const orchestrator = createAgentOrchestrator({ llm, device });
+    const spy = makeCallbacks();
+    await orchestrator.runAgentTurn('send hi to amma on whatsapp', [], makeContext(), { cancelled: false }, spy.callbacks);
+    expect(device.requestRuntimePermissions).toHaveBeenCalledWith(['contacts']);
+    expect(draftOf(spy.a2ui)).toMatchObject({ recipient: 'Mummy', phoneNumber: '+91 66666 66666', channel: 'WhatsApp' });
+  });
+
+  test('a picked contact fills To and the number', () => {
+    const { buildDraftRecipientUpdate } = require('../src/agent/RealSurfaceBuilder');
+    expect(buildDraftRecipientUpdate('s1', { name: 'Amma', phoneNumber: '+91 98765 43210' })).toEqual([
+      { updateDataModel: { surfaceId: 's1', path: '/draft/recipient', value: 'Amma' } },
+      { updateDataModel: { surfaceId: 's1', path: '/draft/resolvedFor', value: 'Amma' } },
+      { updateDataModel: { surfaceId: 's1', path: '/draft/phoneNumber', value: '+91 98765 43210' } },
+      { updateDataModel: { surfaceId: 's1', path: '/draft/numberLabel', value: 'Number: +91 98765 43210' } },
+    ]);
   });
 
   test('handleAgentA2UIAction confirms SMS send after contact lookup and applies device settings', async () => {

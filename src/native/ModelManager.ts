@@ -33,6 +33,8 @@ export interface PhoneStateInfo {
   batteryPct: number | null;
   charging: boolean;
   thermal: number;
+  /** CPU speed the phone currently allows, 0..1 of full (lower when hot). */
+  cpuCap?: number;
 }
 
 export interface ModelDownloadProgressEvent {

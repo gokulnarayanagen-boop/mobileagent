@@ -28,6 +28,8 @@ export interface WebResult {
   snippet: string;
   site: string;
   age?: string;
+  /** A news headline (title only, with source and time). */
+  news?: boolean;
 }
 
 export interface WebSearchOutcome {
@@ -246,6 +248,8 @@ export function parseDuckInstant(json: unknown): { answer?: string; results: Web
     results.push(result(j.Heading || 'Definition', j.DefinitionURL, j.Definition));
   }
   for (const t of j.RelatedTopics ?? []) {
+    // Category pages (duckduckgo.com/c/…) are lists, not answers.
+    if (t.FirstURL && /duckduckgo\.com\//i.test(t.FirstURL)) continue;
     if (t.Text && t.FirstURL && results.length < 4) {
       results.push(result(t.Text.split(' - ')[0], t.FirstURL, t.Text));
     }
@@ -263,6 +267,250 @@ export function parseWikipedia(json: unknown, lang = 'en'): WebResult[] {
       s.snippet ?? '',
     ),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Keyless sources for things that change: news (Google News RSS) and weather
+// (Open-Meteo). No account, no key; only the search words are sent.
+
+/** "today gold rate", "latest news", "IPL score": wants something current. */
+export function wantsCurrent(query: string): boolean {
+  return CURRENT.test(query) || freshnessFor(query) !== null;
+}
+
+/** "weather in Chennai today", "Chennai weather" → "Chennai". */
+export function weatherPlace(query: string): string | null {
+  if (!/\b(weather|forecast|temperature|rain(?:ing)?|humidity)\b/i.test(query)) return null;
+  const tidy = (s: string) =>
+    s
+      .replace(/\b(today|tomorrow|tonight|now|right now|this week|currently|like|going to be|will it)\b/gi, ' ')
+      .replace(/[?.!,]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const after = query.match(/\b(?:in|at|for|of)\s+([A-Za-z][A-Za-z .'-]{1,40})/i);
+  if (after) {
+    const place = tidy(after[1]);
+    if (place && !/^(the|my|this|today)$/i.test(place)) return place;
+  }
+  const before = query.match(/^([A-Za-z][A-Za-z .'-]{1,30}?)\s+(?:weather|forecast|temperature)\b/i);
+  if (before) {
+    const place = tidy(before[1]).replace(/^(what'?s|whats|what is|how is|how's|the)\s+/i, '');
+    if (place && !/^(the|today|current|todays|today's)$/i.test(place)) return place;
+  }
+  return null;
+}
+
+let simCountry: Promise<string> | null = null;
+
+/** Local news and places: the SIM's country beats the language setting (often en-US). */
+async function phoneRegion(): Promise<{ hl: string; gl: string; ceid: string }> {
+  simCountry = simCountry ?? NetSecrets.getCountry();
+  const country = await simCountry;
+  return newsRegion(undefined, country);
+}
+
+/** Country and language for local news ("en-IN" → India in English). */
+export function newsRegion(locale?: string, countryOverride?: string): { hl: string; gl: string; ceid: string } {
+  let loc = locale;
+  if (!loc) {
+    try {
+      loc = Intl.DateTimeFormat().resolvedOptions().locale;
+    } catch {
+      loc = 'en-US';
+    }
+  }
+  const m = (loc || 'en-US').match(/^([a-z]{2,3})(?:[-_][A-Za-z]{4})?(?:[-_]([A-Z]{2}))?/i);
+  const lang = (m?.[1] ?? 'en').toLowerCase();
+  const country = (countryOverride || m?.[2] || 'US').toUpperCase();
+  // Headlines read best in English unless the phone is set to another language.
+  const hl = `${lang}-${country}`;
+  return { hl, gl: country, ceid: `${country}:${lang}` };
+}
+
+function decodeXml(s: string): string {
+  return s
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&#(\d+);/g, (_m, n: string) => String.fromCharCode(Number(n)))
+    .replace(/&apos;/g, "'");
+}
+
+function ageFrom(pubDate: string, now = Date.now()): string | undefined {
+  const t = Date.parse(pubDate);
+  if (Number.isNaN(t)) return undefined;
+  const mins = Math.max(0, Math.round((now - t) / 60000));
+  if (mins < 60) return `${mins || 1} min ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.round(hours / 24);
+  return `${days} day${days === 1 ? '' : 's'} ago`;
+}
+
+/** Google News RSS → results. Titles end with " - Source", which becomes the site. */
+export function parseNewsRss(xml: string, now = Date.now()): WebResult[] {
+  const out: WebResult[] = [];
+  const items = xml.match(/<item>[\s\S]*?<\/item>/g) ?? [];
+  for (const item of items) {
+    const pick = (tag: string) => {
+      const m = item.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`));
+      return m ? decodeXml(m[1]).trim() : '';
+    };
+    const rawTitle = stripTags(pick('title'));
+    const link = pick('link');
+    const source = stripTags(pick('source'));
+    if (!rawTitle || !/^https?:\/\//.test(link)) continue;
+    const title = source && rawTitle.endsWith(` - ${source}`)
+      ? rawTitle.slice(0, -(source.length + 3))
+      : rawTitle;
+    out.push({
+      title,
+      url: link,
+      snippet: title,
+      site: source || siteOf(link),
+      age: ageFrom(pick('pubDate'), now),
+      news: true,
+    });
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+const WMO: Record<number, string> = {
+  0: 'clear sky', 1: 'mainly clear', 2: 'partly cloudy', 3: 'cloudy',
+  45: 'fog', 48: 'fog', 51: 'light drizzle', 53: 'drizzle', 55: 'heavy drizzle',
+  61: 'light rain', 63: 'rain', 65: 'heavy rain', 66: 'freezing rain', 67: 'freezing rain',
+  71: 'light snow', 73: 'snow', 75: 'heavy snow', 77: 'snow grains',
+  80: 'light showers', 81: 'showers', 82: 'heavy showers', 85: 'snow showers', 86: 'snow showers',
+  95: 'thunderstorm', 96: 'thunderstorm with hail', 99: 'thunderstorm with hail',
+};
+
+export function describeWeather(place: string, json: unknown): string | null {
+  const j = json as {
+    current?: { temperature_2m?: number; weather_code?: number; relative_humidity_2m?: number; wind_speed_10m?: number };
+    daily?: {
+      temperature_2m_max?: number[];
+      temperature_2m_min?: number[];
+      precipitation_probability_max?: number[];
+      weather_code?: number[];
+    };
+  };
+  const c = j.current;
+  if (!c || typeof c.temperature_2m !== 'number') return null;
+  const now = `${Math.round(c.temperature_2m)}°C, ${WMO[c.weather_code ?? -1] ?? 'mixed'}`;
+  const parts = [`${place} now: ${now}`];
+  const d = j.daily;
+  if (d?.temperature_2m_max?.length && d.temperature_2m_min?.length) {
+    const rain = d.precipitation_probability_max?.[0];
+    parts.push(
+      `today ${Math.round(d.temperature_2m_min[0])}–${Math.round(d.temperature_2m_max[0])}°C` +
+        (typeof rain === 'number' ? `, ${rain}% chance of rain` : ''),
+    );
+  }
+  if (d?.temperature_2m_max && d.temperature_2m_max.length > 1 && d.temperature_2m_min?.[1] != null) {
+    parts.push(
+      `tomorrow ${Math.round(d.temperature_2m_min[1])}–${Math.round(d.temperature_2m_max[1])}°C, ${WMO[d.weather_code?.[1] ?? -1] ?? 'mixed'}`,
+    );
+  }
+  if (typeof c.relative_humidity_2m === 'number') parts.push(`humidity ${c.relative_humidity_2m}%`);
+  return parts.join(' · ');
+}
+
+const STOP_WORDS = new Set(
+  'the a an of in on at for to is are was were what whats who how much price prices rate rates today latest news current now about tell me and or with from by'.split(' '),
+);
+
+/** Drops encyclopedia hits that share no real word with the question. */
+export function relevantTo(query: string, results: WebResult[]): WebResult[] {
+  const words = query
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(w => w.length > 2 && !STOP_WORDS.has(w));
+  if (words.length === 0) return results;
+  return results.filter(r => {
+    const title = r.title.toLowerCase();
+    return words.some(w => title.includes(w));
+  });
+}
+
+async function getText(url: string): Promise<string> {
+  const reply = await NetSecrets.httpGet(url, { Accept: 'application/rss+xml, application/xml, text/xml' });
+  if (reply.status >= 400) throw new Error(`The news service answered ${reply.status}`);
+  return reply.body;
+}
+
+async function searchNews(query: string): Promise<WebResult[]> {
+  const r = await phoneRegion();
+  const xml = await getText(
+    `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${r.hl}&gl=${r.gl}&ceid=${encodeURIComponent(r.ceid)}`,
+  );
+  return parseNewsRss(xml);
+}
+
+export interface GeoPlace {
+  name: string;
+  latitude: number;
+  longitude: number;
+  admin1?: string;
+  country?: string;
+  country_code?: string;
+  population?: number;
+}
+
+/** The phone's own country first, then the biggest place of that name. */
+export function pickPlace(places: GeoPlace[], country: string): GeoPlace | undefined {
+  const home = places.filter(p => (p.country_code ?? '').toUpperCase() === country.toUpperCase());
+  const pool = home.length ? home : places;
+  return [...pool].sort((a, b) => (b.population ?? 0) - (a.population ?? 0))[0];
+}
+
+/** Older or everyday names the weather service doesn't know. */
+const PLACE_NAMES: Record<string, string> = {
+  bangalore: 'Bengaluru', bombay: 'Mumbai', madras: 'Chennai', calcutta: 'Kolkata',
+  gurgaon: 'Gurugram', poona: 'Pune', mysore: 'Mysuru', trivandrum: 'Thiruvananthapuram',
+  cochin: 'Kochi', baroda: 'Vadodara', benares: 'Varanasi', banaras: 'Varanasi',
+  pondicherry: 'Puducherry', pondy: 'Puducherry', mangalore: 'Mangaluru', calicut: 'Kozhikode',
+  vizag: 'Visakhapatnam', bhubaneshwar: 'Bhubaneswar', ooty: 'Udhagamandalam', trichy: 'Tiruchirappalli',
+};
+
+export function officialPlaceName(place: string): string {
+  return PLACE_NAMES[place.trim().toLowerCase()] ?? place;
+}
+
+async function geocode(name: string, country?: string): Promise<GeoPlace[]> {
+  const only = country ? `&countryCode=${encodeURIComponent(country)}` : '';
+  const geo = (await getJson(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(name)}&count=8&language=en&format=json${only}`,
+  )) as { results?: GeoPlace[] };
+  return geo.results ?? [];
+}
+
+async function searchWeather(place: string): Promise<{ answer?: string; results: WebResult[] } | null> {
+  const home = (await phoneRegion()).gl;
+  const official = officialPlaceName(place);
+  // In the phone's own country first; then anywhere.
+  let places = await geocode(official, home);
+  if (places.length === 0) places = await geocode(official);
+  const spot = pickPlace(places, home);
+  if (!spot) return null;
+  const json = await getJson(
+    `https://api.open-meteo.com/v1/forecast?latitude=${spot.latitude}&longitude=${spot.longitude}` +
+      '&current=temperature_2m,weather_code,relative_humidity_2m,wind_speed_10m' +
+      '&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weather_code' +
+      '&timezone=auto&forecast_days=2',
+  );
+  const name = [spot.name, spot.admin1].filter(Boolean).join(', ');
+  const answer = describeWeather(name, json);
+  if (!answer) return null;
+  return {
+    answer,
+    results: [
+      {
+        title: `Weather in ${name}`,
+        url: `https://open-meteo.com/en/docs#latitude=${spot.latitude}&longitude=${spot.longitude}`,
+        snippet: answer,
+        site: 'open-meteo.com',
+      },
+    ],
+  };
 }
 
 async function getJson(url: string, headers: Record<string, string> = {}): Promise<unknown> {
@@ -302,7 +550,19 @@ async function searchProvider(
     const json = await getJson(`${base}/search?q=${q}&format=json&safesearch=1${range}`);
     return { results: parseSearxng(json) };
   }
-  // Basic: official free APIs, no key and no account. Facts, not breaking news.
+  // Basic: free services, no key and no account.
+  // Weather: Open-Meteo.
+  const place = weatherPlace(query);
+  if (place) {
+    const w = await searchWeather(place).catch(() => null);
+    if (w) return w;
+  }
+  // News, prices, scores, anything "today": Google News headlines.
+  if (wantsCurrent(query)) {
+    const news = await searchNews(query).catch(() => [] as WebResult[]);
+    if (news.length > 0) return { results: news };
+  }
+  // Facts: DuckDuckGo instant answers and Wikipedia, only hits that match.
   const [instant, wiki] = await Promise.all([
     getJson(`https://api.duckduckgo.com/?q=${q}&format=json&no_html=1&skip_disambig=1&no_redirect=1`)
       .then(parseDuckInstant)
@@ -314,7 +574,12 @@ async function searchProvider(
       .catch(() => [] as WebResult[]),
   ]);
   const results = [...instant.results];
-  for (const w of wiki) if (!results.some(r => r.url === w.url)) results.push(w);
+  for (const w of relevantTo(query, wiki)) if (!results.some(r => r.url === w.url)) results.push(w);
+  if (results.length === 0 && !instant.answer) {
+    // Nothing in the encyclopedia: headlines may still answer it.
+    const news = await searchNews(query).catch(() => [] as WebResult[]);
+    return { results: news };
+  }
   return { answer: instant.answer, results: results.slice(0, 6) };
 }
 
@@ -355,13 +620,22 @@ export function resultsForModel(outcome: WebSearchOutcome, pageText?: string): s
 export function describeResults(outcome: WebSearchOutcome): string {
   if (outcome.results.length === 0 && !outcome.answer) {
     return outcome.provider === 'basic'
-      ? `I didn’t find anything for “${outcome.query}”. The built-in search covers facts from Wikipedia and DuckDuckGo; for news, prices and scores add a Brave Search key in Phone access & safety › Web search.`
+      ? `I didn’t find anything for “${outcome.query}”. Try different words, or add a Brave Search key in Phone access & safety › Web search for full web results.`
       : `I didn’t find anything for “${outcome.query}”.`;
+  }
+  if (outcome.answer && outcome.results.length <= 1) {
+    return `**${outcome.answer}** [1]`;
   }
   const head = outcome.answer ? `**${outcome.answer}**\n\n` : '';
   const items = outcome.results
-    .slice(0, 4)
-    .map((r, i) => `${i + 1}. **${r.title}** — ${r.snippet.slice(0, 220)}${r.snippet.length > 220 ? '…' : ''} [${i + 1}]`)
+    .slice(0, 5)
+    .map((r, i) =>
+      r.news
+        ? // A headline: who said it and when.
+          `${i + 1}. **${r.title}** — ${r.site}${r.age ? `, ${r.age}` : ''} [${i + 1}]`
+        : `${i + 1}. **${r.title}** — ${r.snippet.slice(0, 220)}${r.snippet.length > 220 ? '…' : ''} [${i + 1}]`,
+    )
     .join('\n');
-  return `${head}Here’s what the web says about “${outcome.query}”:\n\n${items}`;
+  const news = outcome.results.some(r => r.news);
+  return `${head}${news ? `Latest on “${outcome.query}”` : `Here’s what the web says about “${outcome.query}”`}:\n\n${items}`;
 }

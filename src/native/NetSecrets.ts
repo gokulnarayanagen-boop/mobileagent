@@ -15,6 +15,16 @@ export interface HttpReply {
 const memorySecrets: Record<string, string> = {};
 
 export const NetSecrets = {
+  /** The phone's country from its SIM ("IN"), or "" if unknown. */
+  async getCountry(): Promise<string> {
+    if (!native?.getCountry) return '';
+    try {
+      return String((await native.getCountry()) ?? '');
+    } catch {
+      return '';
+    }
+  },
+
   async httpGet(url: string, headers: Record<string, string> = {}): Promise<HttpReply> {
     if (native) return native.httpGet(url, headers);
     const res = await fetch(url, { headers, credentials: 'omit' });

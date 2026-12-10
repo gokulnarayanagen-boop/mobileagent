@@ -25,7 +25,9 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
+import android.telephony.TelephonyManager
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
@@ -166,6 +168,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                         requested.add(Manifest.permission.SEND_SMS)
                         requested.add(Manifest.permission.READ_CONTACTS)
                     }
+                    // Just looking people up by name (no SMS access).
+                    "contacts" -> requested.add(Manifest.permission.READ_CONTACTS)
                     "phone_calls" -> requested.add(Manifest.permission.CALL_PHONE)
                     "record_audio" -> requested.add(Manifest.permission.RECORD_AUDIO)
                     "calendar" -> {
@@ -564,6 +568,54 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             promise.reject("CALL_PERMISSION", "Phone permission not granted", e)
         } catch (e: Exception) {
             promise.reject("CALL_ERROR", e.message, e)
+        }
+    }
+
+    /**
+     * Opens the WhatsApp chat with this number, the message already typed in.
+     * WhatsApp doesn't let other apps send for you: the user taps Send there.
+     */
+    @ReactMethod
+    fun openWhatsAppChat(phoneNumber: String, message: String, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+            val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
+                .firstOrNull { !it.isNullOrBlank() }
+                ?.uppercase(Locale.ROOT) ?: "US"
+            val raw = phoneNumber.trim()
+            // International form (+91…): WhatsApp needs the country code.
+            val e164 = PhoneNumberUtils.formatNumberToE164(raw, region)
+                ?: if (raw.startsWith("+")) raw else null
+            val digits = e164?.filter { it.isDigit() } ?: ""
+            if (digits.length < 8) {
+                promise.reject("INVALID_NUMBER", "That doesn't look like a full phone number: $raw")
+                return
+            }
+            val url = "https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(message)}"
+            var opened: String? = null
+            for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                try {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    })
+                    opened = pkg
+                    break
+                } catch (_: android.content.ActivityNotFoundException) {
+                }
+            }
+            if (opened == null) {
+                promise.reject("NO_WHATSAPP", "WhatsApp isn't installed on this phone")
+                return
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("phoneNumber", "+$digits")
+                putString("app", opened)
+            })
+        } catch (e: Exception) {
+            promise.reject("WHATSAPP_ERROR", e.message, e)
         }
     }
 

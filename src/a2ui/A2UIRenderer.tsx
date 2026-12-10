@@ -385,6 +385,8 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
           <Text
             style={[
               variantStyle,
+              // Wraps instead of pushing a button off the card in a Row.
+              styles.textShrink,
               { color: toneTextColor(tone) },
               node.align === 'right' ? styles.textRight : undefined,
             ]}>
@@ -1154,6 +1156,9 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 0,
     gap: 1,
+  },
+  textShrink: {
+    flexShrink: 1,
   },
   listTitleRow: {
     flexDirection: 'row',

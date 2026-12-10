@@ -76,6 +76,11 @@ export interface LlamaEngineInterface {
   onSpeed?(cb: (s: SpeedSample) => void): () => void;
   /** While busy (speed test), chat sees no model and can't start a reply. */
   setBusy?(busy: boolean): void;
+  /**
+   * Read the instructions ahead of time, right after loading, so the first
+   * message only has to read the user's own words.
+   */
+  warmUp?(messages: LlamaMessage[]): Promise<void>;
 }
 
 interface CompletionTimings {
@@ -137,6 +142,32 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   private vision = false;
   private speedListeners = new Set<(s: SpeedSample) => void>();
   private busy = false;
+  private warming: Promise<void> | null = null;
+
+  warmUp(messages: LlamaMessage[]): Promise<void> {
+    const ctx = this.context;
+    if (!ctx || this.busy || this.warming) return this.warming ?? Promise.resolve();
+    const started = Date.now();
+    this.warming = ctx
+      .completion({
+        messages: messages.map(m => ({ role: m.role, content: m.content })),
+        n_predict: 1,
+        temperature: 0,
+        stop: DEFAULT_STOP_WORDS,
+      })
+      .then(r => {
+        console.log(
+          `[Dex speed] warm-up read ${r.timings?.prompt_n ?? '?'} tokens in ${Date.now() - started} ms`,
+        );
+      })
+      .catch(() => {
+        // Only a head start; the first reply reads it if this didn't.
+      })
+      .finally(() => {
+        this.warming = null;
+      });
+    return this.warming;
+  }
 
   setBusy(busy: boolean): void {
     this.busy = busy;
@@ -220,9 +251,12 @@ class LocalLlamaEngine implements LlamaEngineInterface {
 
   private reportSpeed(t: CompletionTimings | undefined): void {
     if (!t) return;
+    // cache_n is everything in the model's memory after the reply (prompt +
+    // reply); what was reused is the part it didn't have to read.
+    const reused = Math.max(0, (t.cache_n ?? 0) - (t.prompt_n ?? 0) - (t.predicted_n ?? 0));
     const sample: SpeedSample = {
       promptTokens: t.prompt_n ?? 0,
-      cachedTokens: t.cache_n ?? 0,
+      cachedTokens: reused,
       promptMs: Math.round(t.prompt_ms ?? 0),
       readPerSec: Math.round((t.prompt_per_second ?? 0) * 10) / 10,
       replyTokens: t.predicted_n ?? 0,
@@ -247,6 +281,14 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   }
 
   async unloadModel(): Promise<void> {
+    if (this.warming && this.context) {
+      try {
+        await this.context.stopCompletion();
+        await this.warming;
+      } catch {
+        // Unloading anyway.
+      }
+    }
     const ctx = this.context;
     this.context = null;
     this.loadedPath = null;
@@ -279,6 +321,11 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     }
     if (this.busy) {
       throw new Error('The model is being tested; try again in a minute.');
+    }
+    // Still reading the instructions from load: let it finish, it's the head start.
+    if (this.warming) await this.warming;
+    if (!this.context) {
+      throw new Error('No local model loaded.');
     }
 
     const vision = this.vision;

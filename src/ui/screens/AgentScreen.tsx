@@ -58,6 +58,7 @@ import {
 } from '../../agent/AgentOrchestrator';
 import { llamaEngine } from '../../llm/LlamaEngine';
 import { MemoryBank } from '../../memory/MemoryBank';
+import { buildDraftRecipientUpdate } from '../../agent/RealSurfaceBuilder';
 import { MarkdownText } from '../components/MarkdownText';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
@@ -762,6 +763,25 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         case 'connect_calendar': {
           await requestCalendarAccess();
           onOpenSheet?.('plans');
+          return true;
+        }
+        // Message card: fill To and the number from the phone's contacts.
+        case 'pick_contact': {
+          try {
+            const picked = await DeviceAgent.pickContact();
+            if (picked) applySurfaceInPlace(buildDraftRecipientUpdate(surfaceId, picked));
+          } catch {
+            // Closed or not available: the card stays as it was.
+          }
+          return true;
+        }
+        case 'choose_contact_match': {
+          const chosen = String(context.value ?? '');
+          const numbers = (context.matchNumbers ?? {}) as Record<string, string>;
+          const phoneNumber = numbers[chosen];
+          if (chosen && phoneNumber) {
+            applySurfaceInPlace(buildDraftRecipientUpdate(surfaceId, { name: chosen, phoneNumber }));
+          }
           return true;
         }
         case 'reminder_set_repeat': {

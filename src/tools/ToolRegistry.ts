@@ -28,6 +28,7 @@ export interface ToolSpec {
 
 const DEFAULT_CONFIRM_TOOLS = new Set([
   'send_sms',
+  'send_whatsapp',
   'reply_to_notification',
   'make_call',
   'perform_ui_action',
@@ -90,8 +91,9 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   send_sms: {
     name: 'send_sms',
-    description: 'Send an SMS message to a phone number or contact name.',
-    parametersHint: '{"phoneNumber": "+15550100", "message": "Hello"}',
+    description:
+      'Send an SMS. Put the contact name exactly as the user said it in "recipient"; the app finds the number. Never make up a phone number.',
+    parametersHint: '{"recipient": "Amma", "message": "Hello"}',
     defaultConfirm: true,
     execute: async (args, device) =>
       device.sendSms(
@@ -220,11 +222,24 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   make_call: {
     name: 'make_call',
-    description: 'Place a phone call or open the dialer.',
-    parametersHint: '{"phoneNumber": "+15550100"}',
+    description:
+      'Call someone. Put the contact name as the user said it in "recipient"; the app finds the number. Never make up a phone number.',
+    parametersHint: '{"recipient": "Amma"}',
     defaultConfirm: true,
     execute: async (args, device) =>
       device.makeCall(String(args.phoneNumber ?? args.number ?? '')),
+  },
+  send_whatsapp: {
+    name: 'send_whatsapp',
+    description:
+      'Send a WhatsApp message: opens the chat with the message typed in. Put the contact name as the user said it in "recipient". Never make up a phone number.',
+    parametersHint: '{"recipient": "Amma", "message": "Hi"}',
+    defaultConfirm: true,
+    execute: async (args, device) =>
+      device.openWhatsAppChat(
+        String(args.phoneNumber ?? ''),
+        String(args.message ?? args.body ?? ''),
+      ),
   },
   create_reminder: {
     name: 'create_reminder',
@@ -538,6 +553,28 @@ export function parseToolCalls(
       }
       return fullMatch;
     });
+  }
+
+  // Small models sometimes write a call as plain text: send_sms{"recipient": …}
+  // or send_sms({…}). Catch those for known tools instead of showing them.
+  if (calls.length === 0) {
+    const bareRegex = /\b([a-z_]{3,40})\s*\(?\s*(\{[^{}]*\})\s*\)?/g;
+    let sawBare = false;
+    cleanText = cleanText.replace(bareRegex, (fullMatch, name: string, json: string) => {
+      if (!TOOL_SPECS[name]) return fullMatch;
+      try {
+        const args = JSON.parse(json) as Record<string, unknown>;
+        calls.push({ name, arguments: args });
+        sawBare = true;
+        return '';
+      } catch {
+        return fullMatch;
+      }
+    });
+    if (sawBare) {
+      // "Performing the action:" and similar lead-ins say nothing to the user.
+      cleanText = cleanText.replace(/^[^\n]*\b(?:performing|calling|executing|running)\b[^\n]*:\s*$/gim, '');
+    }
   }
 
   return {

@@ -15,7 +15,7 @@ interface Props {
 
 const ABOUT: Record<WebSearchProvider, string> = {
   basic:
-    'Wikipedia and DuckDuckGo instant answers. Free, no key, no account. Good for facts; not for news, prices or scores.',
+    'News and prices from Google News headlines, weather from Open-Meteo, facts from Wikipedia and DuckDuckGo. Free, no key, no account.',
   brave:
     'Brave Search with your own free key. Brave doesn’t track or profile searches. Covers news, prices and scores.',
   searxng: 'Your own SearXNG server. No account anywhere; results come from the engines it uses.',

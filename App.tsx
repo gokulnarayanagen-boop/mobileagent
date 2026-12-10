@@ -6,6 +6,7 @@ import {
 } from 'react-native-safe-area-context';
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
+import { chatSystemPrompt } from './src/agent/AgentOrchestrator';
 import {
   adjustForState,
   countFastCores,
@@ -445,6 +446,8 @@ function AppShell() {
   const speedTestCancel = useRef(false);
   /** The settings were chosen (by the user or a test), so specs don't override them. */
   const configChosen = useRef(false);
+  const prefsForWarmUp = useRef(preferences);
+  prefsForWarmUp.current = preferences;
   const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
     mapPermissionsToItems({
       smsRead: false,
@@ -1099,6 +1102,10 @@ function AppShell() {
           progress => setLoadProgress(progress / 100),
           { mmprojPath: target.vision?.path },
         );
+        // Read the instructions now, so the first message doesn't wait for it.
+        llamaEngine.warmUp?.([
+          { role: 'system', content: chatSystemPrompt(prefsForWarmUp.current) },
+        ]);
         setLoadedModelId(modelId);
         setModels(prev =>
           prev.map(m => {

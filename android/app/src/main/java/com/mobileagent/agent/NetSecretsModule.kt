@@ -1,6 +1,7 @@
 package com.mobileagent.agent
 
 import android.content.Context
+import android.telephony.TelephonyManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -40,6 +41,15 @@ class NetSecretsModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
 
     override fun getName(): String = "NetSecrets"
+
+    /** Where the phone is (SIM, then network, then language setting): local news and places. */
+    @ReactMethod
+    fun getCountry(promise: Promise) {
+        val tm = reactApplicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+        val iso = listOf(tm?.simCountryIso, tm?.networkCountryIso, java.util.Locale.getDefault().country)
+            .firstOrNull { !it.isNullOrBlank() }
+        promise.resolve(iso?.uppercase(java.util.Locale.ROOT) ?: "")
+    }
 
     @ReactMethod
     fun httpGet(url: String, headers: ReadableMap?, promise: Promise) {

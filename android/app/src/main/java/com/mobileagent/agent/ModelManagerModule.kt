@@ -181,6 +181,24 @@ class ModelManagerModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun cpuSpeedCap(): Double {
+        var allowed = 0.0
+        var top = 0.0
+        File("/sys/devices/system/cpu").listFiles { f -> f.name.matches(Regex("cpu\\d+")) }
+            ?.forEach { dir ->
+                try {
+                    val max = File(dir, "cpufreq/cpuinfo_max_freq").readText().trim().toDouble()
+                    val cap = File(dir, "cpufreq/scaling_max_freq").readText().trim().toDouble()
+                    if (max > 0 && cap > 0) {
+                        top += max
+                        allowed += minOf(cap, max)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        return if (top > 0) allowed / top else 1.0
+    }
+
     /** Battery saver, battery level and heat: lighter settings when it matters. */
     @ReactMethod
     fun getPhoneState(promise: Promise) {
@@ -194,6 +212,9 @@ class ModelManagerModule(reactContext: ReactApplicationContext) :
                 if (pct in 0..100) putInt("batteryPct", pct) else putNull("batteryPct")
                 putBoolean("charging", battery.isCharging)
                 putInt("thermal", if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0)
+                // Some phones never report heat above; they just cap the CPU.
+                // Allowed top speed vs the chip's real top speed, 0..1.
+                putDouble("cpuCap", cpuSpeedCap())
             }
             promise.resolve(map)
         } catch (e: Exception) {

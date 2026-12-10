@@ -204,6 +204,25 @@ export const DeviceAgent = {
     return requireNative().makeCall(phoneNumber);
   },
 
+  /**
+   * The phone's contact picker: the contact the user taps, or null if they
+   * close it. Needs no Contacts permission.
+   */
+  async pickContact(): Promise<ContactMatch | null> {
+    const picker = NativeModules.ContactPicker;
+    if (!picker?.pickPhoneNumber) return null;
+    const r = await picker.pickPhoneNumber();
+    return r && r.phoneNumber ? { name: String(r.name ?? ''), phoneNumber: String(r.phoneNumber) } : null;
+  },
+
+    /** Opens WhatsApp on that chat with the message typed in; the user taps Send. */
+  async openWhatsAppChat(
+    phoneNumber: string,
+    message: string,
+  ): Promise<{ opened: boolean; phoneNumber: string; app: string }> {
+    return requireNative().openWhatsAppChat(phoneNumber, message);
+  },
+
   async searchContacts(query: string, limit = 10): Promise<ContactMatch[]> {
     return requireNative().searchContacts(query, limit);
   },

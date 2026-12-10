@@ -14,7 +14,8 @@ class DeviceAgentPackage : ReactPackage {
             PlansModule(reactContext),
             AppLaunchModule(reactContext),
             NetSecretsModule(reactContext),
-            FilesModule(reactContext)
+            FilesModule(reactContext),
+            ContactPickerModule(reactContext)
         )
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =

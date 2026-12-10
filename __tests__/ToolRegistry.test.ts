@@ -28,8 +28,13 @@ const BASE_PREFS: UserPreferences = {
 };
 
 describe('ToolRegistry', () => {
-  test('registers all 29 tools', () => {
-    expect(Object.keys(TOOL_SPECS)).toHaveLength(29);
+  test('registers all 30 tools', () => {
+    expect(Object.keys(TOOL_SPECS)).toHaveLength(30);
+    expect(TOOL_SPECS.send_whatsapp.defaultConfirm).toBe(true);
+    // Examples name a contact; a sample number gets copied by small models.
+    for (const t of Object.values(TOOL_SPECS)) {
+      expect(t.parametersHint).not.toMatch(/\+?\d{7,}/);
+    }
     expect(TOOL_SPECS.create_reminder).toBeDefined();
     expect(TOOL_SPECS.get_calendar_events).toBeDefined();
     expect(TOOL_SPECS.fetch_url).toBeDefined();
@@ -114,5 +119,18 @@ describe('ToolRegistry', () => {
     expect(prompt).toContain('Mom is saved under +919876543210');
     expect(prompt).toContain('<tool_call>');
     expect(prompt).toContain('get_device_status');
+  });
+  test('a call written as plain text is still caught, not shown', () => {
+    const { cleanText, calls } = parseToolCalls(
+      'Performing the action: send_sms{"recipient": "Amma", "message": "hi"}',
+    );
+    expect(calls).toEqual([{ name: 'send_sms', arguments: { recipient: 'Amma', message: 'hi' } }]);
+    expect(cleanText).toBe('');
+  });
+
+  test('ordinary text with braces is left alone', () => {
+    const { cleanText, calls } = parseToolCalls('Use settings{"a": 1} in config.');
+    expect(calls).toEqual([]);
+    expect(cleanText).toBe('Use settings{"a": 1} in config.');
   });
 });

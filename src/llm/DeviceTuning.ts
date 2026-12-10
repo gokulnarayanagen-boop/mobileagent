@@ -28,6 +28,16 @@ export interface PhoneState {
   charging: boolean;
   /** Android thermal status: 0 none … 3 severe … 6 shutdown. */
   thermal: number;
+  /** CPU speed allowed right now, 0..1 of full; phones cap it when hot. */
+  cpuCap?: number;
+}
+
+/** Below this share of full CPU speed the phone is holding back for heat. */
+export const HOT_CPU_CAP = 0.75;
+
+export function isThrottled(state: PhoneState | null): boolean {
+  if (!state) return false;
+  return state.thermal >= 3 || (state.cpuCap != null && state.cpuCap < HOT_CPU_CAP);
 }
 
 /** One run of the speed test. */
@@ -163,7 +173,7 @@ export function adjustForState(
 ): { config: RuntimeConfig; reason: string | null } {
   if (!state) return { config, reason: null };
   let reason: string | null = null;
-  if (state.thermal >= 3) reason = 'your phone is hot';
+  if (isThrottled(state)) reason = 'your phone is hot and running slower';
   else if (state.batterySaver) reason = 'battery saver is on';
   else if (state.batteryPct != null && state.batteryPct <= 15 && !state.charging) {
     reason = 'the battery is low';

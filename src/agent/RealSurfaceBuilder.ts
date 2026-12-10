@@ -132,6 +132,28 @@ export function buildRealInboxSurface(
   ];
 }
 
+function numberLabel(phoneNumber: string): string {
+  return phoneNumber
+    ? `Number: ${phoneNumber}`
+    : 'No number yet. Tap Choose contact, or type a number in To.';
+}
+
+/** The card's To and number after a contact is picked. */
+export function buildDraftRecipientUpdate(
+  surfaceId: string,
+  contact: { name: string; phoneNumber: string },
+): A2UIMessage[] {
+  const set = (path: string, value: string) => ({
+    updateDataModel: { surfaceId, path, value },
+  });
+  return [
+    set('/draft/recipient', contact.name),
+    set('/draft/resolvedFor', contact.name),
+    set('/draft/phoneNumber', contact.phoneNumber),
+    set('/draft/numberLabel', numberLabel(contact.phoneNumber)),
+  ];
+}
+
 export function buildRealMessageDraftSurface(
   surfaceId: string,
   params: {
@@ -140,8 +162,14 @@ export function buildRealMessageDraftSurface(
     notificationKey?: string;
     channel?: string;
     body?: string;
+    /** Contacts that also match the name: shown as choices. */
+    matches?: Array<{ name: string; phoneNumber: string }>;
   },
 ): A2UIMessage[] {
+  const matches = (params.matches ?? []).filter(m => m.name && m.phoneNumber).slice(0, 4);
+  const matchNumbers = Object.fromEntries(matches.map(m => [m.name, m.phoneNumber]));
+  // Reading a notification reply has no number to pick.
+  const canPick = !params.notificationKey;
   return [
     { createSurface: { surfaceId, rootId: 'root' } },
     {
@@ -152,7 +180,11 @@ export function buildRealMessageDraftSurface(
           status: 'Review Draft',
           draft: {
             recipient: params.recipient,
+            // Which name the number was found for: a changed To field means look again.
+            resolvedFor: params.recipient,
             phoneNumber: params.phoneNumber ?? '',
+            numberLabel: numberLabel(params.phoneNumber ?? ''),
+            matchNumbers,
             notificationKey: params.notificationKey ?? '',
             channel: params.channel ?? 'SMS',
             body: params.body ?? '',
@@ -172,6 +204,8 @@ export function buildRealMessageDraftSurface(
             children: [
               'top_row',
               'recipient_field',
+              ...(canPick ? ['number_row'] : []),
+              ...(matches.length > 1 ? ['match_chips'] : []),
               'channel_chips',
               'body_field',
               'action_row',
@@ -203,10 +237,43 @@ export function buildRealMessageDraftSurface(
             bindPath: '/draft/recipient',
           },
           {
+            id: 'number_row',
+            component: 'Row',
+            justify: 'between',
+            gap: 8,
+            children: ['number_text', 'pick_btn'],
+          },
+          {
+            id: 'number_text',
+            component: 'Text',
+            variant: 'caption',
+            tone: 'secondary',
+            text: '@path:/draft/numberLabel',
+          },
+          {
+            id: 'pick_btn',
+            component: 'Button',
+            label: 'Choose contact',
+            variant: 'secondary',
+            action: { name: 'pick_contact', payload: {} },
+          },
+          {
+            id: 'match_chips',
+            component: 'ChipGroup',
+            label: 'Which one?',
+            options: matches.map(m => m.name),
+            bindPath: '/draft/recipient',
+            action: {
+              name: 'choose_contact_match',
+              payload: { matchNumbers: '@path:/draft/matchNumbers' },
+            },
+          },
+          {
             id: 'channel_chips',
             component: 'ChipGroup',
             label: 'Channel',
-            options: ['SMS', 'WhatsApp', 'Telegram'],
+            options:
+              params.channel === 'Telegram' ? ['SMS', 'WhatsApp', 'Telegram'] : ['SMS', 'WhatsApp'],
             bindPath: '/draft/channel',
           },
           {
@@ -245,6 +312,7 @@ export function buildRealMessageDraftSurface(
               payload: {
                 recipient: '@path:/draft/recipient',
                 phoneNumber: '@path:/draft/phoneNumber',
+                resolvedFor: '@path:/draft/resolvedFor',
                 notificationKey: '@path:/draft/notificationKey',
                 channel: '@path:/draft/channel',
                 body: '@path:/draft/body',
