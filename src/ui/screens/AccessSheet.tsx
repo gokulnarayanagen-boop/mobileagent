@@ -1,7 +1,9 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
+  BatteryCharging,
   Bell,
+  BellOff,
   CalendarDays,
   Layers,
   Lock,
@@ -11,6 +13,7 @@ import {
   ScanEye,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   type LucideIcon,
 } from 'lucide-react-native';
 import type {
@@ -63,19 +66,36 @@ const LOOK: Record<string, { icon: LucideIcon; tint: TintName; why: string }> = 
     tint: 'pink',
     why: 'Turn on App notifications so I can catch you up on WhatsApp and email.',
   },
+  dnd_access: {
+    icon: BellOff,
+    tint: 'teal',
+    why: 'Turn on Do Not Disturb access so I can switch Silent, Vibrate, Ring & Do Not Disturb.',
+  },
+  write_settings: {
+    icon: SlidersHorizontal,
+    tint: 'blue',
+    why: 'Turn on Modify system settings so I can adjust screen brightness and auto-rotate.',
+  },
   accessibility: {
     icon: ScanEye,
     tint: 'amber',
-    why: 'Turn on Screen reader & taps so I can read and use other apps.',
+    why: 'Turn on Screen reader & taps so I can tap and read in other apps when you ask.',
   },
   overlay: {
     icon: Layers,
     tint: 'violet',
     why: 'Turn on Floating overlay to get a Stop button over other apps.',
   },
+  battery_unrestricted: {
+    icon: BatteryCharging,
+    tint: 'green',
+    why: 'Keep scheduled tasks and Dex Mesh running in the background on Vivo / iQOO.',
+  },
 };
 
 const FALLBACK = { icon: Layers, tint: 'violet' as TintName, why: '' };
+
+const OPTIONAL_PERMISSION_IDS = new Set(['accessibility', 'overlay', 'battery_unrestricted']);
 
 export const AccessSheet: React.FC<AccessSheetProps> = ({
   visible,
@@ -88,10 +108,13 @@ export const AccessSheet: React.FC<AccessSheetProps> = ({
   onUpdateWebSearch,
   onSaveBraveKey,
 }) => {
-  const total = permissions.length;
-  const on = permissions.filter(p => p.enabled).length;
+  const corePermissions = permissions.filter(
+    p => !OPTIONAL_PERMISSION_IDS.has(p.id),
+  );
+  const total = corePermissions.length;
+  const on = corePermissions.filter(p => p.enabled).length;
   const done = total > 0 && on === total;
-  const firstMissing = permissions.find(p => !p.enabled);
+  const firstMissing = corePermissions.find(p => !p.enabled);
   const missingLook = firstMissing ? LOOK[firstMissing.id] ?? FALLBACK : null;
 
   return (
@@ -129,7 +152,7 @@ export const AccessSheet: React.FC<AccessSheetProps> = ({
           accessibilityRole="image"
           accessibilityLabel={`${on} of ${total} permissions turned on`}
           style={styles.segments}>
-          {permissions.map(p => (
+          {corePermissions.map(p => (
             <View
               key={p.id}
               style={[styles.segment, { backgroundColor: p.enabled ? colors.accent : colors.track }]}
@@ -156,7 +179,15 @@ export const AccessSheet: React.FC<AccessSheetProps> = ({
           {permissions.map((p, i) => {
             const look = LOOK[p.id] ?? FALLBACK;
             const Icon = look.icon;
-            const offService = !p.enabled && p.kind === 'system_service';
+            const isOptional = OPTIONAL_PERMISSION_IDS.has(p.id);
+            const offService =
+              !p.enabled && p.kind === 'system_service' && !isOptional;
+            const subtitle =
+              p.id === 'accessibility' && p.enabled
+                ? 'On · tap to pause for banking'
+                : offService
+                  ? 'Off · tap to allow in Settings'
+                  : p.subtitle;
             return (
               <View key={p.id}>
                 {i > 0 ? <View style={styles.dividerInset} /> : null}
@@ -175,7 +206,7 @@ export const AccessSheet: React.FC<AccessSheetProps> = ({
                     <Text
                       style={[styles.rowSub, offService && { color: colors.statusWarn }]}
                       numberOfLines={2}>
-                      {offService ? 'Off · tap to allow in Settings' : p.subtitle}
+                      {subtitle}
                     </Text>
                   </View>
                   <ToggleSwitch

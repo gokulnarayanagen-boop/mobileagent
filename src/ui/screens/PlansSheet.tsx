@@ -116,11 +116,15 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
   const [calendarOn, setCalendarOn] = useState(false);
   const [calendarNames, setCalendarNames] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
-  const [listening, setListening] = useState(false);
+  const [listenPhase, setListenPhase] = useState<'idle' | 'listening' | 'transcribing'>('idle');
+  const listening = listenPhase === 'listening';
   const [toast, setToast] = useState('');
   const [exactOk, setExactOk] = useState(true);
   const inputRef = useRef<TextInput | null>(null);
   const listenRef = useRef<ListenSession | null>(null);
+  const listenGenRef = useRef(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
 
   const range = useMemo(() => rangeFor(tab), [tab]);
 
@@ -141,9 +145,10 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
 
   useEffect(() => {
     if (!visible) {
+      listenGenRef.current += 1;
       listenRef.current?.cancel();
       listenRef.current = null;
-      setListening(false);
+      setListenPhase('idle');
       return;
     }
     PlansStore.refresh();
@@ -240,29 +245,56 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
     setTab(dayIdx <= 0 ? 'today' : dayIdx === 1 ? 'tomorrow' : 'upcoming');
   };
 
+  const addFromTextRef = useRef(addFromText);
+  addFromTextRef.current = addFromText;
+
   const toggleListen = async () => {
+    if (listenPhase === 'transcribing') return;
     if (listening) {
+      setListenPhase('transcribing');
       listenRef.current?.finish();
       return;
     }
-    setListening(true);
-    listenRef.current = await startListening(
+    listenRef.current?.cancel();
+    listenRef.current = null;
+    const gen = ++listenGenRef.current;
+    setListenPhase('listening');
+    const session = await startListening(
       { ...voiceSettings, sendOnPause: true },
       {
-        onPartial: t => setDraft(t),
+        onState: st => {
+          if (!visibleRef.current || gen !== listenGenRef.current) return;
+          if (st === 'transcribing') setListenPhase('transcribing');
+          else if (st === 'listening') setListenPhase('listening');
+        },
+        onPartial: t => {
+          if (visibleRef.current && gen === listenGenRef.current) setDraft(t);
+        },
         onFinal: t => {
-          setListening(false);
+          if (!visibleRef.current || gen !== listenGenRef.current) return;
+          setListenPhase('idle');
           listenRef.current = null;
-          setDraft(t);
-          addFromText(t);
+          const clean = t.trim();
+          setDraft(clean);
+          if (clean) {
+            addFromTextRef.current(clean);
+          } else {
+            setToast('I didn’t catch that. Tap the mic to try again.');
+          }
         },
         onError: msg => {
-          setListening(false);
+          if (!visibleRef.current || gen !== listenGenRef.current) return;
+          setListenPhase('idle');
           listenRef.current = null;
           setToast(msg);
         },
       },
     );
+    if (!visibleRef.current || gen !== listenGenRef.current) {
+      session.cancel();
+      return;
+    }
+    listenRef.current = session;
   };
 
   const confirmDelete = (row: Row) => {
@@ -348,14 +380,20 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
               style={styles.input}
               value={draft}
               onChangeText={setDraft}
-              placeholder={listening ? 'Listening…' : 'Remind me to…'}
+              placeholder={
+                listenPhase === 'transcribing'
+                  ? 'Transcribing…'
+                  : listening
+                    ? 'Listening…'
+                    : 'Remind me to…'
+              }
               placeholderTextColor={colors.textMuted}
               selectionColor={colors.accentBright}
               cursorColor={colors.accentBright}
               returnKeyType="done"
               onSubmitEditing={() => addFromText(draft)}
             />
-            {draft.trim() && !listening ? (
+            {draft.trim() && listenPhase === 'idle' ? (
               <TouchableOpacity
                 accessibilityLabel="Add reminder"
                 style={styles.composerBtn}
@@ -365,7 +403,8 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
             ) : (
               <TouchableOpacity
                 accessibilityLabel={listening ? 'Stop listening' : 'Say a reminder'}
-                style={styles.composerBtn}
+                disabled={listenPhase === 'transcribing'}
+                style={[styles.composerBtn, listenPhase === 'transcribing' && { opacity: 0.6 }]}
                 onPress={toggleListen}>
                 {listening ? (
                   <Square size={14} color={colors.onAccent} fill={colors.onAccent} />

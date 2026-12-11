@@ -61,11 +61,24 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
   const [systemOnDevice, setSystemOnDevice] = useState<boolean | null>(null);
   const [picker, setPicker] = useState<'none' | 'language' | 'voice'>('none');
   const [voices, setVoices] = useState<TtsVoice[]>([]);
-  const [testing, setTesting] = useState(false);
+  const [loadingVoices, setLoadingVoices] = useState(false);
+  const [testState, setTestState] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
   const [testText, setTestText] = useState('');
-  const [error, setError] = useState('');
+  const [testError, setTestError] = useState('');
+  const [downloadError, setDownloadError] = useState('');
   const testRef = useRef<ListenSession | null>(null);
+  const testGenRef = useRef(0);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const sampleSpeakRef = useRef<{ stop: () => void } | null>(null);
   const cancelRef = useRef<Record<string, () => void>>({});
+
+  const testing = testState !== 'idle';
+
+  const stopSample = useCallback(() => {
+    sampleSpeakRef.current?.stop();
+    sampleSpeakRef.current = null;
+  }, []);
 
   const refresh = useCallback(async () => {
     const [b, s] = await Promise.all([
@@ -84,17 +97,30 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
   useEffect(() => {
     if (visible) {
       refresh();
-      setError('');
+      setDownloadError('');
+      setTestError('');
     } else {
+      testGenRef.current += 1;
       testRef.current?.cancel();
       testRef.current = null;
-      setTesting(false);
+      stopSample();
+      setTestState('idle');
       setPicker('none');
     }
-  }, [refresh, visible]);
+  }, [refresh, stopSample, visible]);
+
+  useEffect(
+    () => () => {
+      testGenRef.current += 1;
+      testRef.current?.cancel();
+      testRef.current = null;
+      stopSample();
+    },
+    [stopSample],
+  );
 
   const startDownload = (id: Exclude<VoiceEngineId, 'system'>) => {
-    setError('');
+    setDownloadError('');
     setModels(prev => ({ ...prev, [id]: { ...prev[id], progress: 0 } }));
     const job = downloadWhisperModel(id, p =>
       setModels(prev => ({ ...prev, [id]: { ...prev[id], progress: p } })),
@@ -111,7 +137,7 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
       .catch(err => {
         setModels(prev => ({ ...prev, [id]: { ...prev[id], progress: null } }));
         const msg = err instanceof Error ? err.message : String(err);
-        if (!/cancel/i.test(msg)) setError(`Download failed: ${msg}`);
+        if (!/cancel/i.test(msg)) setDownloadError(`Download failed: ${msg}`);
       })
       .finally(() => {
         delete cancelRef.current[id];
@@ -180,37 +206,89 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
   ];
 
   const toggleTest = async () => {
+    if (testState === 'transcribing') return;
     if (testing) {
+      setTestState('transcribing');
       testRef.current?.finish();
       return;
     }
+    stopSample();
+    testRef.current?.cancel();
+    testRef.current = null;
+    const gen = ++testGenRef.current;
     setTestText('');
-    setError('');
-    setTesting(true);
-    testRef.current = await startListening(
+    setTestError('');
+    setTestState('starting');
+    const session = await startListening(
       { ...settings, sendOnPause: true },
       {
-        onPartial: t => setTestText(t),
+        onState: st => {
+          if (!visibleRef.current || gen !== testGenRef.current) return;
+          if (st === 'listening' || st === 'transcribing' || st === 'starting') {
+            setTestState(st);
+          }
+        },
+        onPartial: t => {
+          if (visibleRef.current && gen === testGenRef.current) {
+            setTestText(t);
+          }
+        },
         onFinal: t => {
+          if (!visibleRef.current || gen !== testGenRef.current) return;
           setTestText(t);
-          setTesting(false);
+          setTestState('idle');
           testRef.current = null;
         },
         onError: msg => {
+          if (!visibleRef.current || gen !== testGenRef.current) return;
           setTestText('');
-          setError(msg);
-          setTesting(false);
+          setTestError(msg);
+          setTestState('idle');
           testRef.current = null;
         },
       },
     );
+    if (!visibleRef.current || gen !== testGenRef.current) {
+      session.cancel();
+      return;
+    }
+    testRef.current = session;
   };
 
   const openVoices = async () => {
-    setPicker(picker === 'voice' ? 'none' : 'voice');
-    if (voices.length === 0) {
-      const list = await VoiceIO.listVoices().catch(() => []);
-      setVoices(list.filter(v => v.offline).slice(0, 60));
+    const next = picker === 'voice' ? 'none' : 'voice';
+    setPicker(next);
+    if (next === 'voice' && voices.length === 0 && !loadingVoices) {
+      setLoadingVoices(true);
+      try {
+        const list = await VoiceIO.listVoices().catch(() => []);
+        const offline = list.filter(v => v.offline);
+        const prefLang = settings.language.toLowerCase();
+        const prefBase = prefLang.split('-')[0];
+        const indian = new Set(['hi', 'ta', 'te', 'kn', 'ml', 'mr', 'bn', 'gu']);
+        const bucket = (v: TtsVoice) => {
+          const loc = v.locale.toLowerCase();
+          const lang = loc.split('-')[0];
+          if (prefLang !== 'auto' && loc === prefLang) return 0;
+          if (prefLang !== 'auto' && lang === prefBase) return 1;
+          if (loc === 'en-in') return 2;
+          if (loc === 'en-us' || loc === 'en-gb') return 3;
+          if (lang === 'en') return 4;
+          if (indian.has(lang)) return 5;
+          return 6;
+        };
+        offline.sort(
+          (a, b) =>
+            bucket(a) - bucket(b) ||
+            b.quality - a.quality ||
+            a.locale.localeCompare(b.locale),
+        );
+        if (visibleRef.current) {
+          setVoices(offline);
+        }
+      } finally {
+        if (visibleRef.current) setLoadingVoices(false);
+      }
     }
   };
 
@@ -317,6 +395,7 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
             </View>
           );
         })}
+        {downloadError ? <Text style={styles.warnText}>{downloadError}</Text> : null}
         {!engineOk(current) ? (
           <Text style={styles.warnText}>
             Until it’s downloaded, voice uses the phone’s recognizer.
@@ -434,9 +513,14 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
             <View style={styles.speedLabels}>
               <Text style={styles.speedLabel}>Slower</Text>
               <TouchableOpacity
-                onPress={() =>
-                  speak('Hi! This is how I will sound when I read replies.', settings)
-                }>
+                onPress={() => {
+                  stopSample();
+                  sampleSpeakRef.current = speak(
+                    'Hi! This is how I will sound when I read replies.',
+                    settings,
+                    { onDone: () => { sampleSpeakRef.current = null; } },
+                  );
+                }}>
                 <Text style={styles.previewText}>Play sample</Text>
               </TouchableOpacity>
               <Text style={styles.speedLabel}>Faster</Text>
@@ -466,7 +550,12 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
                   onPress={() => {
                     onChange({ voiceName: v.name });
                     setPicker('none');
-                    speak('Hello, I am your new voice.', { ...settings, voiceName: v.name });
+                    stopSample();
+                    sampleSpeakRef.current = speak(
+                      'Hello, I am your new voice.',
+                      { ...settings, voiceName: v.name },
+                      { onDone: () => { sampleSpeakRef.current = null; } },
+                    );
                   }}>
                   <View style={styles.pickTextCol}>
                     <Text style={styles.pickText}>{v.language}</Text>
@@ -479,7 +568,9 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
                   ) : null}
                 </TouchableOpacity>
               ))}
-              {voices.length === 0 ? (
+              {loadingVoices ? (
+                <Text style={styles.pickSub}>Loading voices…</Text>
+              ) : voices.length === 0 ? (
                 <Text style={styles.pickSub}>No offline voices found.</Text>
               ) : null}
             </ScrollView>
@@ -490,7 +581,8 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
       <View style={styles.test}>
         <TouchableOpacity
           accessibilityLabel={testing ? 'Stop the mic test' : 'Test your microphone'}
-          style={styles.testBtn}
+          disabled={testState === 'transcribing'}
+          style={[styles.testBtn, testState === 'transcribing' && { opacity: 0.6 }]}
           onPress={toggleTest}>
           {testing ? (
             <Square size={16} color={colors.onAccent} fill={colors.onAccent} />
@@ -499,16 +591,23 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
           )}
         </TouchableOpacity>
         <View style={styles.testText}>
-          <Text style={styles.testTitle}>{testing ? 'Listening…' : 'Test your mic'}</Text>
-          <Text style={styles.testSub}>
+          <Text style={styles.testTitle}>
+            {testState === 'transcribing'
+              ? 'Transcribing…'
+              : testState === 'starting'
+                ? 'Opening mic…'
+                : testing
+                  ? 'Listening…'
+                  : 'Test your mic'}
+          </Text>
+          <Text style={[styles.testSub, testError && !testing && { color: colors.statusWarn }]}>
             {testText
               ? `“${testText}”`
-              : error ||
+              : testError ||
                 'Say anything. It turns into text right on your phone.'}
           </Text>
         </View>
       </View>
-      {error && !testing ? <Text style={styles.warnText}>{error}</Text> : null}
       <View style={styles.bottomPad} />
     </BottomSheet>
   );

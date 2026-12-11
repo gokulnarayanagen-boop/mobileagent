@@ -2,6 +2,8 @@ import {
   fuzzyContacts,
   nameKey,
   parseCallRequest,
+  parseInboxOrSmsIntent,
+  parseReadRequest,
   stripHonorifics,
   rankContacts,
   relationAliases,
@@ -136,5 +138,33 @@ describe('calls and names', () => {
       { name: 'Ravi', phoneNumber: '+91 90000 00003' },
     ];
     expect(fuzzyContacts('yugendher', all).map(c => c.name)).toEqual(['Yugender Reddy']);
+  });
+});
+
+describe('SMS & previous message intents', () => {
+  test('parseReadRequest handles previous/old SMS from a person without matching generic SMS words', () => {
+    expect(parseReadRequest('read previous messages from Amma')).toEqual({ from: 'Amma' });
+    expect(parseReadRequest('show old sms from HDFC')).toEqual({ from: 'HDFC' });
+    expect(parseReadRequest('check recent texts from Ravi')).toEqual({ from: 'Ravi' });
+    expect(parseReadRequest('read my previous messages')).toBeNull();
+    expect(parseReadRequest('Anything important from Mom lately?')).toBeNull();
+  });
+
+  test('parseInboxOrSmsIntent matches SMS, previous messages, search, and inbox summaries cleanly', () => {
+    expect(parseInboxOrSmsIntent('read my previous messages')).toEqual({ mode: 'sms', limit: 10 });
+    expect(parseInboxOrSmsIntent('show old sms')).toEqual({ mode: 'sms', limit: 10 });
+    expect(parseInboxOrSmsIntent('read last 15 sms')).toEqual({ mode: 'sms', limit: 15 });
+    expect(parseInboxOrSmsIntent('search sms about airtel')).toEqual({
+      mode: 'sms',
+      limit: 15,
+      query: 'airtel',
+    });
+    expect(parseInboxOrSmsIntent('summarize my unread messages')).toEqual({ mode: 'inbox', limit: 10 });
+    expect(parseInboxOrSmsIntent('catch me up')).toEqual({ mode: 'inbox', limit: 10 });
+
+    expect(parseInboxOrSmsIntent('what is sms?')).toBeNull();
+    expect(parseInboxOrSmsIntent('Anything important from Mom lately?')).toBeNull();
+    expect(parseInboxOrSmsIntent('send sms to Mom')).toBeNull();
+    expect(parseInboxOrSmsIntent('read my screen')).toBeNull();
   });
 });

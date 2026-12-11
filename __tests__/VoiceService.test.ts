@@ -1,0 +1,508 @@
+import type { VoiceIOEvent } from '../src/native/NativeBridges';
+import type { VoiceSettings } from '../src/types/ui';
+
+type Listener = (ev: VoiceIOEvent) => void;
+
+const listeners = new Set<Listener>();
+const emitVoiceEvent = (ev: VoiceIOEvent) => {
+  for (const cb of Array.from(listeners)) {
+    cb(ev);
+  }
+};
+
+const mockVoiceIO = {
+  isAvailable: jest.fn(() => true),
+  subscribe: jest.fn((cb: Listener) => {
+    listeners.add(cb);
+    return () => {
+      listeners.delete(cb);
+    };
+  }),
+  startRecording: jest.fn((_opts: unknown) => Promise.resolve(true)),
+  stopRecording: jest.fn(() => Promise.resolve({ path: '/tmp/take.wav', durationMs: 1200 })),
+  snapshotRecording: jest.fn(() => Promise.resolve({ path: '/tmp/snap.wav', durationMs: 900 })),
+  cancelRecording: jest.fn(() => Promise.resolve(true)),
+  recognitionSupport: jest.fn(() => Promise.resolve({ onDevice: true, any: true })),
+  startSystemRecognition: jest.fn((_lang: string, _pref: boolean) =>
+    Promise.resolve({ onDevice: true }),
+  ),
+  stopSystemRecognition: jest.fn(() => Promise.resolve(true)),
+  cancelSystemRecognition: jest.fn(() => Promise.resolve(true)),
+  speak: jest.fn((_text: string, _opts: unknown) => Promise.resolve(true)),
+  stopSpeaking: jest.fn(() => Promise.resolve(true)),
+  listVoices: jest.fn(() => Promise.resolve([])),
+};
+
+const mockGetModelFile = jest.fn((_fileName: string) =>
+  Promise.resolve({ exists: false, path: '', sizeBytes: 0 }),
+);
+
+const mockDeviceAgent = {
+  getPermissionStatus: jest.fn(() => Promise.resolve({ recordAudio: true })),
+  requestRuntimePermissions: jest.fn((_keys?: string[]) =>
+    Promise.resolve({ recordAudio: true }),
+  ),
+};
+
+const mockInitWhisper = jest.fn((_opts: unknown) => Promise.resolve({}));
+
+jest.mock('../src/native/NativeBridges', () => ({
+  VoiceIO: {
+    isAvailable: () => mockVoiceIO.isAvailable(),
+    subscribe: (cb: Listener) => mockVoiceIO.subscribe(cb),
+    startRecording: (opts: unknown) => mockVoiceIO.startRecording(opts),
+    stopRecording: () => mockVoiceIO.stopRecording(),
+    snapshotRecording: () => mockVoiceIO.snapshotRecording(),
+    cancelRecording: () => mockVoiceIO.cancelRecording(),
+    recognitionSupport: () => mockVoiceIO.recognitionSupport(),
+    startSystemRecognition: (lang: string, pref: boolean) =>
+      mockVoiceIO.startSystemRecognition(lang, pref),
+    stopSystemRecognition: () => mockVoiceIO.stopSystemRecognition(),
+    cancelSystemRecognition: () => mockVoiceIO.cancelSystemRecognition(),
+    speak: (text: string, opts: unknown) => mockVoiceIO.speak(text, opts),
+    stopSpeaking: () => mockVoiceIO.stopSpeaking(),
+    listVoices: () => mockVoiceIO.listVoices(),
+  },
+  getModelFile: (fileName: string) => mockGetModelFile(fileName),
+}));
+
+jest.mock('../src/native/DeviceAgent', () => ({
+  DeviceAgent: {
+    getPermissionStatus: () => mockDeviceAgent.getPermissionStatus(),
+    requestRuntimePermissions: (keys?: string[]) =>
+      mockDeviceAgent.requestRuntimePermissions(keys),
+  },
+}));
+
+jest.mock(
+  'whisper.rn',
+  () => ({
+    initWhisper: (opts: unknown) => mockInitWhisper(opts),
+  }),
+  { virtual: true },
+);
+
+import {
+  cleanTranscript,
+  createStreamingSpeaker,
+  DEFAULT_VOICE_SETTINGS,
+  extractReadySentences,
+  releaseWhisper,
+  speak,
+  speechErrorInfo,
+  speechErrorText,
+  startListening,
+  whisperLanguage,
+} from '../src/voice/VoiceService';
+
+const flushMicrotasks = async (ticks = 6) => {
+  for (let i = 0; i < ticks; i += 1) {
+    await Promise.resolve();
+  }
+};
+
+describe('VoiceService', () => {
+  beforeEach(async () => {
+    jest.useFakeTimers();
+    listeners.clear();
+    jest.clearAllMocks();
+    mockVoiceIO.isAvailable.mockReturnValue(true);
+    mockVoiceIO.startRecording.mockResolvedValue(true);
+    mockVoiceIO.stopRecording.mockResolvedValue({ path: '/tmp/take.wav', durationMs: 1200 });
+    mockVoiceIO.snapshotRecording.mockResolvedValue({ path: '/tmp/snap.wav', durationMs: 900 });
+    mockVoiceIO.cancelRecording.mockResolvedValue(true);
+    mockVoiceIO.startSystemRecognition.mockResolvedValue({ onDevice: true });
+    mockVoiceIO.stopSystemRecognition.mockResolvedValue(true);
+    mockVoiceIO.cancelSystemRecognition.mockResolvedValue(true);
+    mockVoiceIO.speak.mockResolvedValue(true);
+    mockGetModelFile.mockResolvedValue({ exists: false, path: '', sizeBytes: 0 });
+    mockDeviceAgent.getPermissionStatus.mockResolvedValue({ recordAudio: true });
+    mockDeviceAgent.requestRuntimePermissions.mockResolvedValue({ recordAudio: true });
+    await releaseWhisper();
+  });
+
+  afterEach(async () => {
+    await releaseWhisper();
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  describe('cleanTranscript', () => {
+    test('strips Whisper tokens, brackets, parenthetical noise, and music notes', () => {
+      expect(cleanTranscript('[BLANK_AUDIO]')).toBe('');
+      expect(cleanTranscript('<|startoftranscript|><|en|> (music) ♪ la la ♪  call Amma ')).toBe(
+        'call Amma',
+      );
+      expect(cleanTranscript('... , ! ?')).toBe('');
+      expect(cleanTranscript('Thanks for watching.')).toBe('');
+      expect(cleanTranscript('Subtitles by Amara.org')).toBe('');
+      expect(cleanTranscript('*cough* set a 5 minute timer (keyboard clicking)')).toBe(
+        'set a 5 minute timer',
+      );
+    });
+  });
+
+  describe('whisperLanguage', () => {
+    test('handles auto, English variants with mixedLanguages, and non-English', () => {
+      const base: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS };
+      expect(whisperLanguage({ ...base, language: 'auto', mixedLanguages: true })).toBe('auto');
+      expect(whisperLanguage({ ...base, language: 'en-IN', mixedLanguages: true })).toBe('en');
+      expect(whisperLanguage({ ...base, language: 'en-US', mixedLanguages: false })).toBe('en');
+      expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: true })).toBe('auto');
+      expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: false })).toBe('hi');
+    });
+  });
+
+  describe('speechErrorInfo & speechErrorText', () => {
+    test('maps error codes to kinds and preserves plain-language messages', () => {
+      expect(speechErrorInfo(6).kind).toBe('no_speech');
+      expect(speechErrorInfo(7)).toEqual({
+        message: 'I didn’t hear anything. Tap to try again.',
+        kind: 'no_speech',
+      });
+      expect(speechErrorInfo(9).kind).toBe('permission');
+      expect(speechErrorInfo(12).kind).toBe('unavailable');
+      expect(speechErrorText(13)).toContain('Download Whisper');
+      expect(speechErrorInfo(8).kind).toBe('audio');
+      expect(speechErrorText(8)).toContain('try again');
+      expect(speechErrorInfo(999).kind).toBe('unknown');
+    });
+  });
+
+  describe('startSystemSession', () => {
+    const sysSettings: VoiceSettings = { ...DEFAULT_VOICE_SETTINGS, engine: 'system' };
+
+    test('finish() timeout fallback delivers lastText or no_speech', async () => {
+      const onFinal = jest.fn();
+      const onError = jest.fn();
+      const onState = jest.fn();
+      const session = await startListening(sysSettings, { onFinal, onError, onState });
+      await flushMicrotasks();
+
+      emitVoiceEvent({ type: 'stt_partial', text: 'turn on flashlight' });
+      session.finish();
+      expect(onState).toHaveBeenCalledWith('transcribing');
+
+      jest.advanceTimersByTime(2500);
+      await flushMicrotasks();
+
+      expect(onFinal).toHaveBeenCalledWith('turn on flashlight');
+      expect(onError).not.toHaveBeenCalled();
+
+      const onFinal2 = jest.fn();
+      const onError2 = jest.fn();
+      const session2 = await startListening(sysSettings, {
+        onFinal: onFinal2,
+        onError: onError2,
+      });
+      await flushMicrotasks();
+
+      session2.finish();
+      jest.advanceTimersByTime(2500);
+      await flushMicrotasks();
+
+      expect(onFinal2).not.toHaveBeenCalled();
+      expect(onError2).toHaveBeenCalledWith(
+        'I didn’t hear anything. Try again.',
+        'no_speech',
+      );
+    });
+
+    test('stopSystemRecognition() returning false resolves immediately', async () => {
+      mockVoiceIO.stopSystemRecognition.mockResolvedValueOnce(false);
+      const onFinal = jest.fn();
+      const onError = jest.fn();
+      const session = await startListening(sysSettings, { onFinal, onError });
+      await flushMicrotasks();
+
+      emitVoiceEvent({ type: 'stt_partial', text: 'check battery' });
+      session.finish();
+      await flushMicrotasks();
+
+      expect(onFinal).toHaveBeenCalledWith('check battery');
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    test('cancel() drops subsequent events and starting a second session cancels the first', async () => {
+      const onFinal1 = jest.fn();
+      const onError1 = jest.fn();
+      const session1 = await startListening(sysSettings, {
+        onFinal: onFinal1,
+        onError: onError1,
+      });
+      await flushMicrotasks();
+
+      session1.cancel();
+      emitVoiceEvent({ type: 'stt_final', text: 'should be ignored' });
+      expect(onFinal1).not.toHaveBeenCalled();
+
+      const onFinal1b = jest.fn();
+      await startListening(sysSettings, { onFinal: onFinal1b });
+      await flushMicrotasks();
+
+      const onFinal2 = jest.fn();
+      await startListening(sysSettings, { onFinal: onFinal2 });
+      await flushMicrotasks();
+
+      expect(mockVoiceIO.cancelSystemRecognition).toHaveBeenCalled();
+      emitVoiceEvent({ type: 'stt_final', text: 'second session' });
+      expect(onFinal1b).not.toHaveBeenCalled();
+      expect(onFinal2).toHaveBeenCalledWith('second session');
+    });
+
+    test('STT_PRIVATE_ONLY rejection reports unavailable kind', async () => {
+      mockVoiceIO.startSystemRecognition.mockRejectedValueOnce(
+        Object.assign(new Error('This phone can’t recognise speech offline.'), {
+          code: 'STT_PRIVATE_ONLY',
+        }),
+      );
+      const onError = jest.fn();
+      const onFinal = jest.fn();
+      await startListening(sysSettings, { onFinal, onError });
+      await flushMicrotasks();
+
+      expect(onError).toHaveBeenCalledWith(
+        'This phone can’t recognise speech offline.',
+        'unavailable',
+      );
+    });
+  });
+
+  describe('startWhisperSession', () => {
+    const whisperSettings: VoiceSettings = {
+      ...DEFAULT_VOICE_SETTINGS,
+      engine: 'whisper_base',
+      sendOnPause: true,
+    };
+
+    beforeEach(() => {
+      mockGetModelFile.mockResolvedValue({
+        exists: true,
+        path: '/data/models/ggml-base-q5_1.bin',
+        sizeBytes: 60_000_000,
+      });
+    });
+
+    test('finish() awaits active partial transcription without overlapping ctx.transcribe()', async () => {
+      let resolvePartial!: (v: { result: string }) => void;
+      let activeCalls = 0;
+      let maxConcurrent = 0;
+      const stopPartial = jest.fn(() => {
+        resolvePartial({ result: 'partial text' });
+        return Promise.resolve();
+      });
+      const mockCtx = {
+        transcribe: jest.fn((path: string) => {
+          activeCalls += 1;
+          maxConcurrent = Math.max(maxConcurrent, activeCalls);
+          if (path === '/tmp/snap.wav') {
+            return {
+              stop: stopPartial,
+              promise: new Promise<{ result: string }>(res => {
+                resolvePartial = res;
+              }).finally(() => {
+                activeCalls -= 1;
+              }),
+            };
+          }
+          return {
+            stop: jest.fn(() => Promise.resolve()),
+            promise: Promise.resolve({ result: 'call Amma' }).finally(() => {
+              activeCalls -= 1;
+            }),
+          };
+        }),
+        release: jest.fn(() => Promise.resolve()),
+      };
+      mockInitWhisper.mockResolvedValue(mockCtx);
+
+      const onFinal = jest.fn();
+      const session = await startListening(whisperSettings, { onFinal });
+      await flushMicrotasks();
+
+      emitVoiceEvent({ type: 'speech_start' });
+      jest.advanceTimersByTime(2000);
+      await flushMicrotasks();
+
+      expect(mockCtx.transcribe).toHaveBeenCalledTimes(1);
+      session.finish();
+      await flushMicrotasks(30);
+
+      expect(stopPartial).toHaveBeenCalled();
+      expect(maxConcurrent).toBe(1);
+      expect(onFinal).toHaveBeenCalledWith('call Amma');
+    });
+
+    test('cancel() during finish() suppresses onFinal and onError', async () => {
+      let resolveFinal!: (v: { result: string }) => void;
+      const stopFinal = jest.fn(() => Promise.resolve());
+      const mockCtx = {
+        transcribe: jest.fn(() => ({
+          stop: stopFinal,
+          promise: new Promise<{ result: string }>(res => {
+            resolveFinal = res;
+          }),
+        })),
+        release: jest.fn(() => Promise.resolve()),
+      };
+      mockInitWhisper.mockResolvedValue(mockCtx);
+
+      const onFinal = jest.fn();
+      const onError = jest.fn();
+      const session = await startListening(whisperSettings, { onFinal, onError });
+      await flushMicrotasks();
+
+      session.finish();
+      await flushMicrotasks();
+      session.cancel();
+      resolveFinal({ result: 'hello' });
+      await flushMicrotasks();
+
+      expect(stopFinal).toHaveBeenCalled();
+      expect(onFinal).not.toHaveBeenCalled();
+      expect(onError).not.toHaveBeenCalled();
+    });
+
+    test('initWhisper failure surfaces transcribe error', async () => {
+      mockInitWhisper.mockRejectedValue(new Error('bad ggml file'));
+      const onError = jest.fn();
+      const onFinal = jest.fn();
+      await startListening(whisperSettings, { onFinal, onError });
+      await flushMicrotasks(8);
+
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining('Could not load the Whisper voice model'),
+        'transcribe',
+      );
+      expect(mockVoiceIO.cancelRecording).toHaveBeenCalled();
+    });
+
+    test('no_speech autostop surfaces no_speech error', async () => {
+      mockInitWhisper.mockResolvedValue({
+        transcribe: jest.fn(),
+        release: jest.fn(() => Promise.resolve()),
+      });
+      const onError = jest.fn();
+      const onFinal = jest.fn();
+      await startListening(whisperSettings, { onFinal, onError });
+      await flushMicrotasks();
+
+      emitVoiceEvent({ type: 'autostop', reason: 'no_speech' });
+      await flushMicrotasks();
+
+      expect(onError).toHaveBeenCalledWith(
+        'I didn’t hear anything. Try again.',
+        'no_speech',
+      );
+    });
+  });
+
+  describe('speak', () => {
+    test('resolves onDone(false) when native returns false, and stop() is idempotent', async () => {
+      mockVoiceIO.speak.mockResolvedValueOnce(false);
+      const onDone1 = jest.fn();
+      speak('Hello there', DEFAULT_VOICE_SETTINGS, { onDone: onDone1 });
+      await flushMicrotasks();
+      expect(onDone1).toHaveBeenCalledTimes(1);
+      expect(onDone1).toHaveBeenCalledWith(false);
+
+      mockVoiceIO.speak.mockResolvedValueOnce(true);
+      const onDone2 = jest.fn();
+      const handle = speak('Testing stop', DEFAULT_VOICE_SETTINGS, { onDone: onDone2 });
+      handle.stop();
+      handle.stop();
+      expect(onDone2).toHaveBeenCalledTimes(1);
+      expect(onDone2).toHaveBeenCalledWith(true);
+    });
+  });
+
+  describe('extractReadySentences', () => {
+    test('splits completed sentences without breaking decimals, abbreviations, list numbers, links, or code', () => {
+      const sample =
+        "Dr. Smith paid Rs. 1,250.50 at 3.14 p.m. today. Here is today's complete summary! Next sentence follows";
+      const r1 = extractReadySentences(sample, 0, false);
+      expect(r1.sentences).toEqual([
+        'Dr. Smith paid Rs. 1,250.50 at 3.14 p.m. today.',
+        "Here is today's complete summary!",
+      ]);
+      expect(sample.slice(r1.nextConsumedLen)).toBe('Next sentence follows');
+
+      // Holds numbered list prefix, unclosed link, and unclosed code fence while streaming
+      const unclosed = '1. First step check this [link](https://example';
+      expect(extractReadySentences(unclosed, 0, false).sentences).toEqual([]);
+      const fence = 'Sure here is code:\n```ts\nconsole.log("hi");\n';
+      expect(extractReadySentences(fence, 0, false).sentences).toEqual([]);
+
+      // Final flush emits tail cleanly
+      const rFinal = extractReadySentences(sample, r1.nextConsumedLen, true);
+      expect(rFinal.sentences).toEqual(['Next sentence follows']);
+      expect(rFinal.nextConsumedLen).toBe(sample.length);
+    });
+  });
+
+  describe('createStreamingSpeaker', () => {
+    beforeEach(() => {
+      jest.clearAllMocks();
+    });
+
+    test('queues sentences incrementally with queue: false then queue: true and finishes after all utterances', async () => {
+      const onStart = jest.fn();
+      const onUpdate = jest.fn();
+      const onDone = jest.fn();
+      const speaker = createStreamingSpeaker(DEFAULT_VOICE_SETTINGS, {
+        onStart,
+        onUpdate,
+        onDone,
+      });
+
+      speaker.push('Checking your battery now. ');
+      await flushMicrotasks();
+      expect(mockVoiceIO.speak).toHaveBeenCalledTimes(1);
+      const firstCall = mockVoiceIO.speak.mock.calls[0] as [string, { utteranceId: string; queue?: boolean }];
+      expect(firstCall[0]).toBe('Checking your battery now.');
+      expect(firstCall[1].queue).toBe(false);
+      const id1 = firstCall[1].utteranceId;
+
+      emitVoiceEvent({ type: 'tts_start', utteranceId: id1 });
+      expect(onStart).toHaveBeenCalledTimes(1);
+
+      speaker.push('Checking your battery now. Battery is 84 percent and charging. More');
+      await flushMicrotasks();
+      expect(mockVoiceIO.speak).toHaveBeenCalledTimes(2);
+      const secondCall = mockVoiceIO.speak.mock.calls[1] as [string, { utteranceId: string; queue?: boolean }];
+      expect(secondCall[0]).toBe('Battery is 84 percent and charging.');
+      expect(secondCall[1].queue).toBe(true);
+      const id2 = secondCall[1].utteranceId;
+
+      speaker.finish('Checking your battery now. Battery is 84 percent and charging. Done!');
+      await flushMicrotasks();
+      expect(mockVoiceIO.speak).toHaveBeenCalledTimes(3);
+      const thirdCall = mockVoiceIO.speak.mock.calls[2] as [string, { utteranceId: string; queue?: boolean }];
+      expect(thirdCall[0]).toBe('Done!');
+      expect(thirdCall[1].queue).toBe(true);
+      const id3 = thirdCall[1].utteranceId;
+
+      // Completing utterance 1 & 2 does not fire onDone yet
+      emitVoiceEvent({ type: 'tts_done', utteranceId: id1 });
+      emitVoiceEvent({ type: 'tts_done', utteranceId: id2 });
+      expect(onDone).not.toHaveBeenCalled();
+
+      // Completing final utterance fires onDone(false)
+      emitVoiceEvent({ type: 'tts_done', utteranceId: id3 });
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(onDone).toHaveBeenCalledWith(false);
+    });
+
+    test('stop() interrupts once and stops native speaking', async () => {
+      const onDone = jest.fn();
+      const speaker = createStreamingSpeaker(DEFAULT_VOICE_SETTINGS, { onDone });
+      speaker.push('First sentence finishes right here. Second');
+      await flushMicrotasks();
+      speaker.stop();
+      speaker.stop();
+      expect(mockVoiceIO.stopSpeaking).toHaveBeenCalledTimes(1);
+      expect(onDone).toHaveBeenCalledTimes(1);
+      expect(onDone).toHaveBeenCalledWith(true);
+    });
+  });
+});

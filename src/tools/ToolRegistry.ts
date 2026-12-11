@@ -1,4 +1,4 @@
-import { DeviceAgent } from '../native/DeviceAgent';
+import { DeviceAgent, type SystemSettingTarget } from '../native/DeviceAgent';
 import { PlansNativeApi } from '../native/NativeBridges';
 import {
   buildAgenda,
@@ -8,6 +8,14 @@ import {
 } from '../plans/PlansStore';
 import { dayLabel, parseDayRange, parseWhen, whenLabel } from '../plans/timeParser';
 import { MemoryBank } from '../memory/MemoryBank';
+import {
+  extractLatestOtp,
+  mergeOtpSources,
+  periodCutoffMs,
+  summarizeExpenses,
+  type ExpensePeriod,
+} from '../agent/OtpAndExpenses';
+import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
 
 export interface ParsedToolCall {
@@ -29,10 +37,25 @@ export interface ToolSpec {
 const DEFAULT_CONFIRM_TOOLS = new Set([
   'send_sms',
   'send_whatsapp',
+  'send_telegram',
   'reply_to_notification',
   'make_call',
   'perform_ui_action',
 ]);
+
+function parseBoolArg(args: Record<string, unknown>, defaultVal = true): boolean {
+  const raw =
+    args.enabled !== undefined
+      ? args.enabled
+      : args.on !== undefined
+        ? args.on
+        : defaultVal;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    return s === 'true' || s === 'on' || s === '1' || s === 'yes';
+  }
+  return raw === true || raw === 1;
+}
 
 export const TOOL_SPECS: Record<string, ToolSpec> = {
   get_device_status: {
@@ -125,7 +148,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   },
   read_screen_text: {
     name: 'read_screen_text',
-    description: 'Read visible text from the current or last external app screen.',
+    description: 'Read visible text from the app on screen (only when the user asks).',
     parametersHint: '{}',
     defaultConfirm: false,
     execute: async (_args, device) => device.readScreenText(),
@@ -172,7 +195,98 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     parametersHint: '{"enabled": true}',
     defaultConfirm: false,
     execute: async (args, device) =>
-      device.setFlashlight(Boolean(args.enabled)),
+      device.setFlashlight(parseBoolArg(args, true)),
+  },
+  set_hotspot: {
+    name: 'set_hotspot',
+    description:
+      'Turn Mobile / Wi-Fi Hotspot on or off (or open Hotspot settings if automatic taps are off).',
+    parametersHint: '{"enabled": true}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.setHotspot(parseBoolArg(args, true)),
+  },
+  set_ringer_mode: {
+    name: 'set_ringer_mode',
+    description: 'Switch phone sound mode between normal (ring), vibrate, and silent.',
+    parametersHint: '{"mode": "normal|vibrate|silent"}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const m = String(args.mode ?? 'normal').trim().toLowerCase();
+      const mode = m === 'silent' || m === 'vibrate' ? m : 'normal';
+      return device.setRingerMode(mode);
+    },
+  },
+  set_dnd: {
+    name: 'set_dnd',
+    description: 'Turn Do Not Disturb mode on or off.',
+    parametersHint: '{"enabled": true}',
+    defaultConfirm: false,
+    execute: async (args, device) => device.setDnd(parseBoolArg(args, true)),
+  },
+  set_auto_rotate: {
+    name: 'set_auto_rotate',
+    description: 'Turn screen auto-rotate on or off.',
+    parametersHint: '{"enabled": true}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.setAutoRotate(parseBoolArg(args, true)),
+  },
+  control_media: {
+    name: 'control_media',
+    description:
+      'Control music/media playback (play, pause, toggle, next, previous, stop, mute, unmute).',
+    parametersHint: '{"action": "pause"}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const a = String(args.action ?? 'toggle').trim().toLowerCase();
+      const valid = ['play', 'pause', 'toggle', 'next', 'previous', 'stop', 'mute', 'unmute'];
+      const action = (valid.includes(a) ? a : 'toggle') as
+        | 'play'
+        | 'pause'
+        | 'toggle'
+        | 'next'
+        | 'previous'
+        | 'stop'
+        | 'mute'
+        | 'unmute';
+      return device.controlMedia(action);
+    },
+  },
+  set_wifi: {
+    name: 'set_wifi',
+    description: 'Open Android\'s Internet / Wi-Fi quick toggle sheet over the app.',
+    parametersHint: '{"enabled": true}',
+    defaultConfirm: false,
+    execute: async (_args, device) => device.openWifiPanel(),
+  },
+  set_bluetooth: {
+    name: 'set_bluetooth',
+    description: 'Turn Bluetooth on (prompt) or open Bluetooth settings.',
+    parametersHint: '{"enabled": true}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.setBluetooth(parseBoolArg(args, true)),
+  },
+  open_system_setting: {
+    name: 'open_system_setting',
+    description:
+      'Open an Android settings page (wifi, bluetooth, hotspot, airplane_mode, battery_saver, location, display, sound, storage, mobile_data, settings).',
+    parametersHint: '{"target": "wifi"}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const target = String(args.target ?? 'settings').trim() as SystemSettingTarget;
+      const opened = await device.openSystemSetting(target);
+      return { target, opened };
+    },
+  },
+  pause_accessibility: {
+    name: 'pause_accessibility',
+    description:
+      'Turn off Screen reader & taps (Accessibility) and hide the floating bubble so banking apps are not blocked.',
+    parametersHint: '{}',
+    defaultConfirm: false,
+    execute: async (_args, device) => device.disableAccessibility(),
   },
   set_volume: {
     name: 'set_volume',
@@ -350,6 +464,186 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       return { ...res, title, whenLabel: whenLabel(res.startAt) };
     },
   },
+  delete_calendar_event: {
+    name: 'delete_calendar_event',
+    description: 'Delete a calendar event by id, or by matching its title and day/range.',
+    parametersHint: '{"title": "Dentist", "range": "tomorrow"}',
+    defaultConfirm: false,
+    execute: async args => {
+      if (!(await hasCalendarAccess()) && !(await requestCalendarAccess())) {
+        throw new Error('Calendar access is off');
+      }
+      const directId = String(args.id ?? '').trim();
+      if (directId) {
+        const deleted = await PlansNativeApi.deleteCalendarEvent(directId);
+        if (!deleted) throw new Error('Could not delete that calendar event');
+        return { deleted: true, id: directId, title: String(args.title ?? 'Event') };
+      }
+      const query = String(args.title ?? args.query ?? '').trim().toLowerCase();
+      if (!query) throw new Error('Event title is required');
+      const range = parseDayRange(String(args.range ?? args.when ?? 'this week'));
+      const events = await PlansNativeApi.getCalendarEvents(range.start, range.end);
+      const match = events.find(ev => ev.title.toLowerCase().includes(query));
+      if (!match) {
+        throw new Error(`No calendar event matching "${query}" in ${range.label.toLowerCase()}`);
+      }
+      const deleted = await PlansNativeApi.deleteCalendarEvent(match.id);
+      if (!deleted) throw new Error(`Could not delete "${match.title}"`);
+      return {
+        deleted: true,
+        id: match.id,
+        title: match.title,
+        whenLabel: whenLabel(match.startAt),
+      };
+    },
+  },
+  navigate_to: {
+    name: 'navigate_to',
+    description: 'Start turn-by-turn Google Maps navigation to a destination.',
+    parametersHint: '{"destination": "Chennai Airport", "mode": "drive"}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.navigateTo(
+        String(args.destination ?? args.place ?? args.query ?? ''),
+        args.mode ? String(args.mode) : 'drive',
+      ),
+  },
+  search_maps: {
+    name: 'search_maps',
+    description: 'Search Google Maps for nearby places, restaurants, ATMs, fuel stations, or addresses.',
+    parametersHint: '{"query": "coffee shops near me"}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.searchMaps(String(args.query ?? args.place ?? '')),
+  },
+  play_media_query: {
+    name: 'play_media_query',
+    description: 'Search and play a song, artist, playlist, or video on Spotify, YouTube Music, or YouTube.',
+    parametersHint: '{"query": "A R Rahman", "app": "spotify"}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.playMediaQuery(
+        String(args.query ?? args.song ?? ''),
+        args.app ? String(args.app) : undefined,
+      ),
+  },
+  get_now_playing: {
+    name: 'get_now_playing',
+    description: 'Check what song, podcast, or media is currently playing on the phone.',
+    parametersHint: '{}',
+    defaultConfirm: false,
+    execute: async (_args, device) => device.getNowPlaying(),
+  },
+  send_email: {
+    name: 'send_email',
+    description: 'Open the email app with a pre-filled recipient, subject, and body ready to review and send.',
+    parametersHint: '{"to": "alex@example.com", "subject": "Update", "body": "Hi"}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.composeEmail(
+        String(args.to ?? args.recipient ?? ''),
+        String(args.subject ?? ''),
+        String(args.body ?? args.message ?? ''),
+      ),
+  },
+  send_telegram: {
+    name: 'send_telegram',
+    description:
+      'Send a Telegram message: opens the Telegram chat with the message typed in. Put the contact name or @username in "recipient". Never make up a phone number.',
+    parametersHint: '{"recipient": "Amma", "message": "Hi"}',
+    defaultConfirm: true,
+    execute: async (args, device) =>
+      device.openTelegramChat(
+        String(args.phoneNumber ?? args.target ?? args.recipient ?? ''),
+        String(args.message ?? args.body ?? ''),
+      ),
+  },
+  save_contact: {
+    name: 'save_contact',
+    description: 'Open the phone\'s Add Contact screen pre-filled with name, phone number, and optional email.',
+    parametersHint: '{"name": "Rahul", "phone": "98765", "email": ""}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.insertContact(
+        String(args.name ?? ''),
+        String(args.phone ?? args.phoneNumber ?? ''),
+        String(args.email ?? ''),
+      ),
+  },
+  open_clock: {
+    name: 'open_clock',
+    description: 'Show active alarms, show timers, or dismiss a ringing alarm in the Clock app.',
+    parametersHint: '{"target": "alarms"}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const t = String(args.target ?? 'alarms').trim().toLowerCase();
+      const target = (t === 'timers' || t === 'dismiss' ? t : 'alarms') as
+        | 'alarms'
+        | 'timers'
+        | 'dismiss';
+      return device.openClock(target);
+    },
+  },
+  get_latest_otp: {
+    name: 'get_latest_otp',
+    description:
+      'Find the latest verification code / OTP from recent notifications and SMS messages, and optionally copy it to the clipboard.',
+    parametersHint: '{"copy": true}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const notifs = await device
+        .getRecentNotifications(undefined, 25)
+        .catch(() => []);
+      const sms = await device.readSms(25).catch(() => []);
+      const found = extractLatestOtp(
+        mergeOtpSources(
+          Array.isArray(notifs) ? notifs : [],
+          Array.isArray(sms) ? sms : [],
+        ),
+      );
+      if (!found) {
+        return { found: false };
+      }
+      const shouldCopy = args.copy !== false && args.copy !== 'false';
+      if (shouldCopy) {
+        await device.setClipboard(found.code).catch(() => false);
+      }
+      return { found: true, copied: shouldCopy, ...found };
+    },
+  },
+  dismiss_notifications: {
+    name: 'dismiss_notifications',
+    description: 'Clear/dismiss active notifications, optionally filtered by app name.',
+    parametersHint: '{"appFilter": ""}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.dismissNotifications(
+        args.appFilter ? String(args.appFilter) : undefined,
+      ),
+  },
+  get_expense_summary: {
+    name: 'get_expense_summary',
+    description:
+      'Analyze bank and UPI SMS alerts locally on the phone to summarize spending and credits for today, week, or month.',
+    parametersHint: '{"period": "month"}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const pRaw = String(args.period ?? 'month').trim().toLowerCase();
+      const period: ExpensePeriod =
+        pRaw === 'today' ? 'today' : pRaw === 'week' ? 'week' : 'month';
+      const { sinceMs } = periodCutoffMs(period);
+      let sms = await device
+        .readSmsSince?.(sinceMs, 1500)
+        .catch(() => null);
+      if (!Array.isArray(sms)) {
+        sms = await device.readSms(100);
+      }
+      // Transactions marked "Not mine" stay out of the figures.
+      const excluded = await ExpenseExclusions.load();
+      const manual = await ManualExpenses.list();
+      return summarizeExpenses(sms, period, new Date(), excluded, manual);
+    },
+  },
   fetch_url: {
     name: 'fetch_url',
     description: 'Open a web link and return its readable text (title + body).',
@@ -403,6 +697,31 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       };
     },
   },
+  control_ir_appliance: {
+    name: 'control_ir_appliance',
+    description:
+      'Transmit an infrared (IR) remote signal via the phone built-in IR blaster to control a TV, AC, or fan.',
+    parametersHint: '{"deviceType": "tv", "brand": "samsung", "action": "power"}',
+    defaultConfirm: false,
+    execute: async (args, device) =>
+      device.sendIrCommand(
+        String(args.deviceType ?? 'tv'),
+        String(args.brand ?? 'generic'),
+        String(args.action ?? 'power'),
+      ),
+  },
+  ring_phone: {
+    name: 'ring_phone',
+    description:
+      'Ring the phone loudly using the alarm speaker to help locate it (Find My Phone).',
+    parametersHint: '{"durationSeconds": 8, "stop": false}',
+    defaultConfirm: false,
+    execute: async (args, device) => {
+      const sec = Math.max(1, Math.min(20, Number(args.durationSeconds) || 8));
+      const stop = args.stop === true || args.stop === 'true';
+      return device.ringDevice(sec, stop);
+    },
+  },
 };
 
 export function requiresApproval(
@@ -420,6 +739,76 @@ export function requiresApproval(
   return DEFAULT_CONFIRM_TOOLS.has(toolName);
 }
 
+const TOOL_SHORT_DESC: Record<string, string> = {
+  get_device_status: 'battery/wifi/vol/DND/RAM',
+  list_installed_apps: 'launchable apps',
+  open_app: 'open app',
+  open_url: 'open URL',
+  search_contacts: 'find contact',
+  read_sms: 'read SMS',
+  send_sms: 'send SMS by name',
+  get_recent_notifications: 'unread notifs',
+  reply_to_notification: 'reply to notif',
+  read_screen_text: 'read screen text',
+  get_screen_elements: 'screen UI nodes',
+  perform_ui_action: 'click/type/scroll/nav',
+  get_clipboard: 'read clipboard',
+  set_clipboard: 'copy text',
+  set_flashlight: 'torch on/off',
+  set_hotspot: 'hotspot on/off',
+  set_ringer_mode: 'normal/vibrate/silent',
+  set_dnd: 'DND on/off',
+  set_auto_rotate: 'auto-rotate on/off',
+  control_media: 'play/pause/next/prev/mute',
+  set_wifi: 'Wi-Fi panel',
+  set_bluetooth: 'Bluetooth toggle/settings',
+  open_system_setting: 'open setting page',
+  pause_accessibility: 'pause screen reader',
+  set_volume: 'set stream volume %',
+  set_brightness: 'brightness 10-100',
+  set_alarm: 'set 24h alarm',
+  set_timer: 'countdown timer sec',
+  make_call: 'call by name',
+  send_whatsapp: 'WhatsApp by name',
+  create_reminder: 'add reminder',
+  list_reminders: 'upcoming reminders',
+  cancel_reminder: 'delete reminder',
+  get_calendar_events: 'agenda today/tomorrow/week',
+  add_calendar_event: 'add calendar event',
+  delete_calendar_event: 'delete calendar event',
+  navigate_to: 'Maps navigation',
+  search_maps: 'search Maps places',
+  play_media_query: 'play Spotify/YT',
+  get_now_playing: 'current track',
+  send_email: 'draft email',
+  send_telegram: 'Telegram by name',
+  save_contact: 'add contact',
+  open_clock: 'alarms/timers/dismiss',
+  get_latest_otp: 'get/copy latest OTP',
+  dismiss_notifications: 'clear notifs',
+  get_expense_summary: 'bank/UPI spend',
+  fetch_url: 'fetch webpage text',
+  save_memory: 'save user fact',
+  forget_memory: 'remove memory',
+  search_past_chats: 'search earlier chats',
+  control_ir_appliance: 'IR TV/AC/fan remote',
+  ring_phone: 'ring phone alarm',
+};
+
+function compactToolLine(t: ToolSpec): string {
+  let keys = '';
+  try {
+    const parsed = JSON.parse(t.parametersHint) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') {
+      keys = Object.keys(parsed).join(',');
+    }
+  } catch {
+    keys = '';
+  }
+  const desc = TOOL_SHORT_DESC[t.name] ?? t.description;
+  return `- ${t.name}(${keys}): ${desc}`;
+}
+
 export function buildSystemPrompt(
   preferences: UserPreferences,
   nowIso: string = new Date().toISOString(),
@@ -433,50 +822,49 @@ export function buildSystemPrompt(
     preferences.responseStyle === 'concise'
       ? 'Keep answers very concise (1-2 short sentences).'
       : preferences.responseStyle === 'executive'
-        ? 'Lead with the top priority action and crisp bullet takeaways.'
+        ? 'Lead with top priority action and crisp bullets.'
         : 'Be warm, clear, and helpful.';
 
   const toolLines = Object.values(TOOL_SPECS)
     .filter(t => !excluded.has(t.name))
-    .map(t => `- ${t.name}${t.parametersHint}: ${t.description}`)
+    .map(compactToolLine)
     .join('\n');
 
   const memoriesBlock = !preferences.memoryEnabled
     ? ''
     : `${
         preferences.memories.length > 0
-          ? `\nWhat the user asked you to remember (in their words):\n${preferences.memories
+          ? `\nMemories:\n${preferences.memories
               .slice(0, 40)
               .map(m => `- ${m.text}`)
               .join('\n')}`
           : ''
-      }\nWhen the user shares a lasting fact about themselves (family, work, diet, likes, routines), call save_memory. Never save passwords, codes or one-off details.`;
+      }\nCall save_memory only for lasting user facts (never passwords/OTPs).`;
   const pastChatsLine = excluded.has('search_past_chats')
     ? ''
-    : 'If the user mentions an earlier conversation, call search_past_chats.';
+    : 'Call search_past_chats if the user references an earlier chat.';
 
   const routineBlock =
     activeRoutine && activeRoutine.instructions
-      ? `\nActive mode (${activeRoutine.name}): ${activeRoutine.instructions}`
+      ? `\nMode (${activeRoutine.name}): ${activeRoutine.instructions}`
       : '';
 
   const customBlock = preferences.customInstructions.trim()
     ? `\nUser instructions: ${preferences.customInstructions.trim()}`
     : '';
 
-  // Order matters for speed: the model reuses whatever start of the prompt
-  // it saw last turn, so what never changes goes first (tools), what changes
-  // now and then next (style, memories), and the clock last.
+  // Order matters for KV-cache reuse: static tool catalog first, user prefs/memories next,
+  // and stable date-only stamp last so the prefix stays warm all day.
   return [
     `You are Dex, an on-device Android assistant helping ${preferences.displayName || 'the user'}.`,
-    `To call a device tool, output:\n<tool_call>{"name": "tool_name", "arguments": {...}}</tool_call>`,
-    `Only call tools listed below. After receiving tool results, reply cleanly without mentioning internal tool names.\nAvailable tools:\n${toolLines}`,
+    `Call a tool via:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
+    `Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools.\nAvailable tools:\n${toolLines}`,
     pastChatsLine,
     `\n${styleGuide}`,
     customBlock,
     routineBlock,
     memoriesBlock,
-    `\nCurrent time: ${promptTime(nowIso)}`,
+    `\nCurrent date: ${promptTime(nowIso)}`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -485,14 +873,14 @@ export function buildSystemPrompt(
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /**
- * Local time to the minute, e.g. "Thursday 2026-12-10 10:54". Seconds would
- * change the prompt every turn for nothing.
+ * Local date string, e.g. "Thursday 2026-12-10". Keeping minutes out prevents
+ * invalidating the KV cache every 60 seconds across conversation turns.
  */
 export function promptTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const p = (n: number) => String(n).padStart(2, '0');
-  return `${WEEKDAYS[d.getDay()]} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return `${WEEKDAYS[d.getDay()]} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
 export function parseToolCalls(

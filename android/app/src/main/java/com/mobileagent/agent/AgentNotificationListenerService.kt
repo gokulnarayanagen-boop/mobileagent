@@ -2,17 +2,28 @@ package com.mobileagent.agent
 
 import android.app.Notification
 import android.app.RemoteInput
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.WritableMap
 
 class AgentNotificationListenerService : NotificationListenerService() {
 
     companion object {
         @Volatile
         var isConnected: Boolean = false
+            private set
+
+        @Volatile
+        var instance: AgentNotificationListenerService? = null
             private set
 
         fun replyToNotification(context: Context, key: String, messageText: String): Boolean {
@@ -30,10 +41,113 @@ class AgentNotificationListenerService : NotificationListenerService() {
                 false
             }
         }
+
+        fun dismissNotifications(appFilter: String?): Int {
+            val svc = instance ?: return 0
+            val filter = appFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            var count = 0
+            return try {
+                val active = svc.activeNotifications ?: return 0
+                for (sbn in active) {
+                    if (sbn.packageName == svc.applicationContext.packageName) continue
+                    val notif = sbn.notification ?: continue
+                    val isOngoing = (notif.flags and Notification.FLAG_ONGOING_EVENT) != 0
+                    if (isOngoing || !sbn.isClearable) continue
+                    if (filter != null) {
+                        val label = svc.resolveAppLabel(sbn.packageName).lowercase()
+                        val title = notif.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.lowercase().orEmpty()
+                        if (!label.contains(filter) && !sbn.packageName.lowercase().contains(filter) && !title.contains(filter)) {
+                            continue
+                        }
+                    }
+                    try {
+                        svc.cancelNotification(sbn.key)
+                        NotificationStore.markDismissed(sbn.key)
+                        count += 1
+                    } catch (_: Exception) {
+                    }
+                }
+                count
+            } catch (_: Exception) {
+                count
+            }
+        }
+
+        private fun pickActiveController(context: Context): MediaController? {
+            return try {
+                val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
+                val comp = ComponentName(context, AgentNotificationListenerService::class.java)
+                val sessions = mgr.getActiveSessions(comp)
+                sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                    ?: sessions.firstOrNull()
+            } catch (_: SecurityException) {
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun getNowPlaying(context: Context): WritableMap {
+            val ctrl = pickActiveController(context)
+            if (ctrl == null) {
+                return Arguments.createMap().apply {
+                    putBoolean("hasSession", false)
+                    putBoolean("playing", false)
+                }
+            }
+            val meta = ctrl.metadata
+            val state = ctrl.playbackState
+            val playing = state?.state == PlaybackState.STATE_PLAYING
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                ?: ""
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_AUTHOR)
+                ?: ""
+            val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM) ?: ""
+            val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            val positionMs = state?.position ?: 0L
+            val pkg = ctrl.packageName.orEmpty()
+            val appName = try {
+                val pm = context.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            } catch (_: Exception) {
+                pkg.substringAfterLast('.')
+            }
+            return Arguments.createMap().apply {
+                putBoolean("hasSession", title.isNotBlank() || playing)
+                putBoolean("playing", playing)
+                putString("title", title)
+                putString("artist", artist)
+                putString("album", album)
+                putString("packageName", pkg)
+                putString("appName", appName)
+                putDouble("positionMs", positionMs.coerceAtLeast(0L).toDouble())
+                putDouble("durationMs", durationMs.coerceAtLeast(0L).toDouble())
+            }
+        }
+
+        fun seekMedia(context: Context, offsetMs: Long): Boolean {
+            val ctrl = pickActiveController(context) ?: return false
+            val currentPos = ctrl.playbackState?.position ?: 0L
+            val duration = ctrl.metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+            var nextPos = (currentPos + offsetMs).coerceAtLeast(0L)
+            if (duration > 0L) {
+                nextPos = nextPos.coerceAtMost(duration)
+            }
+            return try {
+                ctrl.transportControls.seekTo(nextPos)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instance = this
         isConnected = true
         try {
             activeNotifications?.forEach { sbn -> captureNotification(sbn) }
@@ -44,6 +158,7 @@ class AgentNotificationListenerService : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         isConnected = false
+        if (instance === this) instance = null
         super.onListenerDisconnected()
     }
 

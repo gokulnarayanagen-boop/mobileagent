@@ -87,7 +87,7 @@ const ASKS_WEB =
 const CURRENT =
   /\b(news|headlines?|latest news|breaking|score|scores|who won|winners? of|standings|price|prices|cost of|exchange rate|stock price|share price|weather|forecast|temperature in|release date|trending|elections?|election results?|box office|petrol|diesel|gold rate|silver rate|(?:gold|silver|petrol|diesel|onion|tomato) price|current (?:ceo|president|prime minister|pm|chief minister|cm|captain|champion|governor|chairman))\b/i;
 const PHONE =
-  /\b(my (?:messages|texts|notifications|calendar|plans|schedule|reminders|battery|phone|screen|contacts|chats?|day|alarms?)|unread|notifications?|sms|remind me|reminders?|alarm|timer|volume|brightness|flashlight|torch|wi-?fi|bluetooth|battery)\b/i;
+  /\b(my (?:messages|texts|notifications|calendar|plans|schedule|reminders|battery|phone|screen|contacts|chats?|day|alarms?|otp|expenses?|spending|tv|ac)|unread|notifications?|sms|remind me|reminders?|alarm|alarms|timer|timers|volume|brightness|flashlight|torch|hotspot|tethering|silent|vibrate|ringer|do not disturb|dnd|auto[-\s]?rotate|airplane|battery saver|mobile data|wi-?fi|bluetooth|battery|otp|upi|ir blaster|ring (?:my )?phone|air conditioner)\b/i;
 
 /** "my latest messages", "new texts", "unread chats" — about the phone, not the news. */
 const PHONE_INBOX =

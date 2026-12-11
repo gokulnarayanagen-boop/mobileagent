@@ -1,3 +1,4 @@
+import { estimateTokens } from '../src/agent/ContextWindow';
 import {
   buildSystemPrompt,
   parseToolCalls,
@@ -28,20 +29,54 @@ const BASE_PREFS: UserPreferences = {
 };
 
 describe('ToolRegistry', () => {
-  test('registers all 30 tools', () => {
-    expect(Object.keys(TOOL_SPECS)).toHaveLength(30);
+  test('registers all 53 tools', () => {
+    expect(Object.keys(TOOL_SPECS)).toHaveLength(53);
     expect(TOOL_SPECS.send_whatsapp.defaultConfirm).toBe(true);
+    expect(TOOL_SPECS.send_telegram.defaultConfirm).toBe(true);
     // Examples name a contact; a sample number gets copied by small models.
     for (const t of Object.values(TOOL_SPECS)) {
       expect(t.parametersHint).not.toMatch(/\+?\d{7,}/);
     }
+    expect(TOOL_SPECS.control_ir_appliance).toBeDefined();
+    expect(TOOL_SPECS.control_ir_appliance.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.ring_phone).toBeDefined();
+    expect(TOOL_SPECS.ring_phone.defaultConfirm).toBe(false);
     expect(TOOL_SPECS.create_reminder).toBeDefined();
     expect(TOOL_SPECS.get_calendar_events).toBeDefined();
+    expect(TOOL_SPECS.delete_calendar_event).toBeDefined();
+    expect(TOOL_SPECS.navigate_to).toBeDefined();
+    expect(TOOL_SPECS.search_maps).toBeDefined();
+    expect(TOOL_SPECS.play_media_query).toBeDefined();
+    expect(TOOL_SPECS.get_now_playing).toBeDefined();
+    expect(TOOL_SPECS.send_email).toBeDefined();
+    expect(TOOL_SPECS.save_contact).toBeDefined();
+    expect(TOOL_SPECS.open_clock).toBeDefined();
+    expect(TOOL_SPECS.get_latest_otp).toBeDefined();
+    expect(TOOL_SPECS.dismiss_notifications).toBeDefined();
+    expect(TOOL_SPECS.get_expense_summary).toBeDefined();
     expect(TOOL_SPECS.fetch_url).toBeDefined();
     expect(TOOL_SPECS.save_memory).toBeDefined();
     expect(TOOL_SPECS.forget_memory).toBeDefined();
     expect(TOOL_SPECS.search_past_chats).toBeDefined();
     expect(TOOL_SPECS.get_device_status).toBeDefined();
+    expect(TOOL_SPECS.set_hotspot).toBeDefined();
+    expect(TOOL_SPECS.set_hotspot.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.set_ringer_mode).toBeDefined();
+    expect(TOOL_SPECS.set_ringer_mode.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.set_dnd).toBeDefined();
+    expect(TOOL_SPECS.set_dnd.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.set_auto_rotate).toBeDefined();
+    expect(TOOL_SPECS.set_auto_rotate.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.control_media).toBeDefined();
+    expect(TOOL_SPECS.control_media.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.set_wifi).toBeDefined();
+    expect(TOOL_SPECS.set_wifi.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.set_bluetooth).toBeDefined();
+    expect(TOOL_SPECS.set_bluetooth.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.open_system_setting).toBeDefined();
+    expect(TOOL_SPECS.open_system_setting.defaultConfirm).toBe(false);
+    expect(TOOL_SPECS.pause_accessibility).toBeDefined();
+    expect(TOOL_SPECS.pause_accessibility.defaultConfirm).toBe(false);
     expect(TOOL_SPECS.send_sms.defaultConfirm).toBe(true);
     expect(TOOL_SPECS.read_sms.defaultConfirm).toBe(false);
   });
@@ -120,6 +155,19 @@ describe('ToolRegistry', () => {
     expect(prompt).toContain('<tool_call>');
     expect(prompt).toContain('get_device_status');
   });
+
+  test('buildSystemPrompt stays compact for fast prefill while listing all tools and honoring exclude', () => {
+    const prompt = buildSystemPrompt(BASE_PREFS, '2026-12-09T10:00:00.000Z');
+    expect(estimateTokens(prompt)).toBeLessThan(950);
+    for (const name of Object.keys(TOOL_SPECS)) {
+      expect(prompt).toContain(name);
+    }
+    const filtered = buildSystemPrompt(BASE_PREFS, '2026-12-09T10:00:00.000Z', {
+      exclude: ['save_memory', 'search_past_chats'],
+    });
+    expect(filtered).not.toContain('- save_memory(');
+    expect(filtered).not.toContain('- search_past_chats(');
+  });
   test('a call written as plain text is still caught, not shown', () => {
     const { cleanText, calls } = parseToolCalls(
       'Performing the action: send_sms{"recipient": "Amma", "message": "hi"}',
@@ -132,5 +180,31 @@ describe('ToolRegistry', () => {
     const { cleanText, calls } = parseToolCalls('Use settings{"a": 1} in config.');
     expect(calls).toEqual([]);
     expect(cleanText).toBe('Use settings{"a": 1} in config.');
+  });
+
+  test('parses set_hotspot tool calls and coerces enabled=false properly', async () => {
+    const { calls } = parseToolCalls(
+      '<tool_call>{"name": "set_hotspot", "arguments": {"enabled": true}}</tool_call>',
+    );
+    expect(calls).toEqual([{ name: 'set_hotspot', arguments: { enabled: true } }]);
+
+    const setHotspot = jest.fn(async (enabled: boolean) => ({
+      enabled,
+      toggled: true,
+      opened: false,
+      already: false,
+      method: 'quick_settings' as const,
+    }));
+    const device = { setHotspot } as unknown as Parameters<
+      typeof TOOL_SPECS.set_hotspot.execute
+    >[1];
+
+    await TOOL_SPECS.set_hotspot.execute({ enabled: false }, device);
+    await TOOL_SPECS.set_hotspot.execute({ enabled: 'false' }, device);
+    await TOOL_SPECS.set_hotspot.execute({}, device);
+
+    expect(setHotspot).toHaveBeenNthCalledWith(1, false);
+    expect(setHotspot).toHaveBeenNthCalledWith(2, false);
+    expect(setHotspot).toHaveBeenNthCalledWith(3, true);
   });
 });

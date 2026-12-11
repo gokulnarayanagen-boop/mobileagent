@@ -3,22 +3,33 @@ package com.mobileagent.agent
 import android.Manifest
 import android.app.ActivityManager
 import android.app.NotificationManager
+import android.app.SearchManager
+import android.bluetooth.BluetoothAdapter
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.ConsumerIrManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.provider.Telephony
 import android.speech.RecognitionListener
@@ -28,6 +39,7 @@ import android.speech.tts.TextToSpeech
 import android.telephony.PhoneNumberUtils
 import android.telephony.SmsManager
 import android.telephony.TelephonyManager
+import android.view.KeyEvent
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
@@ -41,9 +53,11 @@ import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.facebook.react.modules.core.PermissionAwareActivity
 import com.facebook.react.modules.core.PermissionListener
+import com.mobileagent.MainActivity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class DeviceAgentModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -57,6 +71,9 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
+    private var activeRingtone: Ringtone? = null
+    private val ringHandler = Handler(Looper.getMainLooper())
+    private var ringStopRunnable: Runnable? = null
 
     override fun getName(): String = "DeviceAgent"
 
@@ -68,6 +85,10 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 tts?.stop()
                 tts?.shutdown()
                 tts = null
+                ringStopRunnable?.let { ringHandler.removeCallbacks(it) }
+                ringStopRunnable = null
+                activeRingtone?.stop()
+                activeRingtone = null
             } catch (_: Exception) {
                 // Ignore cleanup errors
             }
@@ -112,6 +133,19 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         } else {
             true
         }
+        val nm = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val pm = reactApplicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val batteryUnrestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && pm != null) {
+            pm.isIgnoringBatteryOptimizations(reactApplicationContext.packageName)
+        } else {
+            true
+        }
+        val irManager = reactApplicationContext.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+        val hasIrBlaster = try {
+            irManager?.hasIrEmitter() == true
+        } catch (_: Exception) {
+            false
+        }
         return Arguments.createMap().apply {
             putBoolean("smsRead", hasPerm(Manifest.permission.READ_SMS))
             putBoolean("smsSend", hasPerm(Manifest.permission.SEND_SMS))
@@ -123,9 +157,12 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             putBoolean("accessibility", isAccessibilityEnabled())
             putBoolean("overlay", Settings.canDrawOverlays(reactApplicationContext))
             putBoolean("writeSettings", Settings.System.canWrite(reactApplicationContext))
+            putBoolean("dndAccess", nm.isNotificationPolicyAccessGranted)
             putBoolean("calendar", hasPerm(Manifest.permission.READ_CALENDAR) && hasPerm(Manifest.permission.WRITE_CALENDAR))
             putBoolean("exactAlarms", PlansModule.canExact(reactApplicationContext))
             putBoolean("defaultAssistant", AssistSupport.isDefaultAssistant(reactApplicationContext))
+            putBoolean("batteryUnrestricted", batteryUnrestricted)
+            putBoolean("hasIrBlaster", hasIrBlaster)
         }
     }
 
@@ -170,6 +207,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                     }
                     // Just looking people up by name (no SMS access).
                     "contacts" -> requested.add(Manifest.permission.READ_CONTACTS)
+                    "sms_read" -> requested.add(Manifest.permission.READ_SMS)
                     "phone_calls" -> requested.add(Manifest.permission.CALL_PHONE)
                     "record_audio" -> requested.add(Manifest.permission.RECORD_AUDIO)
                     "calendar" -> {
@@ -205,10 +243,114 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         )
     }
 
+    /**
+     * Launches [intent] inside MainActivity's task when Dex is in front so popping Back
+     * returns directly to Dex (avoiding Android 14+ background activity launch restrictions).
+     * Returns Pair(started, launchedInDexTask).
+     */
+    private fun launchSettingsIntent(intent: Intent): Pair<Boolean, Boolean> {
+        val pm = reactApplicationContext.packageManager
+        try {
+            if (pm.resolveActivity(intent, 0) == null) return Pair(false, false)
+        } catch (_: Exception) {
+            return Pair(false, false)
+        }
+        val act = reactApplicationContext.currentActivity
+        if (act is MainActivity && !act.isFinishing && !act.isDestroyed) {
+            try {
+                act.startActivity(intent)
+                return Pair(true, true)
+            } catch (_: android.content.ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+                // Fall through to NEW_TASK
+            }
+        }
+        return try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            reactApplicationContext.startActivity(intent)
+            Pair(true, false)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Pair(false, false)
+        } catch (_: SecurityException) {
+            Pair(false, false)
+        } catch (_: Exception) {
+            Pair(false, false)
+        }
+    }
+
+    private fun openHotspotSettingsIntent(): Pair<Boolean, Boolean> {
+        // Ask for "hotspot settings" in general first: each maker (vivo,
+        // Samsung, Xiaomi…) points these at its own hotspot page. Only phones
+        // that answer neither get the plain Android pages by name.
+        val candidates = listOf(
+            Intent("com.android.settings.WIFI_TETHER_SETTINGS"),
+            Intent("android.settings.TETHER_SETTINGS"),
+            Intent(Intent.ACTION_MAIN).setClassName(
+                "com.android.settings",
+                "com.android.settings.Settings\$WifiTetherSettingsActivity"
+            ),
+            Intent(Intent.ACTION_MAIN).setClassName(
+                "com.android.settings",
+                "com.android.settings.TetherSettings"
+            ),
+            Intent(Intent.ACTION_MAIN).setClassName(
+                "com.android.settings",
+                "com.android.settings.Settings\$TetherSettingsActivity"
+            ),
+            Intent(Settings.ACTION_WIRELESS_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in candidates) {
+            val res = launchSettingsIntent(intent)
+            if (res.first) return res
+        }
+        return Pair(false, false)
+    }
+
     @ReactMethod
     fun openSystemSetting(target: String, promise: Promise) {
         try {
+            if (target == "hotspot") {
+                val ok = openHotspotSettingsIntent().first
+                if (ok) {
+                    promise.resolve(true)
+                } else {
+                    promise.reject("OPEN_SETTING_ERROR", "Could not open Hotspot settings on this phone")
+                }
+                return
+            }
+            if (target == "oem_autostart") {
+                val pkg = reactApplicationContext.packageName
+                val pm = reactApplicationContext.packageManager
+                val oemCandidates = listOf(
+                    Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")),
+                    Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")),
+                    Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.MainActivity")),
+                    Intent().setComponent(ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.PurviewTabActivity")),
+                    Intent().setComponent(ComponentName("com.samsung.android.lool", "com.samsung.android.sm.ui.battery.BatteryActivity")),
+                    Intent().setComponent(ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")),
+                )
+                for (candidate in oemCandidates) {
+                    if (pm.resolveActivity(candidate, 0) != null && launchSettingsIntent(candidate).first) {
+                        promise.resolve(true)
+                        return
+                    }
+                }
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg"))
+                launchSettingsIntent(fallback)
+                promise.resolve(true)
+                return
+            }
             val intent = when (target) {
+                "battery_optimization" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${reactApplicationContext.packageName}")
+                    )
+                } else {
+                    Intent(Settings.ACTION_SETTINGS)
+                }
                 "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                 "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 "overlay" -> Intent(
@@ -219,6 +361,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                     Settings.ACTION_MANAGE_WRITE_SETTINGS,
                     Uri.parse("package:${reactApplicationContext.packageName}")
                 )
+                "dnd_access" -> Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
                 "default_assistant" -> AssistSupport.assistantSettingsIntent(reactApplicationContext)
                 "exact_alarms" -> if (Build.VERSION.SDK_INT >= 31) {
                     Intent(
@@ -233,13 +376,32 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 }
                 "voice_input" -> Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
                 "speech_languages" -> Intent("com.android.settings.TTS_SETTINGS")
+                "wifi" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                } else {
+                    Intent(Settings.ACTION_WIFI_SETTINGS)
+                }
+                "mobile_data" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                } else {
+                    Intent(Settings.ACTION_DATA_ROAMING_SETTINGS)
+                }
+                "bluetooth" -> Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                "airplane_mode" -> Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS)
+                "battery_saver" -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+                "location" -> Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)
+                "display" -> Intent(Settings.ACTION_DISPLAY_SETTINGS)
+                "sound" -> Intent(Settings.ACTION_SOUND_SETTINGS)
+                "storage" -> Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+                "settings" -> Intent(Settings.ACTION_SETTINGS)
                 else -> Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:${reactApplicationContext.packageName}")
                 )
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            reactApplicationContext.startActivity(intent)
+            val pm = reactApplicationContext.packageManager
+            val resolved = if (pm.resolveActivity(intent, 0) != null) intent else Intent(Settings.ACTION_SETTINGS)
+            launchSettingsIntent(resolved)
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("OPEN_SETTING_ERROR", e.message, e)
@@ -279,6 +441,16 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
 
             val nm = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val dndEnabled = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+            val ringerMode = when (audio.ringerMode) {
+                AudioManager.RINGER_MODE_SILENT -> "silent"
+                AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+                else -> "normal"
+            }
+            val autoRotate = Settings.System.getInt(
+                reactApplicationContext.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                1
+            ) == 1
 
             val am = reactApplicationContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val memInfo = ActivityManager.MemoryInfo()
@@ -295,6 +467,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 putInt("ringVolumePct", ringPct)
                 putInt("brightnessPct", brightnessPct)
                 putBoolean("dndEnabled", dndEnabled)
+                putString("ringerMode", ringerMode)
+                putBoolean("autoRotate", autoRotate)
                 putBoolean("flashlightOn", flashlightOn)
                 putDouble("totalRamBytes", memInfo.totalMem.toDouble())
                 putDouble("availRamBytes", memInfo.availMem.toDouble())
@@ -334,6 +508,341 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             promise.resolve(enabled)
         } catch (e: Exception) {
             promise.reject("FLASHLIGHT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setHotspot(enabled: Boolean, promise: Promise) {
+        val settled = AtomicBoolean(false)
+
+        fun resolveOutcome(
+            toggled: Boolean,
+            opened: Boolean,
+            already: Boolean,
+            method: String,
+            needsAccessibility: Boolean,
+        ) {
+            if (!settled.compareAndSet(false, true)) return
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("enabled", enabled)
+                putBoolean("toggled", toggled)
+                putBoolean("opened", opened)
+                putBoolean("already", already)
+                putString("method", method)
+                putBoolean("needsAccessibility", needsAccessibility)
+            })
+        }
+
+        try {
+            val started = AgentAccessibilityService.toggleHotspot(
+                desiredEnabled = enabled,
+                openSettings = { openHotspotSettingsIntent() },
+            ) { outcome ->
+                if (!outcome.toggled && !outcome.opened) {
+                    if (settled.compareAndSet(false, true)) {
+                        promise.reject("HOTSPOT_ERROR", "Could not open Hotspot settings on this phone")
+                    }
+                } else {
+                    resolveOutcome(
+                        toggled = outcome.toggled,
+                        opened = outcome.opened,
+                        already = outcome.already,
+                        method = outcome.method,
+                        needsAccessibility = false,
+                    )
+                }
+            }
+            if (!started) {
+                val opened = openHotspotSettingsIntent().first
+                if (opened) {
+                    resolveOutcome(
+                        toggled = false,
+                        opened = true,
+                        already = false,
+                        method = "settings",
+                        needsAccessibility = true,
+                    )
+                } else if (settled.compareAndSet(false, true)) {
+                    promise.reject("HOTSPOT_ERROR", "Could not open Hotspot settings on this phone")
+                }
+            }
+        } catch (e: Exception) {
+            if (settled.compareAndSet(false, true)) {
+                promise.reject("HOTSPOT_ERROR", e.message, e)
+            }
+        }
+    }
+
+    private fun ringerModeString(code: Int): String = when (code) {
+        AudioManager.RINGER_MODE_SILENT -> "silent"
+        AudioManager.RINGER_MODE_VIBRATE -> "vibrate"
+        else -> "normal"
+    }
+
+    private fun openDndAccessSettings() {
+        launchSettingsIntent(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+    }
+
+    @ReactMethod
+    fun setRingerMode(mode: String, promise: Promise) {
+        val requested = when (mode.trim().lowercase()) {
+            "silent" -> "silent"
+            "vibrate" -> "vibrate"
+            else -> "normal"
+        }
+        try {
+            val audio = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val nm = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val hasPolicy = nm.isNotificationPolicyAccessGranted
+            val dndActive = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+            val currentlySilent = audio.ringerMode == AudioManager.RINGER_MODE_SILENT
+
+            if (!hasPolicy && (requested == "silent" || currentlySilent || dndActive)) {
+                openDndAccessSettings()
+                promise.resolve(Arguments.createMap().apply {
+                    putString("mode", requested)
+                    putBoolean("applied", false)
+                    putBoolean("needsDndAccess", true)
+                })
+                return
+            }
+
+            when (requested) {
+                "normal" -> {
+                    if (hasPolicy && dndActive) {
+                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
+                    }
+                    audio.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    if (audio.getStreamVolume(AudioManager.STREAM_RING) == 0) {
+                        val ringMax = audio.getStreamMaxVolume(AudioManager.STREAM_RING)
+                        val target = (ringMax * 0.5f).toInt().coerceAtLeast(1)
+                        audio.setStreamVolume(AudioManager.STREAM_RING, target, 0)
+                    }
+                }
+                "vibrate" -> {
+                    audio.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                }
+                "silent" -> {
+                    audio.ringerMode = AudioManager.RINGER_MODE_SILENT
+                }
+            }
+
+            val actualMode = ringerModeString(audio.ringerMode)
+            promise.resolve(Arguments.createMap().apply {
+                putString("mode", actualMode)
+                putBoolean("applied", actualMode == requested)
+                putBoolean("needsDndAccess", false)
+            })
+        } catch (_: SecurityException) {
+            try {
+                openDndAccessSettings()
+            } catch (_: Exception) {
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putString("mode", requested)
+                putBoolean("applied", false)
+                putBoolean("needsDndAccess", true)
+            })
+        } catch (e: Exception) {
+            promise.reject("RINGER_MODE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setDnd(enabled: Boolean, promise: Promise) {
+        try {
+            val nm = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (!nm.isNotificationPolicyAccessGranted) {
+                openDndAccessSettings()
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("enabled", enabled)
+                    putBoolean("applied", false)
+                    putBoolean("needsDndAccess", true)
+                })
+                return
+            }
+            nm.setInterruptionFilter(
+                if (enabled) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                else NotificationManager.INTERRUPTION_FILTER_ALL
+            )
+            val actual = nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("enabled", actual)
+                putBoolean("applied", actual == enabled)
+                putBoolean("needsDndAccess", false)
+            })
+        } catch (_: SecurityException) {
+            try {
+                openDndAccessSettings()
+            } catch (_: Exception) {
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("enabled", enabled)
+                putBoolean("applied", false)
+                putBoolean("needsDndAccess", true)
+            })
+        } catch (e: Exception) {
+            promise.reject("DND_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setAutoRotate(enabled: Boolean, promise: Promise) {
+        try {
+            if (!Settings.System.canWrite(reactApplicationContext)) {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:${reactApplicationContext.packageName}")
+                )
+                launchSettingsIntent(intent)
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("enabled", enabled)
+                    putBoolean("applied", false)
+                    putBoolean("needsWriteSettings", true)
+                })
+                return
+            }
+            Settings.System.putInt(
+                reactApplicationContext.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                if (enabled) 1 else 0
+            )
+            val actual = Settings.System.getInt(
+                reactApplicationContext.contentResolver,
+                Settings.System.ACCELEROMETER_ROTATION,
+                1
+            ) == 1
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("enabled", actual)
+                putBoolean("applied", actual == enabled)
+                putBoolean("needsWriteSettings", false)
+            })
+        } catch (e: Exception) {
+            promise.reject("AUTO_ROTATE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun controlMedia(action: String, promise: Promise) {
+        try {
+            val normalized = action.trim().lowercase()
+            val audio = reactApplicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            when (normalized) {
+                "mute" -> audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+                "unmute" -> audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
+                else -> {
+                    val keyCode = when (normalized) {
+                        "play" -> KeyEvent.KEYCODE_MEDIA_PLAY
+                        "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+                        "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+                        "previous", "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+                        "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+                        else -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    }
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                    audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                }
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putString("action", normalized)
+                putBoolean("ok", true)
+            })
+        } catch (e: Exception) {
+            promise.reject("MEDIA_CONTROL_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openWifiPanel(promise: Promise) {
+        try {
+            val pm = reactApplicationContext.packageManager
+            var usedPanel = false
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val panelIntent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
+                if (pm.resolveActivity(panelIntent, 0) != null) {
+                    usedPanel = true
+                    panelIntent
+                } else {
+                    Intent(Settings.ACTION_WIFI_SETTINGS)
+                }
+            } else {
+                Intent(Settings.ACTION_WIFI_SETTINGS)
+            }
+            launchSettingsIntent(intent)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("mode", if (usedPanel) "panel" else "settings")
+            })
+        } catch (e: Exception) {
+            promise.reject("WIFI_PANEL_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun setBluetooth(enabled: Boolean, promise: Promise) {
+        try {
+            val canRequestEnable = enabled && (
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    hasPerm(Manifest.permission.BLUETOOTH_CONNECT)
+                )
+            if (canRequestEnable) {
+                try {
+                    val promptIntent = Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)
+                    if (launchSettingsIntent(promptIntent).first) {
+                        promise.resolve(Arguments.createMap().apply {
+                            putBoolean("enabled", true)
+                            putString("mode", "prompt")
+                        })
+                        return
+                    }
+                } catch (_: SecurityException) {
+                } catch (_: Exception) {
+                }
+            }
+            val settled = AtomicBoolean(false)
+            val started = AgentAccessibilityService.toggleBluetooth(
+                desiredEnabled = enabled,
+                openSettings = { launchSettingsIntent(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) },
+            ) { outcome ->
+                if (!settled.compareAndSet(false, true)) return@toggleBluetooth
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("enabled", enabled)
+                    putString("mode", "settings")
+                    putBoolean("toggled", outcome.toggled)
+                    putBoolean("already", outcome.already)
+                })
+            }
+            if (!started) {
+                launchSettingsIntent(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                if (settled.compareAndSet(false, true)) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("enabled", enabled)
+                        putString("mode", "settings")
+                    })
+                }
+            }
+        } catch (e: Exception) {
+            promise.reject("BLUETOOTH_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun disableAccessibility(promise: Promise) {
+        try {
+            val wasEnabled = isAccessibilityEnabled()
+            val disabled = AgentAccessibilityService.disableService()
+            UiThreadUtil.runOnUiThread {
+                try {
+                    FloatingBubble.hide()
+                } catch (_: Exception) {
+                }
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("disabled", disabled)
+                putBoolean("wasEnabled", wasEnabled)
+            })
+        } catch (e: Exception) {
+            promise.reject("DISABLE_ACCESSIBILITY_ERROR", e.message, e)
         }
     }
 
@@ -677,6 +1186,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
 
     private fun lookupContactName(phoneNumber: String): String {
         if (!hasPerm(Manifest.permission.READ_CONTACTS) || phoneNumber.isBlank()) return ""
+        // Alphanumeric shortcodes (e.g. AX-HDFCBK, AD-SWIGGY) are never in Contacts; skip slow IPC lookup.
+        if (phoneNumber.count { it.isDigit() } < 5) return ""
         return try {
             val uri = Uri.withAppendedPath(
                 ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
@@ -696,6 +1207,33 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * Post-install cutoff timestamp so Dex only reads SMS received after it was
+     * installed (or first upgraded to this post-install policy), never pre-install history.
+     */
+    private fun smsCutoffMs(): Long {
+        val prefs = reactApplicationContext.getSharedPreferences("dex_sms_policy", Context.MODE_PRIVATE)
+        val saved = prefs.getLong("sms_since_ms", 0L)
+        if (saved > 0L) return saved
+        val cutoff = try {
+            val pm = reactApplicationContext.packageManager
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    reactApplicationContext.packageName,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(reactApplicationContext.packageName, 0)
+            }
+            maxOf(info.firstInstallTime, info.lastUpdateTime)
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+        prefs.edit().putLong("sms_since_ms", cutoff).apply()
+        return cutoff
+    }
+
     @ReactMethod
     fun readSms(limit: Int, senderQuery: String?, promise: Promise) {
         if (!hasPerm(Manifest.permission.READ_SMS)) {
@@ -703,8 +1241,11 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             return
         }
         try {
-            val safeLimit = limit.coerceIn(1, 40)
+            val safeLimit = limit.coerceIn(1, 100)
             val filter = senderQuery?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val filterDigits = filter?.filter { it.isDigit() }?.takeIf { it.length >= 6 }?.takeLast(10)
+            val maxScan = if (filter != null) 2000 else 500
+            val cutoff = smsCutoffMs()
             val arr = Arguments.createArray()
             val nameCache = HashMap<String, String>()
 
@@ -713,13 +1254,14 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 Telephony.Sms.ADDRESS,
                 Telephony.Sms.BODY,
                 Telephony.Sms.DATE,
-                Telephony.Sms.TYPE
+                Telephony.Sms.TYPE,
+                Telephony.Sms.READ
             )
             reactApplicationContext.contentResolver.query(
                 Telephony.Sms.CONTENT_URI,
                 projection,
-                null,
-                null,
+                "${Telephony.Sms.DATE} >= ?",
+                arrayOf(cutoff.toString()),
                 "${Telephony.Sms.DATE} DESC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndex(Telephony.Sms._ID)
@@ -727,19 +1269,23 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 val bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY)
                 val dateCol = cursor.getColumnIndex(Telephony.Sms.DATE)
                 val typeCol = cursor.getColumnIndex(Telephony.Sms.TYPE)
+                val readCol = cursor.getColumnIndex(Telephony.Sms.READ)
 
                 var scanned = 0
-                while (cursor.moveToNext() && arr.size() < safeLimit && scanned < 150) {
+                while (cursor.moveToNext() && arr.size() < safeLimit && scanned < maxScan) {
                     scanned += 1
                     val id = if (idCol >= 0) cursor.getString(idCol).orEmpty() else ""
                     val address = if (addrCol >= 0) cursor.getString(addrCol).orEmpty() else ""
                     val body = if (bodyCol >= 0) cursor.getString(bodyCol).orEmpty() else ""
                     val date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
                     val type = if (typeCol >= 0) cursor.getInt(typeCol) else Telephony.Sms.MESSAGE_TYPE_INBOX
+                    val isRead = if (readCol >= 0) cursor.getInt(readCol) == 1 else true
 
                     val contactName = nameCache.getOrPut(address) { lookupContactName(address) }
                     if (filter != null) {
+                        val addrDigits = if (filterDigits != null) address.filter { it.isDigit() } else ""
                         val matches = address.lowercase().contains(filter) ||
+                            (filterDigits != null && addrDigits.endsWith(filterDigits)) ||
                             contactName.lowercase().contains(filter) ||
                             body.lowercase().contains(filter)
                         if (!matches) continue
@@ -752,6 +1298,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                         putString("body", body)
                         putDouble("timestamp", date.toDouble())
                         putBoolean("isInbox", type == Telephony.Sms.MESSAGE_TYPE_INBOX)
+                        putBoolean("isRead", isRead)
                     })
                 }
             }
@@ -760,6 +1307,410 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             promise.reject("SMS_PERMISSION", "SMS permission denied", e)
         } catch (e: Exception) {
             promise.reject("READ_SMS_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun readSmsSince(sinceMs: Double, maxCount: Int, promise: Promise) {
+        if (!hasPerm(Manifest.permission.READ_SMS)) {
+            promise.reject("SMS_PERMISSION", "Read SMS permission is not granted")
+            return
+        }
+        try {
+            val safeMax = maxCount.coerceIn(1, 2000)
+            val arr = Arguments.createArray()
+            val projection = arrayOf(
+                Telephony.Sms._ID,
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE,
+            )
+            val since = maxOf(sinceMs.toLong().coerceAtLeast(0L), smsCutoffMs())
+            reactApplicationContext.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                projection,
+                "${Telephony.Sms.DATE} >= ?",
+                arrayOf(since.toString()),
+                "${Telephony.Sms.DATE} DESC",
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(Telephony.Sms._ID)
+                val addrCol = cursor.getColumnIndex(Telephony.Sms.ADDRESS)
+                val bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY)
+                val dateCol = cursor.getColumnIndex(Telephony.Sms.DATE)
+                while (cursor.moveToNext() && arr.size() < safeMax) {
+                    val id = if (idCol >= 0) cursor.getString(idCol).orEmpty() else ""
+                    val address = if (addrCol >= 0) cursor.getString(addrCol).orEmpty() else ""
+                    val body = if (bodyCol >= 0) cursor.getString(bodyCol).orEmpty() else ""
+                    val date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                    arr.pushMap(Arguments.createMap().apply {
+                        putString("id", id)
+                        putString("address", address)
+                        putString("contactName", "")
+                        putString("body", body)
+                        putDouble("timestamp", date.toDouble())
+                        putBoolean("isInbox", true)
+                    })
+                }
+            }
+            promise.resolve(arr)
+        } catch (e: SecurityException) {
+            promise.reject("SMS_PERMISSION", "SMS permission denied", e)
+        } catch (e: Exception) {
+            promise.reject("READ_SMS_SINCE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getNowPlaying(promise: Promise) {
+        try {
+            if (!isNotificationListenerEnabled()) {
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("hasSession", false)
+                    putBoolean("playing", false)
+                    putBoolean("needsNotificationAccess", true)
+                })
+                return
+            }
+            promise.resolve(AgentNotificationListenerService.getNowPlaying(reactApplicationContext))
+        } catch (e: Exception) {
+            promise.reject("NOW_PLAYING_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun seekMedia(offsetSeconds: Int, promise: Promise) {
+        try {
+            val ok = isNotificationListenerEnabled() &&
+                AgentNotificationListenerService.seekMedia(reactApplicationContext, offsetSeconds * 1000L)
+            promise.resolve(ok)
+        } catch (e: Exception) {
+            promise.reject("SEEK_MEDIA_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun dismissNotifications(appFilter: String?, promise: Promise) {
+        try {
+            if (!isNotificationListenerEnabled()) {
+                promise.reject("NOTIF_PERMISSION", "Turn on App notifications in Phone access & safety first")
+                return
+            }
+            val dismissed = AgentNotificationListenerService.dismissNotifications(appFilter)
+            promise.resolve(Arguments.createMap().apply {
+                putInt("dismissed", dismissed)
+            })
+        } catch (e: Exception) {
+            promise.reject("DISMISS_NOTIF_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun navigateTo(destination: String, mode: String?, promise: Promise) {
+        val dest = destination.trim()
+        if (dest.isEmpty()) {
+            promise.reject("INVALID_DESTINATION", "Destination cannot be empty")
+            return
+        }
+        try {
+            val (code, label) = when (mode?.trim()?.lowercase()) {
+                "walk", "walking", "w" -> Pair("w", "walking")
+                "bike", "bicycle", "cycling", "b" -> Pair("b", "cycling")
+                "transit", "bus", "train", "r" -> Pair("r", "transit")
+                else -> Pair("d", "driving")
+            }
+            val navIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("google.navigation:q=${Uri.encode(dest)}&mode=$code"),
+            ).apply {
+                setPackage("com.google.android.apps.maps")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val pm = reactApplicationContext.packageManager
+            if (pm.resolveActivity(navIntent, 0) != null) {
+                reactApplicationContext.startActivity(navIntent)
+            } else {
+                val travelMode = when (code) {
+                    "w" -> "walking"
+                    "b" -> "bicycling"
+                    "r" -> "transit"
+                    else -> "driving"
+                }
+                val webIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/maps/dir/?api=1&destination=${Uri.encode(dest)}&travelmode=$travelMode"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                reactApplicationContext.startActivity(webIntent)
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("destination", dest)
+                putString("mode", label)
+            })
+        } catch (e: Exception) {
+            promise.reject("NAVIGATE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun searchMaps(query: String, promise: Promise) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            promise.reject("INVALID_QUERY", "Search query cannot be empty")
+            return
+        }
+        try {
+            val geoIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=${Uri.encode(q)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val pm = reactApplicationContext.packageManager
+            if (pm.resolveActivity(geoIntent, 0) != null) {
+                reactApplicationContext.startActivity(geoIntent)
+            } else {
+                val webIntent = Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://www.google.com/maps/search/?api=1&query=${Uri.encode(q)}"),
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                reactApplicationContext.startActivity(webIntent)
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("query", q)
+            })
+        } catch (e: Exception) {
+            promise.reject("MAPS_SEARCH_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun playMediaQuery(query: String, app: String?, promise: Promise) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            promise.reject("INVALID_MEDIA_QUERY", "Song or video query cannot be empty")
+            return
+        }
+        try {
+            val pm = reactApplicationContext.packageManager
+            val targetApp = app?.trim()?.lowercase().orEmpty()
+            if (targetApp == "youtube") {
+                val ytSearch = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra("query", q)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (pm.resolveActivity(ytSearch, 0) != null) {
+                    reactApplicationContext.startActivity(ytSearch)
+                } else {
+                    reactApplicationContext.startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(q)}"),
+                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                    )
+                }
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("opened", true)
+                    putString("query", q)
+                    putString("app", "YouTube")
+                })
+                return
+            }
+
+            val preferredPkg = when (targetApp) {
+                "spotify" -> "com.spotify.music"
+                "youtube_music", "yt_music", "ytmusic" -> "com.google.android.apps.youtube.music"
+                else -> null
+            }
+
+            fun buildPlayIntent(pkg: String?) = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, q)
+                if (pkg != null) setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+
+            val targeted = preferredPkg?.let { buildPlayIntent(it) }
+            val generic = buildPlayIntent(null)
+            var usedLabel = when (preferredPkg) {
+                "com.spotify.music" -> "Spotify"
+                "com.google.android.apps.youtube.music" -> "YouTube Music"
+                else -> "Music player"
+            }
+
+            if (targeted != null && pm.resolveActivity(targeted, 0) != null) {
+                reactApplicationContext.startActivity(targeted)
+            } else if (pm.resolveActivity(generic, 0) != null) {
+                usedLabel = "Music player"
+                reactApplicationContext.startActivity(generic)
+            } else {
+                val url = if (preferredPkg == "com.spotify.music") {
+                    usedLabel = "Spotify"
+                    "https://open.spotify.com/search/${Uri.encode(q)}"
+                } else {
+                    usedLabel = "YouTube"
+                    "https://www.youtube.com/results?search_query=${Uri.encode(q)}"
+                }
+                reactApplicationContext.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("query", q)
+                putString("app", usedLabel)
+            })
+        } catch (e: Exception) {
+            promise.reject("PLAY_MEDIA_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun composeEmail(to: String, subject: String, body: String, promise: Promise) {
+        try {
+            val cleanTo = to.trim()
+            val mailtoUri = if (cleanTo.isNotEmpty()) {
+                Uri.parse("mailto:${Uri.encode(cleanTo)}")
+            } else {
+                Uri.parse("mailto:")
+            }
+            val intent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+                if (cleanTo.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanTo))
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val pm = reactApplicationContext.packageManager
+            if (pm.resolveActivity(intent, 0) != null) {
+                reactApplicationContext.startActivity(intent)
+            } else {
+                val fallback = Intent(Intent.ACTION_SEND).apply {
+                    type = "message/rfc822"
+                    if (cleanTo.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanTo))
+                    if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                    if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                reactApplicationContext.startActivity(fallback)
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("to", cleanTo)
+                putString("subject", subject)
+            })
+        } catch (e: Exception) {
+            promise.reject("EMAIL_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openTelegramChat(target: String, message: String, promise: Promise) {
+        try {
+            val ctx = reactApplicationContext
+            val raw = target.trim()
+            if (raw.isEmpty()) {
+                promise.reject("INVALID_TARGET", "Telegram username or phone number is empty")
+                return
+            }
+            val isHandle = raw.startsWith("@") || raw.any { it.isLetter() }
+            val pathSegment: String
+            val normalizedTarget: String
+            if (isHandle) {
+                val cleanHandle = raw.removePrefix("@").trim()
+                pathSegment = cleanHandle
+                normalizedTarget = "@$cleanHandle"
+            } else {
+                val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
+                    .firstOrNull { !it.isNullOrBlank() }
+                    ?.uppercase(Locale.ROOT) ?: "US"
+                val e164 = PhoneNumberUtils.formatNumberToE164(raw, region)
+                    ?: if (raw.startsWith("+")) raw else null
+                val digits = e164?.filter { it.isDigit() } ?: ""
+                if (digits.length < 8) {
+                    promise.reject("INVALID_NUMBER", "That doesn't look like a full phone number or @username: $raw")
+                    return
+                }
+                pathSegment = "+$digits"
+                normalizedTarget = "+$digits"
+            }
+
+            val queryPart = if (message.isNotBlank()) "?text=${Uri.encode(message)}" else ""
+            val url = "https://t.me/$pathSegment$queryPart"
+            var openedPkg: String? = null
+            for (pkg in listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram")) {
+                try {
+                    val tgIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (ctx.packageManager.resolveActivity(tgIntent, 0) != null) {
+                        ctx.startActivity(tgIntent)
+                        openedPkg = pkg
+                        break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            if (openedPkg == null) {
+                promise.reject("NO_TELEGRAM", "Telegram isn't installed on this phone")
+                return
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("target", normalizedTarget)
+                putString("app", openedPkg)
+            })
+        } catch (e: Exception) {
+            promise.reject("TELEGRAM_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun insertContact(name: String, phone: String, email: String, promise: Promise) {
+        try {
+            val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+                type = ContactsContract.RawContacts.CONTENT_TYPE
+                if (name.isNotBlank()) putExtra(ContactsContract.Intents.Insert.NAME, name.trim())
+                if (phone.isNotBlank()) putExtra(ContactsContract.Intents.Insert.PHONE, phone.trim())
+                if (email.isNotBlank()) putExtra(ContactsContract.Intents.Insert.EMAIL, email.trim())
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactApplicationContext.startActivity(intent)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("name", name.trim())
+                putString("phone", phone.trim())
+            })
+        } catch (e: Exception) {
+            promise.reject("INSERT_CONTACT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun openClock(target: String, promise: Promise) {
+        try {
+            val normalized = target.trim().lowercase()
+            val action = when (normalized) {
+                "timers", "timer" -> AlarmClock.ACTION_SHOW_TIMERS
+                "dismiss", "dismiss_alarm" -> AlarmClock.ACTION_DISMISS_ALARM
+                else -> AlarmClock.ACTION_SHOW_ALARMS
+            }
+            val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            val pm = reactApplicationContext.packageManager
+            if (pm.resolveActivity(intent, 0) != null) {
+                reactApplicationContext.startActivity(intent)
+            } else {
+                reactApplicationContext.startActivity(
+                    Intent(AlarmClock.ACTION_SHOW_ALARMS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) },
+                )
+            }
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("opened", true)
+                putString("target", normalized.ifEmpty { "alarms" })
+            })
+        } catch (e: Exception) {
+            promise.reject("OPEN_CLOCK_ERROR", e.message, e)
         }
     }
 
@@ -1082,6 +2033,158 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 promise.resolve(true)
             } catch (e: Exception) {
                 promise.reject("STT_STOP_ERROR", e.message, e)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Built-in IR Blaster (iQOO 15R) & Find My Phone Ring
+    // -------------------------------------------------------------------------
+
+    @ReactMethod
+    fun hasIrBlaster(promise: Promise) {
+        try {
+            val ir = reactApplicationContext.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+            val hasEmitter = ir?.hasIrEmitter() == true
+            val result = Arguments.createMap().apply {
+                putBoolean("hasEmitter", hasEmitter)
+                if (hasEmitter) {
+                    val ranges = ir?.carrierFrequencies
+                    if (ranges != null && ranges.isNotEmpty()) {
+                        putInt("minFreq", ranges.minOf { it.minFrequency })
+                        putInt("maxFreq", ranges.maxOf { it.maxFrequency })
+                    }
+                }
+                putArray("supportedTvBrands", Arguments.fromList(IrCodes.supportedBrands("tv")))
+                putArray("supportedAcBrands", Arguments.fromList(IrCodes.supportedBrands("ac")))
+            }
+            promise.resolve(result)
+        } catch (e: Exception) {
+            promise.reject("IR_CHECK_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun sendIrCommand(deviceType: String, brand: String, action: String, promise: Promise) {
+        try {
+            val ir = reactApplicationContext.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+            if (ir == null || !ir.hasIrEmitter()) {
+                promise.reject("NO_IR_BLASTER", "This device does not have an IR blaster.")
+                return
+            }
+            val pattern = IrCodes.resolve(deviceType, brand, action)
+            if (pattern == null) {
+                val brands = IrCodes.supportedBrands(deviceType).joinToString(", ")
+                promise.reject(
+                    "IR_UNSUPPORTED",
+                    "Unsupported IR command ($deviceType / $brand / $action). Supported brands: $brands"
+                )
+                return
+            }
+            ir.transmit(pattern.carrierHz, pattern.pattern)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("label", pattern.label)
+                putInt("carrierHz", pattern.carrierHz)
+                putInt("pulses", pattern.pattern.size)
+            })
+        } catch (e: Exception) {
+            promise.reject("IR_TRANSMIT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun sendRawIr(carrierHz: Int, patternArray: ReadableArray, promise: Promise) {
+        try {
+            val ir = reactApplicationContext.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
+            if (ir == null || !ir.hasIrEmitter()) {
+                promise.reject("NO_IR_BLASTER", "This device does not have an IR blaster.")
+                return
+            }
+            if (carrierHz < 15000 || carrierHz > 100000) {
+                promise.reject("IR_INVALID_FREQ", "Carrier frequency must be between 15000 and 100000 Hz.")
+                return
+            }
+            val len = patternArray.size()
+            if (len < 4 || len % 2 != 0) {
+                promise.reject("IR_INVALID_PATTERN", "IR pattern must be an even list of >= 4 microsecond durations.")
+                return
+            }
+            val pattern = IntArray(len) { idx ->
+                val v = patternArray.getInt(idx)
+                if (v <= 0) {
+                    promise.reject("IR_INVALID_PULSE", "All IR durations must be positive microseconds.")
+                    return
+                }
+                v
+            }
+            ir.transmit(carrierHz, pattern)
+            promise.resolve(Arguments.createMap().apply {
+                putBoolean("ok", true)
+                putString("label", "Raw ${carrierHz}Hz (${pattern.size} pulses)")
+                putInt("carrierHz", carrierHz)
+                putInt("pulses", pattern.size)
+            })
+        } catch (e: Exception) {
+            promise.reject("IR_RAW_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun ringDevice(durationSeconds: Int, stop: Boolean, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            try {
+                ringStopRunnable?.let { ringHandler.removeCallbacks(it) }
+                ringStopRunnable = null
+                activeRingtone?.stop()
+                activeRingtone = null
+
+                if (stop) {
+                    promise.resolve(Arguments.createMap().apply {
+                        putBoolean("ringing", false)
+                        putInt("durationSeconds", 0)
+                    })
+                    return@runOnUiThread
+                }
+
+                val ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val ringtone = RingtoneManager.getRingtone(reactApplicationContext, ringUri)
+                if (ringtone == null) {
+                    promise.reject("RING_ERROR", "No default alarm or ringtone available on this device.")
+                    return@runOnUiThread
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    ringtone.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    ringtone.isLooping = true
+                }
+                ringtone.play()
+                activeRingtone = ringtone
+
+                val clampedSec = durationSeconds.coerceIn(1, 20)
+                val stopper = Runnable {
+                    try {
+                        activeRingtone?.stop()
+                        activeRingtone = null
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+                }
+                ringStopRunnable = stopper
+                ringHandler.postDelayed(stopper, clampedSec * 1000L)
+
+                promise.resolve(Arguments.createMap().apply {
+                    putBoolean("ringing", true)
+                    putInt("durationSeconds", clampedSec)
+                })
+            } catch (e: Exception) {
+                promise.reject("RING_ERROR", e.message, e)
             }
         }
     }

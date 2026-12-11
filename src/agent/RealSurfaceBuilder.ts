@@ -2,10 +2,12 @@ import type { A2UIComponentNode, A2UIMessage } from '../a2ui/types';
 import type {
   CapturedNotificationInfo,
   NativeDeviceStatus,
+  NowPlayingInfo,
   ScreenTextInfo,
   SmsMessageInfo,
   UiElementInfo,
 } from '../native/DeviceAgent';
+import { formatMoney, type ExpenseSummary } from './OtpAndExpenses';
 
 function mapAppIcon(appName: string): string {
   const lower = appName.toLowerCase();
@@ -66,7 +68,7 @@ export function buildRealInboxSurface(
     },
   );
 
-  notifications.slice(0, 4).forEach((n, idx) => {
+  notifications.slice(0, 5).forEach((n, idx) => {
     const id = `notif_${idx}`;
     childrenIds.push(id);
     components.push({
@@ -94,7 +96,8 @@ export function buildRealInboxSurface(
     });
   });
 
-  smsMessages.slice(0, 3).forEach((s, idx) => {
+  const maxSms = notifications.length === 0 ? 8 : 5;
+  smsMessages.slice(0, maxSms).forEach((s, idx) => {
     const id = `sms_${idx}`;
     const sender = s.contactName || s.address || 'SMS';
     childrenIds.push(id);
@@ -272,8 +275,7 @@ export function buildRealMessageDraftSurface(
             id: 'channel_chips',
             component: 'ChipGroup',
             label: 'Channel',
-            options:
-              params.channel === 'Telegram' ? ['SMS', 'WhatsApp', 'Telegram'] : ['SMS', 'WhatsApp'],
+            options: ['SMS', 'WhatsApp', 'Telegram'],
             bindPath: '/draft/channel',
           },
           {
@@ -349,6 +351,7 @@ export function buildRealDeviceControlSurface(
             mediaVolume: status.mediaVolumePct,
             brightness: status.brightnessPct,
             flashlight: status.flashlightOn,
+            dnd: status.dndEnabled,
           },
         },
       },
@@ -371,6 +374,7 @@ export function buildRealDeviceControlSurface(
               'bright_slider',
               'div_2',
               'toggle_torch',
+              'toggle_dnd',
               'apply_btn',
             ],
           },
@@ -450,6 +454,13 @@ export function buildRealDeviceControlSurface(
             bindPath: '/controls/flashlight',
           },
           {
+            id: 'toggle_dnd',
+            component: 'Toggle',
+            label: 'Do Not Disturb',
+            subtitle: 'Silence incoming alerts',
+            bindPath: '/controls/dnd',
+          },
+          {
             id: 'apply_btn',
             component: 'Button',
             label: 'Apply Settings',
@@ -460,6 +471,7 @@ export function buildRealDeviceControlSurface(
                 mediaVolume: '@path:/controls/mediaVolume',
                 brightness: '@path:/controls/brightness',
                 flashlight: '@path:/controls/flashlight',
+                dnd: '@path:/controls/dnd',
               },
             },
           },
@@ -802,6 +814,236 @@ export function buildRealCallConfirmationSurface(
                 phoneNumber: '@path:/draft/phoneNumber',
               },
             },
+          },
+        ],
+      },
+    },
+  ];
+}
+
+export function buildExpenseSummarySurface(
+  surfaceId: string,
+  summary: ExpenseSummary,
+): A2UIMessage[] {
+  const children: string[] = ['top_row', 'stats_row'];
+  const components: A2UIComponentNode[] = [
+    {
+      id: 'top_row',
+      component: 'Row',
+      justify: 'between',
+      children: ['title', 'badge'],
+    },
+    {
+      id: 'title',
+      component: 'Text',
+      variant: 'title',
+      text: 'Spend Summary',
+    },
+    {
+      id: 'badge',
+      component: 'Badge',
+      label: summary.periodLabel,
+      tone: 'default',
+    },
+    {
+      id: 'stats_row',
+      component: 'Row',
+      gap: 8,
+      children: ['stat_spent', 'stat_credit'],
+    },
+    {
+      id: 'stat_spent',
+      component: 'Stat',
+      label: 'TOTAL SPENT',
+      value: formatMoney(summary.totalSpent, summary.currency),
+      sublabel: `${summary.debitCount} ${summary.debitCount === 1 ? 'debit' : 'debits'}`,
+    },
+    {
+      id: 'stat_credit',
+      component: 'Stat',
+      label: 'CREDITED',
+      value: formatMoney(summary.totalCredited, summary.currency),
+      sublabel: `${summary.creditCount} ${summary.creditCount === 1 ? 'credit' : 'credits'}`,
+    },
+  ];
+
+  if (summary.byCategory.length > 0) {
+    children.push('div_cats');
+    components.push({ id: 'div_cats', component: 'Divider' });
+    summary.byCategory.slice(0, 4).forEach((cat, idx) => {
+      const id = `cat_${idx}`;
+      children.push(id);
+      components.push({
+        id,
+        component: 'ProgressBar',
+        label: cat.category,
+        value: cat.pct,
+        valueLabel: `${formatMoney(cat.amount, summary.currency)} (${cat.pct}%)`,
+        tone: idx === 0 ? 'warning' : 'default',
+      });
+    });
+  }
+
+  if (summary.recent.length > 0) {
+    children.push('div_tx');
+    components.push({ id: 'div_tx', component: 'Divider' });
+    summary.recent.slice(0, 6).forEach((tx, idx) => {
+      const id = `tx_${idx}`;
+      children.push(id);
+      const sign = tx.kind === 'debit' ? '−' : '+';
+      components.push({
+        id,
+        component: 'ListItem',
+        icon: tx.kind === 'debit' ? '↗' : '↙',
+        title: `${tx.merchant} · ${sign}${formatMoney(tx.amount, tx.currency)}`,
+        subtitle: tx.category,
+        // Not the user's spending (own transfer, family card, refund…).
+        actionLabel: 'Not mine',
+        action: {
+          name: 'expense_exclude',
+          payload: {
+            id: tx.id,
+            merchant: tx.merchant,
+            amount: formatMoney(tx.amount, tx.currency),
+            period: summary.period,
+          },
+        },
+      });
+    });
+  }
+
+  const hidden = summary.hidden ?? [];
+  if (hidden.length > 0) {
+    const hiddenTotal = hidden.reduce((acc, t) => acc + (t.kind === 'debit' ? t.amount : 0), 0);
+    children.push('hidden_row');
+    components.push(
+      {
+        id: 'hidden_row',
+        component: 'Row',
+        justify: 'between',
+        gap: 8,
+        children: ['hidden_text', 'hidden_btn'],
+      },
+      {
+        id: 'hidden_text',
+        component: 'Text',
+        variant: 'caption',
+        tone: 'secondary',
+        text: `${hidden.length} marked not mine${hiddenTotal > 0 ? ` (${formatMoney(hiddenTotal, summary.currency)})` : ''}`,
+      },
+      {
+        id: 'hidden_btn',
+        component: 'Button',
+        label: 'Show again',
+        variant: 'secondary',
+        action: {
+          name: 'expense_restore',
+          payload: { ids: hidden.map(t => t.id), period: summary.period },
+        },
+      },
+    );
+  }
+
+  components.unshift({
+    id: 'root',
+    component: 'Card',
+    tone: 'default',
+    children,
+  });
+
+  return [
+    { createSurface: { surfaceId, rootId: 'root' } },
+    { updateDataModel: { surfaceId, path: '/', value: { totalSpent: summary.totalSpent } } },
+    { updateComponents: { surfaceId, rootId: 'root', components } },
+  ];
+}
+
+export function buildNowPlayingSurface(
+  surfaceId: string,
+  info: NowPlayingInfo,
+): A2UIMessage[] {
+  const artistLine = [info.artist, info.album].filter(Boolean).join(' · ') || 'Media playback';
+  return [
+    { createSurface: { surfaceId, rootId: 'root' } },
+    {
+      updateDataModel: {
+        surfaceId,
+        path: '/',
+        value: { status: info.playing ? 'Playing' : 'Paused' },
+      },
+    },
+    {
+      updateComponents: {
+        surfaceId,
+        rootId: 'root',
+        components: [
+          {
+            id: 'root',
+            component: 'Card',
+            tone: 'default',
+            children: ['top_row', 'track_title', 'artist_sub', 'btn_row'],
+          },
+          {
+            id: 'top_row',
+            component: 'Row',
+            justify: 'between',
+            children: ['app_label', 'status_badge'],
+          },
+          {
+            id: 'app_label',
+            component: 'Text',
+            variant: 'caption',
+            tone: 'muted',
+            text: (info.appName || 'NOW PLAYING').toUpperCase(),
+          },
+          {
+            id: 'status_badge',
+            component: 'Badge',
+            label: '@path:/status',
+            tone: info.playing ? 'success' : 'default',
+          },
+          {
+            id: 'track_title',
+            component: 'Text',
+            variant: 'title',
+            text: info.title || 'Active media session',
+          },
+          {
+            id: 'artist_sub',
+            component: 'Text',
+            variant: 'body',
+            tone: 'secondary',
+            text: artistLine,
+          },
+          {
+            id: 'btn_row',
+            component: 'Row',
+            gap: 8,
+            children: ['prev_btn', 'toggle_btn', 'next_btn'],
+          },
+          {
+            id: 'prev_btn',
+            component: 'Button',
+            label: 'Prev',
+            variant: 'secondary',
+            flex: true,
+            action: { name: 'media_transport', payload: { action: 'previous' } },
+          },
+          {
+            id: 'toggle_btn',
+            component: 'Button',
+            label: info.playing ? 'Pause' : 'Play',
+            variant: 'primary',
+            flex: true,
+            action: { name: 'media_transport', payload: { action: 'toggle' } },
+          },
+          {
+            id: 'next_btn',
+            component: 'Button',
+            label: 'Next',
+            variant: 'secondary',
+            flex: true,
+            action: { name: 'media_transport', payload: { action: 'next' } },
           },
         ],
       },

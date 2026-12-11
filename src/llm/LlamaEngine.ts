@@ -192,8 +192,12 @@ class LocalLlamaEngine implements LlamaEngineInterface {
       {
         model: modelPath,
         n_ctx: config.contextLength,
+        n_batch: 512,
         n_threads: config.threads,
         n_gpu_layers: config.gpuOffload ? 99 : 0,
+        // Flash attention speeds up CPU prefill/attention; keep off on OpenCL GPU
+        // because llama.rn disables prompt state checkpoints with OpenCL + flash_attn.
+        flash_attn_type: config.gpuOffload ? 'off' : 'auto',
         use_mmap: true,
         use_progress_callback: Boolean(onProgress),
         // Pictures take fixed places in the context; shifting would break them.

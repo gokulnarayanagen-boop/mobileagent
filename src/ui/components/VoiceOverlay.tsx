@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   Animated,
+  AppState,
   Easing,
   Modal,
   ScrollView,
@@ -20,22 +21,27 @@ import {
   Settings2,
   X,
 } from 'lucide-react-native';
-import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { VoiceSettings } from '../../types/ui';
 import {
-  speak,
+  createStreamingSpeaker,
+  speakableText,
   startListening,
+  type ListenErrorKind,
   type ListenSession,
+  type StreamingSpeaker,
 } from '../../voice/VoiceService';
 import { colors, palette } from '../theme';
+import { DeviceAgent } from '../../native/DeviceAgent';
 
 interface VoiceOverlayProps {
   visible: boolean;
   voiceSettings: VoiceSettings;
   onClose: () => void;
-  onSubmitPrompt: (prompt: string) => void;
+  onSubmitPrompt: (prompt: string) => boolean | void;
   onOpenVoiceSettings: () => void;
+  onStopAgent?: () => void;
   lastReply: { id: string; text: string; done: boolean; hasCard: boolean } | null;
   agentBusy: boolean;
   /** "Qwen2.5-3B-Instruct", or null in Basic mode. */
@@ -65,6 +71,7 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   onClose,
   onSubmitPrompt,
   onOpenVoiceSettings,
+  onStopAgent,
   lastReply,
   agentBusy,
   modelName,
@@ -77,12 +84,22 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   const [transcript, setTranscript] = useState('');
   const [youSaid, setYouSaid] = useState('');
   const [errorText, setErrorText] = useState('');
+  const [errorKind, setErrorKind] = useState<ListenErrorKind>('unknown');
   const [spoken, setSpoken] = useState('');
   const [spokenEnd, setSpokenEnd] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [volumeOff, setVolumeOff] = useState(false);
+  const [showReplyCard, setShowReplyCard] = useState(false);
+  const [appActive, setAppActive] = useState(AppState.currentState === 'active');
+  const captionRef = useRef<ScrollView | null>(null);
+  const captionHeight = useRef(0);
 
   const sessionRef = useRef<ListenSession | null>(null);
-  const speakRef = useRef<{ stop: () => void } | null>(null);
+  /** Set below: makes any running listen stale. */
+  const listenGenBump = useRef<() => void>(() => {});
+  const streamSpeakerRef = useRef<StreamingSpeaker | null>(null);
+  const streamingTurnIdRef = useRef<string | null>(null);
+  const streamPreviewRef = useRef('');
   const awaitingReplyRef = useRef<string | null>(null);
   const visibleRef = useRef(visible);
   const level = useRef(new Animated.Value(0)).current;
@@ -91,126 +108,350 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   settingsRef.current = voiceSettings;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const agentBusyRef = useRef(agentBusy);
+  agentBusyRef.current = agentBusy;
+
+  const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const thinkingWatchRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (autoListenTimerRef.current) {
+      clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+    if (thinkingWatchRef.current) {
+      clearTimeout(thinkingWatchRef.current);
+      thinkingWatchRef.current = null;
+    }
+  }, []);
 
   const stopAll = useCallback(() => {
+    clearTimers();
+    listenGenBump.current();
     sessionRef.current?.cancel();
     sessionRef.current = null;
-    speakRef.current?.stop();
-    speakRef.current = null;
-  }, []);
+    streamSpeakerRef.current?.stop();
+    streamSpeakerRef.current = null;
+    streamingTurnIdRef.current = null;
+  }, [clearTimers]);
+
+  // The chat screen passes a new function on every redraw; keep one stable
+  // submit so listening isn't restarted while the model writes.
+  const onSubmitRef = useRef(onSubmitPrompt);
+  onSubmitRef.current = onSubmitPrompt;
+  // The reply on screen when a question is asked is the OLD answer; for a
+  // moment it still looks like the latest one, so never speak that one again.
+  const lastReplyRef = useRef(lastReply);
+  lastReplyRef.current = lastReply;
+  const staleReplyIdRef = useRef<string | null>(null);
 
   const submit = useCallback(
     (text: string) => {
       const clean = text.trim();
       if (!clean) return;
-      sessionRef.current = null;
+      stopAll();
+      setShowReplyCard(false);
       setYouSaid(clean);
       setTranscript('');
-      setPhase('thinking');
+      setSpoken('');
+      setSpokenEnd(0);
+      streamPreviewRef.current = '';
+      staleReplyIdRef.current = lastReplyRef.current?.id ?? null;
       awaitingReplyRef.current = 'pending';
-      onSubmitPrompt(clean);
+      setPhase('thinking');
+      const accepted = onSubmitRef.current(clean);
+      if (accepted === false) {
+        awaitingReplyRef.current = null;
+        setPhase('paused');
+      }
     },
-    [onSubmitPrompt],
+    [stopAll],
   );
 
-  const listen = useCallback(async () => {
-    stopAll();
-    setErrorText('');
-    setTranscript('');
-    setSpoken('');
-    setSpokenEnd(0);
-    setPhase('starting');
-    const session = await startListening(settingsRef.current, {
-      onState: s => {
-        if (!visibleRef.current) return;
-        if (s === 'listening') setPhase('listening');
-        else if (s === 'transcribing') setPhase('transcribing');
-      },
-      onLevel: lv => {
-        Animated.timing(level, {
-          toValue: lv,
-          duration: 90,
-          useNativeDriver: true,
-        }).start();
-      },
-      onPartial: t => visibleRef.current && setTranscript(t),
-      onFinal: t => {
-        if (!visibleRef.current) return;
-        setTranscript(t);
-        if (settingsRef.current.sendOnPause) {
-          submit(t);
-        } else {
-          setPhase('review');
-        }
-      },
-      onError: msg => {
-        if (!visibleRef.current) return;
-        setErrorText(msg);
-        setPhase('error');
-      },
-    });
-    if (!visibleRef.current) {
-      session.cancel();
-      return;
-    }
-    sessionRef.current = session;
-  }, [level, stopAll, submit]);
+  // Each listen gets a number; anything from an older one is ignored, so two
+  // sessions can never run (or send) at the same time.
+  const listenGen = useRef(0);
+  // Android's offline recognizer stops if nobody speaks within ~5 s. In a
+  // conversation people pause longer than that, so quietly start again,
+  // for about 30 s, before pausing.
+  const silentRestarts = useRef(0);
+  const MAX_SILENT_RESTARTS = 6;
+  listenGenBump.current = () => {
+    listenGen.current += 1;
+  };
 
-  // Open / close
+  const listen = useCallback(
+    async (byUser = false, keepCard = false) => {
+      // While Dex is working on an answer the mic stays off, unless the user
+      // taps the orb or mic themselves.
+      if (!byUser && (awaitingReplyRef.current === 'pending' || agentBusyRef.current)) {
+        return;
+      }
+      stopAll();
+      if (!keepCard) {
+        setShowReplyCard(false);
+      }
+      const gen = ++listenGen.current;
+      const live = () => visibleRef.current && gen === listenGen.current;
+      setErrorText('');
+      setErrorKind('unknown');
+      setTranscript('');
+      setSpoken('');
+      setSpokenEnd(0);
+      setPhase('starting');
+      const session = await startListening(settingsRef.current, {
+        onState: s => {
+          if (!live()) return;
+          if (s === 'listening') setPhase('listening');
+          else if (s === 'transcribing') setPhase('transcribing');
+        },
+        onLevel: lv => {
+          if (!live()) return;
+          Animated.timing(level, {
+            toValue: lv,
+            duration: 90,
+            useNativeDriver: true,
+          }).start();
+        },
+        onPartial: t => {
+          if (!live()) return;
+          silentRestarts.current = 0;
+          setTranscript(t);
+        },
+        onFinal: t => {
+          if (!live()) return;
+          silentRestarts.current = 0;
+          setTranscript(t);
+          if (settingsRef.current.sendOnPause) {
+            submit(t);
+          } else {
+            setPhase('review');
+          }
+        },
+        onError: (msg, kind = 'unknown') => {
+          if (!live()) return;
+          if (kind === 'no_speech') {
+            if (silentRestarts.current < MAX_SILENT_RESTARTS) {
+              silentRestarts.current += 1;
+              restartTimerRef.current = setTimeout(() => {
+                restartTimerRef.current = null;
+                if (live() && AppState.currentState === 'active') {
+                  listenRef.current(false, keepCard);
+                }
+              }, 250);
+            } else {
+              silentRestarts.current = 0;
+              setPhase('paused');
+            }
+            return;
+          }
+          silentRestarts.current = 0;
+          setErrorKind(kind);
+          setErrorText(msg);
+          setPhase('error');
+        },
+      });
+      if (!live()) {
+        session.cancel();
+        return;
+      }
+      sessionRef.current = session;
+    },
+    [level, stopAll, submit],
+  );
+
+  // Open / close: only when visibility changes, never on a redraw.
+  const listenRef = useRef(listen);
+  listenRef.current = listen;
   useEffect(() => {
     visibleRef.current = visible;
     if (visible) {
       setYouSaid('');
       setMuted(false);
+      setShowReplyCard(false);
+      silentRestarts.current = 0;
+      staleReplyIdRef.current = lastReplyRef.current?.id ?? null;
       awaitingReplyRef.current = null;
-      listen();
+      listenRef.current(false, false);
+      // Dex speaks at media volume: say so if it's at zero.
+      DeviceAgent.getDeviceStatus()
+        .then(st => setVolumeOff(typeof st.mediaVolumePct === 'number' && st.mediaVolumePct === 0))
+        .catch(() => setVolumeOff(false));
     } else {
       stopAll();
       awaitingReplyRef.current = null;
+      setShowReplyCard(false);
     }
-    return () => {
-      if (!visible) stopAll();
-    };
-  }, [listen, stopAll, visible]);
+  }, [stopAll, visible]);
 
   useEffect(() => () => stopAll(), [stopAll]);
 
-  // Speak the reply once the agent finishes.
+  // Pause mic/TTS if the user leaves the app (e.g. a voice command opened Phone/Maps/Settings).
+  useEffect(() => {
+    if (!visible) return;
+    setAppActive(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', nextState => {
+      setAppActive(nextState === 'active');
+      if (nextState !== 'active') {
+        stopAll();
+        setPhase(p => {
+          if (p === 'listening' || p === 'starting' || p === 'transcribing') return 'paused';
+          if (p === 'speaking') return 'replied';
+          return p;
+        });
+      }
+    });
+    return () => sub.remove();
+  }, [stopAll, visible]);
+
+  // Keep VoiceOverlay synced when a card tap or external trigger starts an agent turn.
+  useEffect(() => {
+    if (!visible || !agentBusy) return;
+    if (awaitingReplyRef.current !== 'pending') {
+      staleReplyIdRef.current = awaitingReplyRef.current ?? lastReplyRef.current?.id ?? null;
+      awaitingReplyRef.current = 'pending';
+      stopAll();
+      setShowReplyCard(false);
+      setPhase('thinking');
+    }
+  }, [agentBusy, stopAll, visible]);
+
+  // Recover gracefully if 'thinking' finishes without producing a new reply (e.g. local action).
+  useEffect(() => {
+    if (!visible || phase !== 'thinking' || agentBusy || awaitingReplyRef.current !== 'pending') {
+      if (thinkingWatchRef.current) {
+        clearTimeout(thinkingWatchRef.current);
+        thinkingWatchRef.current = null;
+      }
+      return;
+    }
+    thinkingWatchRef.current = setTimeout(() => {
+      thinkingWatchRef.current = null;
+      if (visibleRef.current && awaitingReplyRef.current === 'pending' && !agentBusyRef.current) {
+        awaitingReplyRef.current = null;
+        setPhase('paused');
+      }
+    }, 1500);
+    return () => {
+      if (thinkingWatchRef.current) {
+        clearTimeout(thinkingWatchRef.current);
+        thinkingWatchRef.current = null;
+      }
+    };
+  }, [agentBusy, lastReply, phase, visible]);
+
+  // Stream captions live and speak sentence-by-sentence as the reply arrives.
   useEffect(() => {
     if (!visible || !awaitingReplyRef.current || !lastReply) return;
-    if (!lastReply.done || agentBusy) return;
     if (awaitingReplyRef.current === lastReply.id) return;
-    awaitingReplyRef.current = lastReply.id;
-    const text = lastReply.text.trim();
-    const shouldSpeak =
-      voiceSettings.readRepliesAloud && !mutedRef.current && text.length > 0;
+    if (lastReply.id === staleReplyIdRef.current) return;
+
+    const replyId = lastReply.id;
+    const raw = lastReply.text;
+    const cleanPreview = speakableText(raw);
+    const isFinished = lastReply.done && !agentBusy;
+    streamPreviewRef.current = cleanPreview;
+
+    if (cleanPreview.length > 0) {
+      setSpoken(cleanPreview);
+    }
+
+    const shouldSpeak = voiceSettings.readRepliesAloud && !mutedRef.current;
     if (!shouldSpeak) {
-      setSpoken(text || 'Done. Take a look in the chat.');
-      setSpokenEnd(text.length);
+      if (isFinished) {
+        awaitingReplyRef.current = replyId;
+        setShowReplyCard(lastReply.hasCard);
+        const fallback = raw.trim() || 'Done. Take a look in the chat.';
+        setSpoken(fallback);
+        setSpokenEnd(fallback.length);
+        setPhase('replied');
+      }
+      return;
+    }
+
+    if (!appActive) {
+      return;
+    }
+
+    if (isFinished && !cleanPreview) {
+      awaitingReplyRef.current = replyId;
+      setShowReplyCard(lastReply.hasCard);
+      const fallback = 'Done. Take a look in the chat.';
+      setSpoken(fallback);
+      setSpokenEnd(fallback.length);
       setPhase('replied');
       return;
     }
-    const handle = speak(text, voiceSettings, {
-      onRange: (_start, end) => setSpokenEnd(end),
-      onDone: interrupted => {
-        speakRef.current = null;
-        if (!visibleRef.current) return;
-        setSpokenEnd(Number.MAX_SAFE_INTEGER);
-        // Keep the conversation going: listen again after a reply.
-        if (!interrupted) {
-          setTimeout(() => {
-            if (visibleRef.current && awaitingReplyRef.current) listen();
-          }, 450);
-        } else {
-          setPhase('replied');
-        }
-      },
-    });
-    speakRef.current = handle;
-    setSpoken(handle.spoken);
-    setSpokenEnd(0);
-    setPhase('speaking');
-  }, [agentBusy, lastReply, listen, visible, voiceSettings]);
+
+    if (!cleanPreview) {
+      return;
+    }
+
+    if (streamingTurnIdRef.current !== replyId) {
+      // Never let TTS speak while the mic is active or scheduled to restart.
+      if (restartTimerRef.current) {
+        clearTimeout(restartTimerRef.current);
+        restartTimerRef.current = null;
+      }
+      listenGenBump.current();
+      sessionRef.current?.cancel();
+      sessionRef.current = null;
+      streamSpeakerRef.current?.stop();
+      streamSpeakerRef.current = null;
+
+      setSpokenEnd(0);
+      streamingTurnIdRef.current = replyId;
+      streamSpeakerRef.current = createStreamingSpeaker(voiceSettings, {
+        onStart: () => {
+          if (visibleRef.current) {
+            setPhase('speaking');
+          }
+        },
+        onUpdate: (spokenText, end) => {
+          if (!visibleRef.current) return;
+          const preview = streamPreviewRef.current;
+          setSpoken(preview.length >= spokenText.length ? preview : spokenText);
+          setSpokenEnd(end);
+        },
+        onDone: interrupted => {
+          streamSpeakerRef.current = null;
+          streamingTurnIdRef.current = null;
+          if (!visibleRef.current) return;
+          setSpokenEnd(Number.MAX_SAFE_INTEGER);
+          // Keep the conversation going: listen again after a reply.
+          if (!interrupted) {
+            autoListenTimerRef.current = setTimeout(() => {
+              autoListenTimerRef.current = null;
+              if (
+                visibleRef.current &&
+                AppState.currentState === 'active' &&
+                awaitingReplyRef.current === replyId
+              ) {
+                listenRef.current(false, true);
+              }
+            }, 280);
+          } else {
+            // Stopped by a tap: if that tap already started listening, stay there.
+            setPhase(p => (p === 'speaking' ? 'replied' : p));
+          }
+        },
+      });
+    }
+
+    if (isFinished) {
+      awaitingReplyRef.current = replyId;
+      setShowReplyCard(lastReply.hasCard);
+      setPhase('speaking');
+      streamSpeakerRef.current?.finish(raw);
+    } else {
+      streamSpeakerRef.current?.push(raw);
+    }
+  }, [agentBusy, appActive, lastReply, visible, voiceSettings]);
 
   // Gentle equalizer while listening/speaking
   useEffect(() => {
@@ -248,55 +489,83 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
     return () => loop.stop();
   }, [busy, spin]);
 
+  // Keep the words being spoken in view on long answers.
+  useEffect(() => {
+    if (!spoken || !captionRef.current) return;
+    const share = Math.min(1, spokenEnd / Math.max(1, spoken.length));
+    const y = Math.max(0, share * captionHeight.current - 140);
+    captionRef.current.scrollTo({ y, animated: true });
+  }, [spoken, spokenEnd]);
 
-  const close = () => {
+  /** Close overlay without cancelling an already-running answer (e.g. Switch to typing). */
+  const dismiss = () => {
     stopAll();
+    onClose();
+  };
+
+  /** Red End button: stops voice and also halts any in-flight turn. */
+  const endSession = () => {
+    stopAll();
+    if (agentBusy) onStopAgent?.();
     onClose();
   };
 
   /** The orb: send now while listening, interrupt while speaking, else talk. */
   const orbAction = () => {
+    silentRestarts.current = 0;
     switch (phase) {
       case 'listening':
-      case 'starting':
         sessionRef.current?.finish();
         break;
+      case 'starting':
+      case 'thinking':
+      case 'transcribing':
+        break;
       case 'speaking':
-        speakRef.current?.stop();
-        speakRef.current = null;
-        listen();
+        awaitingReplyRef.current = lastReplyRef.current?.id ?? null;
+        streamSpeakerRef.current?.stop();
+        streamSpeakerRef.current = null;
+        streamingTurnIdRef.current = null;
+        if (agentBusyRef.current) onStopAgent?.();
+        listen(true, showReplyCard);
         break;
       case 'review':
         submit(transcript);
         break;
-      case 'thinking':
-      case 'transcribing':
-        break;
       default:
-        listen();
+        listen(true, showReplyCard);
     }
   };
 
   /** Left button: pause the answer while speaking; otherwise mic off / on. */
   const micAction = () => {
+    if (phase === 'thinking') return;
+    silentRestarts.current = 0;
     if (phase === 'speaking') {
-      speakRef.current?.stop();
-      speakRef.current = null;
+      awaitingReplyRef.current = lastReplyRef.current?.id ?? null;
+      streamSpeakerRef.current?.stop();
+      streamSpeakerRef.current = null;
+      streamingTurnIdRef.current = null;
+      if (agentBusyRef.current) onStopAgent?.();
       setPhase('replied');
       return;
     }
     if (phase === 'listening' || phase === 'starting' || phase === 'transcribing') {
-      sessionRef.current?.cancel();
-      sessionRef.current = null;
+      stopAll();
       setPhase('paused');
       return;
     }
-    listen();
+    listen(true, showReplyCard);
   };
 
   const listening = phase === 'listening' || phase === 'starting';
   const speaking = phase === 'speaking';
-  const micOff = phase === 'paused' || phase === 'replied' || phase === 'error' || phase === 'review';
+  const micOff =
+    phase === 'paused' ||
+    phase === 'replied' ||
+    phase === 'error' ||
+    phase === 'review' ||
+    phase === 'thinking';
 
   const statusLabel = listening
     ? 'Listening…'
@@ -304,25 +573,30 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
       ? 'Writing it down…'
       : phase === 'thinking'
         ? 'Thinking…'
-        : speaking
-          ? 'Speaking'
-          : phase === 'replied'
-            ? 'Done'
-            : phase === 'error'
-              ? 'Didn’t catch that'
-              : 'Paused';
-
-  const hint = listening
-    ? voiceSettings.sendOnPause
-      ? 'Pause to send · tap the orb to send now'
-      : 'Tap the orb to send'
-    : busy
-      ? 'Tap End to stop'
-      : speaking
-        ? 'Tap the orb to interrupt'
         : phase === 'review'
-          ? 'Tap the orb to send, or the mic to try again'
-          : 'Tap the orb to talk';
+          ? 'Ready to send'
+          : speaking
+            ? 'Speaking'
+            : phase === 'replied'
+              ? 'Done'
+              : phase === 'error'
+                ? 'Didn’t catch that'
+                : 'Paused';
+
+  const hint =
+    phase === 'listening'
+      ? voiceSettings.sendOnPause
+        ? 'Pause to send · tap the orb to send now'
+        : 'Tap the orb to send'
+      : phase === 'starting'
+        ? 'Opening microphone…'
+        : busy
+          ? 'Tap End to stop'
+          : speaking
+            ? 'Tap the orb to interrupt'
+            : phase === 'review'
+              ? 'Tap the orb to send, or the mic to try again'
+              : 'Tap the orb to talk';
 
   const words = transcript.trim().split(/\s+/).filter(Boolean);
   const lastWord = words.length > 1 ? words[words.length - 1] : '';
@@ -331,9 +605,19 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   const spokenDone = spoken.slice(0, Math.min(spokenEnd, spoken.length));
   const spokenRest = spoken.slice(Math.min(spokenEnd, spoken.length));
 
+  const compactCardMode =
+    Boolean(card && showReplyCard) &&
+    (phase === 'listening' ||
+      phase === 'starting' ||
+      phase === 'paused' ||
+      phase === 'review' ||
+      phase === 'transcribing');
+
   const ringScale = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.12] });
   const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
-  const orbSize = busy ? 124 : speaking ? 140 : 150;
+  const orbSize = compactCardMode ? 112 : busy ? 124 : speaking ? 140 : 150;
+  const ringOuterSize = compactCardMode ? 156 : 240;
+  const ringInnerSize = compactCardMode ? 132 : 196;
 
   return (
     <Modal
@@ -341,13 +625,21 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
       animationType="fade"
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={close}>
+      onRequestClose={dismiss}>
       <StatusBar barStyle="light-content" />
       <View style={[styles.root, { paddingTop: insets.top + 14, paddingBottom: insets.bottom + 24 }]}>
-        <View style={[styles.glow, speaking && styles.glowSpeaking]} pointerEvents="none" />
+        <Svg style={styles.glow} width="100%" height="100%" pointerEvents="none">
+          <Defs>
+            <RadialGradient id={`glow${uid}`} cx="50%" cy="40%" r="60%">
+              <Stop offset="0" stopColor={palette.teal300} stopOpacity={speaking ? 0.16 : 0.1} />
+              <Stop offset="1" stopColor={palette.teal300} stopOpacity={0} />
+            </RadialGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="100%" fill={`url(#glow${uid})`} />
+        </Svg>
 
         <View style={styles.topRow}>
-          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close voice mode" style={styles.roundBtn} onPress={close}>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close voice mode" style={styles.roundBtn} onPress={dismiss}>
             <ChevronDown size={20} color={colors.textPrimary} />
           </TouchableOpacity>
           <View style={styles.titleCol}>
@@ -371,24 +663,63 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
           </TouchableOpacity>
         </View>
 
-        <View style={styles.center}>
-          <View style={styles.orbBox}>
+        {volumeOff ? (
+          <Text style={styles.volumeNote}>Media volume is off. Turn it up to hear Dex.</Text>
+        ) : null}
+
+        <View style={[styles.center, compactCardMode && styles.centerCompact]}>
+          <View style={[styles.orbBox, compactCardMode && styles.orbBoxCompact]}>
             {busy ? (
-              <Animated.View style={[styles.arc, { transform: [{ rotate }] }]} />
+              <Animated.View
+                style={[
+                  styles.arc,
+                  {
+                    width: ringInnerSize,
+                    height: ringInnerSize,
+                    borderRadius: ringInnerSize / 2,
+                    transform: [{ rotate }],
+                  },
+                ]}
+              />
             ) : (
               <>
                 <Animated.View
-                  style={[styles.ring, styles.ringOuter, listening && { transform: [{ scale: ringScale }] }]}
+                  style={[
+                    styles.ring,
+                    styles.ringOuter,
+                    {
+                      width: ringOuterSize,
+                      height: ringOuterSize,
+                    },
+                    listening && { transform: [{ scale: ringScale }] },
+                  ]}
                 />
-                <View style={[styles.ring, styles.ringInner]} />
+                <View
+                  style={[
+                    styles.ring,
+                    styles.ringInner,
+                    {
+                      width: ringInnerSize,
+                      height: ringInnerSize,
+                    },
+                  ]}
+                />
               </>
             )}
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel={
-                listening ? 'Send now' : speaking ? 'Interrupt' : busy ? 'Working' : phase === 'review' ? 'Send' : 'Talk'
+                phase === 'listening'
+                  ? 'Send now'
+                  : speaking
+                    ? 'Interrupt'
+                    : busy || phase === 'starting'
+                      ? 'Working'
+                      : phase === 'review'
+                        ? 'Send'
+                        : 'Talk'
               }
-              disabled={busy}
+              disabled={busy || phase === 'starting'}
               activeOpacity={0.85}
               onPress={orbAction}
               style={[
@@ -418,7 +749,13 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
             </View>
 
             {speaking || phase === 'replied' ? (
-              <ScrollView style={styles.captionScroll} contentContainerStyle={styles.captionInner}>
+              <ScrollView
+                ref={captionRef}
+                style={styles.captionScroll}
+                contentContainerStyle={styles.captionInner}
+                onContentSizeChange={(_w, h) => {
+                  captionHeight.current = h;
+                }}>
                 <Text style={styles.caption}>
                   {spokenDone}
                   <Text style={styles.dim}>{spokenRest}</Text>
@@ -435,9 +772,51 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
                     </Text>
                   </View>
                 ) : null}
+                {phase === 'thinking' && spoken ? (
+                  <ScrollView
+                    ref={captionRef}
+                    style={styles.captionScroll}
+                    contentContainerStyle={styles.captionInner}
+                    onContentSizeChange={(_w, h) => {
+                      captionHeight.current = h;
+                    }}>
+                    <Text style={styles.caption}>
+                      <Text style={styles.dim}>{spoken}</Text>
+                    </Text>
+                  </ScrollView>
+                ) : compactCardMode ? (
+                  <ScrollView style={styles.confirmCardScroll} contentContainerStyle={styles.captionInner}>
+                    <View style={styles.cardBox}>{card}</View>
+                  </ScrollView>
+                ) : null}
               </>
             ) : phase === 'error' ? (
-              <Text style={styles.youSaid}>{errorText}</Text>
+              <View style={styles.errorWrap}>
+                <Text style={styles.youSaid}>{errorText}</Text>
+                {errorKind === 'unavailable' || errorKind === 'transcribe' ? (
+                  <TouchableOpacity
+                    accessibilityRole="button"
+                    style={styles.settingsPill}
+                    onPress={() => {
+                      stopAll();
+                      onOpenVoiceSettings();
+                    }}>
+                    <Text style={styles.settingsPillText}>Open Voice settings</Text>
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            ) : compactCardMode ? (
+              <ScrollView style={styles.confirmCardScroll} contentContainerStyle={styles.captionInner}>
+                {words.length > 0 ? (
+                  <Text style={styles.transcript} numberOfLines={3}>
+                    {firstWords}
+                    {lastWord ? <Text style={styles.dim}> {lastWord}</Text> : null}
+                  </Text>
+                ) : (
+                  <Text style={styles.youSaid}>Say “Yes” or “No”, or tap below:</Text>
+                )}
+                <View style={styles.cardBox}>{card}</View>
+              </ScrollView>
             ) : words.length > 0 ? (
               <Text style={styles.transcript} numberOfLines={4}>
                 {firstWords}
@@ -477,20 +856,21 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
             <TouchableOpacity
               accessibilityRole="button"
               accessibilityLabel={speaking ? 'Pause the answer' : micOff ? 'Turn the microphone on' : 'Mute the microphone'}
-              style={styles.sideBtn}
+              disabled={phase === 'thinking'}
+              style={[styles.sideBtn, phase === 'thinking' && styles.sideBtnDisabled]}
               onPress={micAction}>
               {speaking ? (
                 <Pause size={22} color={colors.textPrimary} fill={colors.textPrimary} />
               ) : micOff ? (
-                <MicOff size={22} color={colors.textPrimary} />
+                <MicOff size={22} color={phase === 'thinking' ? colors.textMuted : colors.textPrimary} />
               ) : (
                 <Mic size={22} color={colors.textPrimary} />
               )}
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="End voice mode" style={styles.endBtn} onPress={close}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="End voice mode" style={styles.endBtn} onPress={endSession}>
               <X size={30} color="#1A0B0B" strokeWidth={2.6} />
             </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Switch to typing" style={styles.sideBtn} onPress={close}>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Switch to typing" style={styles.sideBtn} onPress={dismiss}>
               <MessageSquare size={22} color={colors.textPrimary} />
             </TouchableOpacity>
           </View>
@@ -507,16 +887,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   glow: {
-    position: 'absolute',
-    top: '18%',
-    left: '-20%',
-    right: '-20%',
-    height: 420,
-    borderRadius: 210,
-    backgroundColor: 'rgba(45, 212, 191, 0.06)',
-  },
-  glowSpeaking: {
-    backgroundColor: 'rgba(45, 212, 191, 0.11)',
+    ...StyleSheet.absoluteFillObject,
   },
   topRow: {
     flexDirection: 'row',
@@ -555,17 +926,30 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
   },
+  volumeNote: {
+    marginTop: 12,
+    textAlign: 'center',
+    fontSize: 13,
+    color: colors.statusWarn,
+  },
   center: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 28,
   },
+  centerCompact: {
+    gap: 16,
+  },
   orbBox: {
     width: 240,
     height: 240,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  orbBoxCompact: {
+    width: 156,
+    height: 156,
   },
   ring: {
     position: 'absolute',
@@ -644,6 +1028,25 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     color: colors.textSecondary,
   },
+  errorWrap: {
+    alignItems: 'center',
+    gap: 12,
+  },
+  settingsPill: {
+    height: 36,
+    paddingHorizontal: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentSofter,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  settingsPillText: {
+    fontSize: 13.5,
+    fontWeight: '600',
+    color: colors.accentBright,
+  },
   activityChip: {
     maxWidth: '100%',
     paddingHorizontal: 14,
@@ -659,6 +1062,10 @@ const styles = StyleSheet.create({
   },
   captionScroll: {
     maxHeight: 330,
+    width: '100%',
+  },
+  confirmCardScroll: {
+    maxHeight: 260,
     width: '100%',
   },
   captionInner: {
@@ -716,6 +1123,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surfaceRaised,
+  },
+  sideBtnDisabled: {
+    opacity: 0.45,
   },
   endBtn: {
     width: 76,

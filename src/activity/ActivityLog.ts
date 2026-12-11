@@ -306,6 +306,303 @@ export function describeToolRun(
           : undefined,
       };
     }
+    case 'set_hotspot': {
+      const res = run.result as { enabled?: boolean; toggled?: boolean; already?: boolean } | null;
+      const on = res?.enabled ?? (args.enabled === true || args.enabled === 'true' || args.on === true);
+      if (!run.ok) {
+        return {
+          category: 'phone',
+          toolName,
+          title: 'Couldn’t switch the hotspot',
+          detail: fail,
+          outcome,
+        };
+      }
+      if (res?.toggled) {
+        return {
+          category: 'phone',
+          toolName,
+          title: `Turned ${on ? 'on' : 'off'} the hotspot`,
+          detail: res.already ? 'Already in that state' : 'Phone settings',
+          outcome,
+          undo: {
+            tool: 'set_hotspot',
+            args: { enabled: !on },
+            label: `Undo: turn the hotspot ${on ? 'off' : 'on'}`,
+          },
+        };
+      }
+      return {
+        category: 'phone',
+        toolName,
+        title: 'Opened Hotspot settings',
+        detail: `Tap the switch to turn it ${on ? 'on' : 'off'}`,
+        outcome,
+      };
+    }
+    case 'set_ringer_mode': {
+      const res = run.result as { mode?: string; applied?: boolean; needsDndAccess?: boolean } | null;
+      const mode = str(res?.mode ?? args.mode, 'normal');
+      return {
+        category: 'phone',
+        toolName,
+        title: !run.ok
+          ? 'Couldn’t change sound mode'
+          : res?.applied
+            ? `Set sound mode to ${mode}`
+            : 'Opened Do Not Disturb access',
+        detail: !run.ok
+          ? fail
+          : res?.applied
+            ? 'Phone settings'
+            : 'Needed to switch Silent mode',
+        outcome,
+      };
+    }
+    case 'set_dnd': {
+      const res = run.result as { enabled?: boolean; applied?: boolean; needsDndAccess?: boolean } | null;
+      const on = res?.enabled ?? (args.enabled === true || args.enabled === 'true' || args.on === true);
+      return {
+        category: 'phone',
+        toolName,
+        title: !run.ok
+          ? 'Couldn’t change Do Not Disturb'
+          : res?.applied
+            ? `Turned ${on ? 'on' : 'off'} Do Not Disturb`
+            : 'Opened Do Not Disturb access',
+        detail: !run.ok
+          ? fail
+          : res?.applied
+            ? 'Phone settings'
+            : 'Allow Dex to toggle Do Not Disturb',
+        outcome,
+        undo:
+          run.ok && res?.applied
+            ? {
+                tool: 'set_dnd',
+                args: { enabled: !on },
+                label: `Undo: turn ${on ? 'off' : 'on'} Do Not Disturb`,
+              }
+            : undefined,
+      };
+    }
+    case 'set_auto_rotate': {
+      const res = run.result as { enabled?: boolean; applied?: boolean } | null;
+      const on = res?.enabled ?? (args.enabled === true || args.enabled === 'true' || args.on === true);
+      return {
+        category: 'phone',
+        toolName,
+        title: !run.ok
+          ? 'Couldn’t change Auto-rotate'
+          : res?.applied
+            ? `Turned ${on ? 'on' : 'off'} Auto-rotate`
+            : 'Opened Modify system settings',
+        detail: !run.ok
+          ? fail
+          : res?.applied
+            ? 'Phone settings'
+            : 'Allow Dex to change rotation',
+        outcome,
+        undo:
+          run.ok && res?.applied
+            ? {
+                tool: 'set_auto_rotate',
+                args: { enabled: !on },
+                label: `Undo: turn ${on ? 'off' : 'on'} Auto-rotate`,
+              }
+            : undefined,
+      };
+    }
+    case 'control_media': {
+      const action = str(args.action, 'toggle');
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? `Media: ${action}` : 'Couldn’t control playback',
+        detail: run.ok ? 'Media controls' : fail,
+        outcome,
+      };
+    }
+    case 'set_wifi': {
+      const label = str(args.label, 'Wi-Fi');
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? `Opened ${label} controls` : `Couldn’t open ${label} controls`,
+        detail: run.ok ? 'Tap to toggle' : fail,
+        outcome,
+      };
+    }
+    case 'set_bluetooth': {
+      const res = run.result as { mode?: string } | null;
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok
+          ? res?.mode === 'prompt'
+            ? 'Asked to turn on Bluetooth'
+            : 'Opened Bluetooth settings'
+          : 'Couldn’t open Bluetooth controls',
+        detail: run.ok ? 'Phone settings' : fail,
+        outcome,
+      };
+    }
+    case 'open_system_setting': {
+      const label = str(args.label ?? args.target, 'Phone');
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? `Opened ${label} settings` : `Couldn’t open ${label} settings`,
+        detail: run.ok ? 'Android Settings' : fail,
+        outcome,
+      };
+    }
+    case 'pause_accessibility':
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? 'Paused Screen reader & taps' : 'Couldn’t pause Screen reader & taps',
+        detail: run.ok ? 'Banking-safe mode' : fail,
+        outcome,
+      };
+    case 'navigate_to':
+      return {
+        category: 'apps',
+        toolName,
+        title: run.ok
+          ? `Started navigation to ${str(args.destination, 'destination')}`
+          : 'Couldn’t start navigation',
+        detail: run.ok ? 'Google Maps' : fail,
+        outcome,
+      };
+    case 'search_maps':
+      return {
+        category: 'apps',
+        toolName,
+        title: run.ok
+          ? `Searched Maps for ${quote(str(args.query), 40)}`
+          : 'Couldn’t search Maps',
+        detail: run.ok ? 'Google Maps' : fail,
+        outcome,
+      };
+    case 'play_media_query':
+      return {
+        category: 'apps',
+        toolName,
+        title: run.ok
+          ? `Played ${quote(str(args.query), 40)}`
+          : 'Couldn’t play media',
+        detail: run.ok ? str((run.result as Record<string, unknown> | null)?.app, 'Media app') : fail,
+        outcome,
+      };
+    case 'get_now_playing':
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? 'Checked what’s playing' : 'Couldn’t check Now Playing',
+        detail: run.ok
+          ? str((run.result as Record<string, unknown> | null)?.title, 'Media session')
+          : fail,
+        outcome,
+      };
+    case 'send_email':
+      return {
+        category: 'messages',
+        toolName,
+        title: run.ok
+          ? `Drafted email${args.to ? ` to ${str(args.to)}` : ''}`
+          : 'Couldn’t open email app',
+        detail: run.ok ? str(args.subject, 'In your email app') : fail,
+        outcome,
+      };
+    case 'send_telegram':
+      return {
+        category: 'messages',
+        toolName,
+        title: run.ok
+          ? `Opened Telegram chat with ${str(args.recipient ?? args.contactName ?? args.phoneNumber, 'a contact')}`
+          : 'Couldn’t open Telegram',
+        detail: run.ok ? quote(str(args.message ?? args.body)) : fail,
+        outcome,
+      };
+    case 'save_contact':
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok
+          ? `Opened Add Contact for ${str(args.name, 'new contact')}`
+          : 'Couldn’t open Add Contact',
+        detail: run.ok ? str(args.phone, 'Contacts') : fail,
+        outcome,
+      };
+    case 'delete_calendar_event':
+      return {
+        category: 'plans',
+        toolName,
+        title: run.ok
+          ? `Deleted “${str((run.result as Record<string, unknown> | null)?.title ?? args.title, 'Event')}”`
+          : 'Couldn’t delete calendar event',
+        detail: run.ok ? 'Phone calendar' : fail,
+        outcome,
+      };
+    case 'open_clock':
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? `Opened Clock (${str(args.target, 'alarms')})` : 'Couldn’t open Clock',
+        detail: run.ok ? 'Clock app' : fail,
+        outcome,
+      };
+    case 'get_latest_otp':
+      return {
+        category: 'messages',
+        toolName,
+        title: run.ok ? 'Checked for latest OTP' : 'Couldn’t read OTP',
+        detail: run.ok
+          ? (run.result as { found?: boolean } | null)?.found
+            ? 'Copied verification code'
+            : 'No recent OTP found'
+          : fail,
+        outcome,
+      };
+    case 'dismiss_notifications':
+      return {
+        category: 'messages',
+        toolName,
+        title: run.ok ? 'Cleared notifications' : 'Couldn’t clear notifications',
+        detail: run.ok
+          ? `${Number((run.result as { dismissed?: number } | null)?.dismissed ?? 0)} cleared`
+          : fail,
+        outcome,
+      };
+    case 'control_ir_appliance':
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok
+          ? `Sent IR signal (${str(args.brand)} ${str(args.deviceType)} ${str(args.action)})`.trim()
+          : 'Couldn’t send IR signal',
+        detail: run.ok
+          ? str((run.result as { label?: string } | null)?.label, 'Infrared remote')
+          : fail,
+        outcome,
+      };
+    case 'ring_phone':
+      return {
+        category: 'phone',
+        toolName,
+        title: args.stop === true || args.stop === 'true' ? 'Stopped phone ring' : 'Rang phone alarm',
+        detail: run.ok ? 'Local speaker' : fail,
+        outcome,
+      };
+    case 'get_expense_summary':
+      return {
+        category: 'messages',
+        toolName,
+        title: run.ok ? 'Summarized bank & UPI expenses' : 'Couldn’t read expense SMS',
+        detail: run.ok ? 'Analyzed locally on your phone' : fail,
+        outcome,
+      };
     case 'set_timer':
     case 'set_alarm':
       return {

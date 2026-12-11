@@ -1,12 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Share, StatusBar, StyleSheet, View } from 'react-native';
+import {
+  Alert,
+  AppState,
+  Share,
+  StatusBar,
+  StyleSheet,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
-import { chatSystemPrompt } from './src/agent/AgentOrchestrator';
+import { chatSystemPrompt, runAgentTurn } from './src/agent/AgentOrchestrator';
+import { DexMesh, generateMeshToken } from './src/mesh/DexMesh';
 import {
   adjustForState,
   countFastCores,
@@ -22,9 +31,14 @@ import {
 import { runSpeedTest, SpeedTestStore, type SpeedTestStep } from './src/llm/SpeedTest';
 import { DEFAULT_BRIEF_TIME, nextBriefTime } from './src/brief/MorningBrief';
 import { MemoryBank } from './src/memory/MemoryBank';
-import { NetSecrets, SECRET_BRAVE_KEY, SECRET_CLOUD_KEY } from './src/native/NetSecrets';
+import {
+  NetSecrets,
+  SECRET_BRAVE_KEY,
+  SECRET_CLOUD_KEY,
+  SECRET_MESH_HOST_TOKEN,
+} from './src/native/NetSecrets';
 import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
-import { Files, isCancel } from './src/native/Files';
+import { Files, isCancel, type PickedFile } from './src/native/Files';
 import {
   backupFileName,
   buildBackup,
@@ -78,6 +92,7 @@ import { A2UIGalleryModal } from './src/ui/screens/A2UIGalleryModal';
 import { AccessSheet } from './src/ui/screens/AccessSheet';
 import { ActivitySheet } from './src/ui/screens/ActivitySheet';
 import { AgentScreen } from './src/ui/screens/AgentScreen';
+import { DevicesSheet } from './src/ui/screens/DevicesSheet';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
 import { PlansSheet } from './src/ui/screens/PlansSheet';
@@ -95,6 +110,7 @@ const OPENABLE_SHEETS: ActiveSheet[] = [
   'activity',
   'voice',
   'shortcuts',
+  'devices',
 ];
 
 /** The next reminder still to come in the next 12 hours, if any. */
@@ -254,6 +270,22 @@ function mapPermissionsToItems(
       capabilities: ['get_calendar_events', 'add_calendar_event'],
     },
     {
+      id: 'dnd_access',
+      title: 'Do Not Disturb & Silent',
+      subtitle: 'Switch Silent, Vibrate, Ring & Do Not Disturb',
+      kind: 'system_service',
+      enabled: !!status.dndAccess,
+      capabilities: ['set_dnd', 'set_ringer_mode'],
+    },
+    {
+      id: 'write_settings',
+      title: 'Brightness & rotation',
+      subtitle: 'Change system brightness and auto-rotate',
+      kind: 'system_service',
+      enabled: status.writeSettings,
+      capabilities: ['set_brightness', 'set_auto_rotate'],
+    },
+    {
       id: 'notif_listener',
       title: 'App notifications',
       subtitle: 'Sum up WhatsApp, Telegram and email',
@@ -264,7 +296,7 @@ function mapPermissionsToItems(
     {
       id: 'accessibility',
       title: 'Screen reader & taps',
-      subtitle: 'Read the screen, tap in other apps',
+      subtitle: 'Optional · auto-taps in other apps (some banking apps block this)',
       kind: 'system_service',
       enabled: status.accessibility,
       capabilities: ['read_screen_text', 'perform_ui_action'],
@@ -276,6 +308,14 @@ function mapPermissionsToItems(
       kind: 'system_service',
       enabled: status.overlay,
       capabilities: ['floating_orb', 'emergency_stop'],
+    },
+    {
+      id: 'battery_unrestricted',
+      title: 'Background survival',
+      subtitle: 'Optional · keeps scheduled tasks & Dex Mesh alive on Vivo / iQOO',
+      kind: 'system_service',
+      enabled: status.batteryUnrestricted !== false,
+      capabilities: ['dex_mesh', 'schedule_task'],
     },
   ];
 }
@@ -439,6 +479,7 @@ function AppShell() {
   });
   // Fitting models and settings to this phone.
   const [specsInfo, setSpecsInfo] = useState<DeviceSpecsInfo | null>(null);
+  const [specsLoaded, setSpecsLoaded] = useState(false);
   const [speedTests, setSpeedTests] = useState<Record<string, SpeedTest>>({});
   const [gpuUnsafe, setGpuUnsafe] = useState<string[]>([]);
   const [speedTestStep, setSpeedTestStep] = useState<SpeedTestStep | null>(null);
@@ -448,8 +489,12 @@ function AppShell() {
   const speedTestCancel = useRef(false);
   /** The settings were chosen (by the user or a test), so specs don't override them. */
   const configChosen = useRef(false);
+  const smsSetupPromptedRef = useRef(false);
+  const [smsSetupPrompted, setSmsSetupPrompted] = useState(false);
   const prefsForWarmUp = useRef(preferences);
   prefsForWarmUp.current = preferences;
+  const runtimeRef = useRef(runtimeConfig);
+  runtimeRef.current = runtimeConfig;
   const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
     mapPermissionsToItems({
       smsRead: false,
@@ -466,6 +511,8 @@ function AppShell() {
   );
   const [toolPolicies, setToolPolicies] =
     useState<ToolPolicyItem[]>(INITIAL_POLICIES);
+  const policiesRef = useRef(toolPolicies);
+  policiesRef.current = toolPolicies;
   const [proactiveSummary, setProactiveSummary] =
     useState<ProactiveSummary>(DEFAULT_PROACTIVE);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(
@@ -475,11 +522,17 @@ function AppShell() {
   const [pendingPrompt, setPendingPrompt] = useState<{
     id: string;
     text: string;
+    sharedFile?: PickedFile;
   } | null>(null);
   const reminders = useReminders();
 
   const loadedModelIdRef = useRef<string | null>(null);
   loadedModelIdRef.current = loadedModelId;
+  /** The model to bring back after a restart: the last one loaded, until the user unloads it. */
+  const lastModelRef = useRef<string | null>(null);
+  const autoLoadTried = useRef(false);
+  /** The model files on the phone have been read at least once. */
+  const diskReadRef = useRef(false);
 
   const refreshNativeState = useCallback(async () => {
     try {
@@ -490,6 +543,7 @@ function AppShell() {
       ]);
 
       setMemoryInfo(mem);
+      diskReadRef.current = true;
       setModels(prev =>
         buildModelsFromDisk(diskFiles, loadedModelIdRef.current, prev),
       );
@@ -500,7 +554,7 @@ function AppShell() {
         ? await DeviceAgent.getRecentNotifications(undefined, 5).catch(() => [])
         : [];
       const smsList = permStatus.smsRead
-        ? await DeviceAgent.readSms(3).catch(() => [])
+        ? await DeviceAgent.readSms(10).catch(() => [])
         : [];
       const devStatus = DeviceAgent.isAvailable()
         ? await DeviceAgent.getDeviceStatus().catch(() => null)
@@ -509,23 +563,28 @@ function AppShell() {
       await PlansStore.refresh();
       const plansCard = nextReminderCard();
 
-      if (notifications.length > 0 || smsList.length > 0) {
+      const unreadSms = smsList.filter(s => s.isInbox && s.isRead === false);
+
+      if (notifications.length > 0 || unreadSms.length > 0) {
         const lines: string[] = [];
         for (const n of notifications.slice(0, 2)) {
           lines.push(`${n.title} · ${n.text || n.appName}`);
         }
-        if (lines.length < 2 && smsList.length > 0) {
-          const s = smsList[0];
+        for (const s of unreadSms) {
+          if (lines.length >= 2) break;
           lines.push(`${s.contactName || s.address} · ${s.body}`);
         }
-        const total = notifications.length + smsList.length;
+        const total = notifications.length + unreadSms.length;
+        const smsOnly = notifications.length === 0;
         setProactiveSummary({
           kind: 'messages',
-          title: `${total} recent ${total === 1 ? 'message' : 'messages'}`,
+          title: smsOnly
+            ? `${unreadSms.length} unread SMS`
+            : `${total} recent ${total === 1 ? 'message' : 'messages'}`,
           timeLabel: 'Live',
           lines,
-          actionLabel: 'Catch me up',
-          actionPrompt: 'Summarize my unread messages',
+          actionLabel: smsOnly ? 'Read SMS' : 'Catch me up',
+          actionPrompt: smsOnly ? 'Read my recent SMS' : 'Summarize my unread messages',
         });
       } else if (plansCard) {
         setProactiveSummary(plansCard);
@@ -533,6 +592,7 @@ function AppShell() {
         // Storage is what people mean by "free"; RAM looks low by design on
         // Android (recent apps stay cached), so it lives in AI models instead.
         const freeDiskGb = mem ? Math.round(mem.freeDiskBytes / 1024 ** 3) : null;
+        const needsSmsOrNotif = !permStatus.smsRead || !permStatus.notificationListener;
         setProactiveSummary({
           kind: 'device',
           title:
@@ -541,18 +601,20 @@ function AppShell() {
               : `Battery ${devStatus.batteryPct}%${devStatus.isCharging ? ' · charging' : ''}`,
           timeLabel: devStatus.networkType,
           lines: [
-            permStatus.notificationListener
-              ? 'You’re all caught up. No unread alerts.'
-              : 'Turn on notification access so I can catch you up on WhatsApp and other apps.',
+            !permStatus.smsRead
+              ? 'Turn on Messages & contacts so I can read new SMS messages.'
+              : permStatus.notificationListener
+                ? 'You’re all caught up. No unread alerts.'
+                : 'Turn on notification access so I can catch you up on WhatsApp and other apps.',
           ],
           actionLabel: 'Open controls',
           actionPrompt: 'Check battery and device controls',
-          ...(permStatus.notificationListener
-            ? {}
-            : {
-                secondaryLabel: 'Set up alerts',
+          ...(needsSmsOrNotif
+            ? {
+                secondaryLabel: 'Set up access',
                 secondarySheet: 'access' as ActiveSheet,
-              }),
+              }
+            : {}),
         });
       }
     } catch {
@@ -582,9 +644,18 @@ function AppShell() {
                 : prev.routines,
           }));
         }
+        if (saved.loadedModelId) {
+          lastModelRef.current = saved.loadedModelId;
+        }
         if (saved.runtimeConfig) {
-          configChosen.current = true;
           setRuntimeConfig(saved.runtimeConfig);
+        }
+        if (saved.runtimeConfigChosen) {
+          configChosen.current = true;
+        }
+        if (saved.smsSetupPrompted) {
+          smsSetupPromptedRef.current = true;
+          setSmsSetupPrompted(true);
         }
         if (saved.toolPolicies) {
           const savedPolicies = saved.toolPolicies;
@@ -652,6 +723,7 @@ function AppShell() {
   // Debounced persistence
   useEffect(() => {
     if (!hydrated) return;
+    if (sessions.some(s => s.messages.some(m => m.isStreaming))) return;
     const handle = setTimeout(() => {
       // Temporary chats are never written to storage.
       const kept = sessions.filter(s => !s.temporary);
@@ -662,20 +734,50 @@ function AppShell() {
           : kept[0]?.id ?? '',
         preferences,
         runtimeConfig,
+        runtimeConfigChosen: configChosen.current,
+        smsSetupPrompted,
         toolPolicies,
         voiceSettings,
+        loadedModelId: loadedModelId ?? lastModelRef.current,
       });
     }, 350);
     return () => clearTimeout(handle);
   }, [
     hydrated,
+    loadedModelId,
     sessions,
     activeSessionId,
     preferences,
     runtimeConfig,
+    smsSetupPrompted,
     toolPolicies,
     voiceSettings,
   ]);
+
+  // Prompt once right after app install for Messages & contacts so existing/previous SMS are readable immediately.
+  useEffect(() => {
+    if (!hydrated || smsSetupPromptedRef.current || !DeviceAgent.isAvailable()) return;
+    let alive = true;
+    (async () => {
+      try {
+        const status = await DeviceAgent.getPermissionStatus();
+        if (!alive) return;
+        smsSetupPromptedRef.current = true;
+        setSmsSetupPrompted(true);
+        if (!status.smsRead) {
+          await DeviceAgent.requestRuntimePermissions(['sms_contacts']).catch(() => null);
+          if (alive) {
+            refreshNativeState();
+          }
+        }
+      } catch {
+        // Safe fallback in non-native environments
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [hydrated, refreshNativeState]);
 
   // Saved chats are on screen: let the splash (orb) go after this frame.
   useEffect(() => {
@@ -837,10 +939,14 @@ function AppShell() {
         setActiveSheet('personalize');
         return;
       }
-      if (prompt) {
+      if (prompt || payload.sharedFile?.path) {
         setActiveSheet('none');
         openFreshChat();
-        setPendingPrompt({ id: `launch_${Date.now()}`, text: prompt });
+        setPendingPrompt({
+          id: `launch_${Date.now()}`,
+          text: prompt ?? '',
+          sharedFile: payload.sharedFile,
+        });
       }
       if (sheet && OPENABLE_SHEETS.includes(sheet as ActiveSheet)) {
         if (sheet === 'plans') PlansStore.refresh();
@@ -1109,6 +1215,7 @@ function AppShell() {
           { role: 'system', content: chatSystemPrompt(prefsForWarmUp.current) },
         ]);
         setLoadedModelId(modelId);
+        lastModelRef.current = modelId;
         setModels(prev =>
           prev.map(m => {
             if (m.id === modelId) return { ...m, status: 'loaded' };
@@ -1128,6 +1235,7 @@ function AppShell() {
 
   const unloadModel = useCallback(async () => {
     await llamaEngine.unloadModel();
+    lastModelRef.current = null;
     setLoadedModelId(null);
     setModels(prev =>
       prev.map(m =>
@@ -1140,16 +1248,20 @@ function AppShell() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      await SpeedTestStore.recoverFromCrash().catch(() => null);
-      const [info, tests, unsafe] = await Promise.all([
-        ModelManager.getDeviceSpecs(),
-        SpeedTestStore.all(),
-        SpeedTestStore.gpuUnsafe(),
-      ]);
-      if (!alive) return;
-      setSpecsInfo(info);
-      setSpeedTests(tests);
-      setGpuUnsafe(unsafe);
+      try {
+        await SpeedTestStore.recoverFromCrash().catch(() => null);
+        const [info, tests, unsafe] = await Promise.all([
+          ModelManager.getDeviceSpecs(),
+          SpeedTestStore.all(),
+          SpeedTestStore.gpuUnsafe(),
+        ]);
+        if (!alive) return;
+        setSpecsInfo(info);
+        setSpeedTests(tests);
+        setGpuUnsafe(unsafe);
+      } finally {
+        if (alive) setSpecsLoaded(true);
+      }
     })();
     return () => {
       alive = false;
@@ -1169,13 +1281,6 @@ function AppShell() {
       appVersion: specsInfo.appVersion || undefined,
     };
   }, [specsInfo, memoryInfo]);
-
-  // First run: start from settings that suit this phone instead of fixed defaults.
-  useEffect(() => {
-    if (!hydrated || !deviceSpecs || configChosen.current) return;
-    configChosen.current = true;
-    setRuntimeConfig(prev => ({ ...prev, ...recommendSettings(deviceSpecs, null) }));
-  }, [hydrated, deviceSpecs]);
 
   const bestModelId = useMemo(
     () =>
@@ -1203,6 +1308,15 @@ function AppShell() {
     () => recommendSettings(deviceSpecs, loadedTestStale ? null : loadedTest),
     [deviceSpecs, loadedTest, loadedTestStale],
   );
+
+  // First run (or upgrade before device-aware auto-tuning): apply phone-matched threads/context.
+  useEffect(() => {
+    if (!hydrated || !deviceSpecs || configChosen.current) return;
+    configChosen.current = true;
+    const next = { ...runtimeRef.current, ...recommendedConfig };
+    runtimeRef.current = next;
+    setRuntimeConfig(next);
+  }, [hydrated, deviceSpecs, recommendedConfig]);
 
   // Replies much slower than the test showed: suggest testing again.
   const slowCheck = useRef({ test: loadedTest, config: runtimeConfig, light: lightReason });
@@ -1305,6 +1419,26 @@ function AppShell() {
     [preferences.brief],
   );
 
+  // After a restart or update: load the model the user had, once it's found on disk and device specs are ready.
+  useEffect(() => {
+    if (!hydrated || !specsLoaded || autoLoadTried.current || loadedModelId || loadingModelId || speedTestStep) return;
+    const id = lastModelRef.current;
+    if (!id) {
+      autoLoadTried.current = true;
+      return;
+    }
+    if (!diskReadRef.current) return; // the phone's model files aren't read yet
+    autoLoadTried.current = true;
+    const target = models.find(m => m.id === id);
+    if (target?.localPath) {
+      const effectiveConfig =
+        !configChosen.current && deviceSpecs
+          ? { ...runtimeRef.current, ...recommendedConfig }
+          : runtimeRef.current;
+      loadModel(id, effectiveConfig);
+    }
+  }, [deviceSpecs, hydrated, loadModel, loadedModelId, loadingModelId, models, recommendedConfig, specsLoaded, speedTestStep]);
+
   const deleteModel = useCallback(
     async (modelId: string) => {
       const target = models.find(m => m.id === modelId);
@@ -1383,10 +1517,22 @@ function AppShell() {
       }
       if (id === 'notif_listener') {
         await DeviceAgent.openSystemSetting('notification_listener');
+      } else if (id === 'dnd_access') {
+        await DeviceAgent.openSystemSetting('dnd_access');
+      } else if (id === 'write_settings') {
+        await DeviceAgent.openSystemSetting('write_settings');
       } else if (id === 'accessibility') {
-        await DeviceAgent.openSystemSetting('accessibility');
+        const enabled = permissions.find(p => p.id === id)?.enabled;
+        if (enabled) {
+          await DeviceAgent.disableAccessibility();
+          refreshNativeState();
+        } else {
+          await DeviceAgent.openSystemSetting('accessibility');
+        }
       } else if (id === 'overlay') {
         await DeviceAgent.openSystemSetting('overlay');
+      } else if (id === 'battery_unrestricted') {
+        await DeviceAgent.openSystemSetting('battery_optimization');
       }
     },
     [permissions, refreshNativeState],
@@ -1398,6 +1544,86 @@ function AppShell() {
     refreshNativeState();
   }, [refreshNativeState]);
 
+  const { width } = useWindowDimensions();
+  const isTablet = width >= 720;
+
+  // Restart the host only when these three settings change.
+  const meshHostEnabled = preferences.mesh?.hostEnabled;
+  const meshHostPin = preferences.mesh?.hostPin;
+  const meshHostPort = preferences.mesh?.hostPort;
+  useEffect(() => {
+    let active = true;
+    if (meshHostEnabled && meshHostPin) {
+      (async () => {
+        try {
+          let token = await NetSecrets.getSecret(SECRET_MESH_HOST_TOKEN).catch(() => null);
+          if (!token) {
+            token = generateMeshToken();
+            await NetSecrets.setSecret(SECRET_MESH_HOST_TOKEN, token).catch(() => false);
+          }
+          if (!active) return;
+          const info = await DexMesh.getLocalNetworkInfo().catch(() => ({
+            ip: '',
+            deviceName: 'Phone',
+            hostRunning: false,
+            hostPort: 0,
+          }));
+          if (!active) return;
+          if (!info.hostRunning) {
+            await DexMesh.startHost(
+              meshHostPort || 43127,
+              info.deviceName,
+              meshHostPin,
+              token,
+            );
+          }
+        } catch {
+          // Host auto-start is best-effort
+        }
+      })();
+    }
+    return () => {
+      active = false;
+    };
+  }, [meshHostEnabled, meshHostPin, meshHostPort]);
+
+  useEffect(() => {
+    const unsub = DexMesh.subscribeHostRequests(async ev => {
+      let reply = '';
+      try {
+        await runAgentTurn(
+          ev.prompt,
+          [],
+          {
+            preferences: prefsForWarmUp.current,
+            runtimeConfig: runtimeRef.current,
+            toolPolicies: policiesRef.current,
+            skipMeshForward: true,
+          },
+          { cancelled: false },
+          {
+            onToolTraceUpsert: () => {},
+            onTextDelta: t => {
+              reply = t;
+            },
+            onA2UIMessages: () => {},
+            onComplete: () => {},
+          },
+        );
+        await DexMesh.resolveHostRequest(ev.requestId, {
+          ok: true,
+          reply: reply || 'Done on your phone.',
+        });
+      } catch (e: unknown) {
+        await DexMesh.resolveHostRequest(ev.requestId, {
+          ok: false,
+          reply: e instanceof Error ? e.message : 'Host execution error.',
+        });
+      }
+    });
+    return unsub;
+  }, []);
+
   const loadedModel = models.find(m => m.id === loadedModelId) ?? null;
   const permissionsReadyCount = permissions.filter(p => p.enabled).length;
   const endOfToday = new Date();
@@ -1408,63 +1634,99 @@ function AppShell() {
   const closeSheet = () => setActiveSheet('none');
 
   return (
-    <View style={[styles.container, { paddingTop: insets.top }]}>
-      <AgentScreen
-        session={activeSession}
-        preferences={preferences}
-        runtimeConfig={runtimeConfig}
-        toolPolicies={toolPolicies}
-        proactiveSummary={proactiveSummary}
-        loadedModelName={loadedModel ? loadedModel.name : null}
-        bottomInset={insets.bottom}
-        onUpdateSession={handleUpdateSession}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        onNewChat={handleNewChat}
-        onOpenModels={() => setActiveSheet('models')}
-        onOpenPersonalize={tab => {
-          setPersonalizeTab(tab ?? 'profile');
-          setActiveSheet('personalize');
-        }}
-        onOpenGallery={() => setActiveSheet('gallery')}
-        onSelectStyle={responseStyle =>
-          setPreferences(prev => ({ ...prev, responseStyle }))
-        }
-        onSelectRoutine={activeRoutineId =>
-          setPreferences(prev => ({ ...prev, activeRoutineId }))
-        }
-        onOpenSheet={handleOpenSheet}
-        onNewTemporaryChat={handleNewTemporaryChat}
-        voiceSettings={voiceSettings}
-        pendingPrompt={pendingPrompt}
-        onPendingPromptConsumed={() => setPendingPrompt(null)}
-      />
+    <View style={[styles.container, isTablet && styles.tabletShell, !isTablet && { paddingTop: insets.top }]}>
+      {isTablet ? (
+        <HistoryDrawer
+          mode="sidebar"
+          visible={true}
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+          sessions={drawerSessions}
+          activeSessionId={activeSession.id}
+          preferences={preferences}
+          loadedModelName={loadedModel ? loadedModel.name : null}
+          permissionsReadyCount={permissionsReadyCount}
+          permissionsTotalCount={permissions.length}
+          plansLeftToday={plansLeftToday}
+          onOpenSheet={handleOpenSheet}
+          onClose={() => setDrawerOpen(false)}
+          onSelectSession={setActiveSessionId}
+          onTogglePinSession={handleTogglePinSession}
+          onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
+          onShareSession={handleShareSession}
+          onNewChat={handleNewChat}
+          onOpenPersonalize={() => {
+            setPersonalizeTab('profile');
+            setActiveSheet('personalize');
+          }}
+          onOpenModels={() => setActiveSheet('models')}
+          onOpenAccess={() => setActiveSheet('access')}
+        />
+      ) : null}
 
-      <HistoryDrawer
-        visible={drawerOpen}
-        topInset={insets.top}
-        bottomInset={insets.bottom}
-        sessions={drawerSessions}
-        activeSessionId={activeSession.id}
-        preferences={preferences}
-        loadedModelName={loadedModel ? loadedModel.name : null}
-        permissionsReadyCount={permissionsReadyCount}
-        permissionsTotalCount={permissions.length}
-        plansLeftToday={plansLeftToday}
-        onOpenSheet={handleOpenSheet}
-        onClose={() => setDrawerOpen(false)}
-        onSelectSession={setActiveSessionId}
-        onTogglePinSession={handleTogglePinSession}
-        onRenameSession={handleRenameSession}
-        onDeleteSession={handleDeleteSession}
-        onShareSession={handleShareSession}
-        onNewChat={handleNewChat}
-        onOpenPersonalize={() => {
-          setPersonalizeTab('profile');
-          setActiveSheet('personalize');
-        }}
-        onOpenModels={() => setActiveSheet('models')}
-        onOpenAccess={() => setActiveSheet('access')}
-      />
+      <View style={[styles.mainPane, isTablet && { paddingTop: insets.top }]}>
+        <AgentScreen
+          session={activeSession}
+          preferences={preferences}
+          runtimeConfig={runtimeConfig}
+          toolPolicies={toolPolicies}
+          proactiveSummary={proactiveSummary}
+          loadedModelName={loadedModel ? loadedModel.name : null}
+          bottomInset={insets.bottom}
+          isTablet={isTablet}
+          onUpdateSession={handleUpdateSession}
+          onOpenDrawer={() => setDrawerOpen(true)}
+          onNewChat={handleNewChat}
+          onOpenModels={() => setActiveSheet('models')}
+          onOpenPersonalize={tab => {
+            setPersonalizeTab(tab ?? 'profile');
+            setActiveSheet('personalize');
+          }}
+          onOpenGallery={() => setActiveSheet('gallery')}
+          onSelectStyle={responseStyle =>
+            setPreferences(prev => ({ ...prev, responseStyle }))
+          }
+          onSelectRoutine={activeRoutineId =>
+            setPreferences(prev => ({ ...prev, activeRoutineId }))
+          }
+          onOpenSheet={handleOpenSheet}
+          onNewTemporaryChat={handleNewTemporaryChat}
+          voiceSettings={voiceSettings}
+          pendingPrompt={pendingPrompt}
+          onPendingPromptConsumed={() => setPendingPrompt(null)}
+        />
+      </View>
+
+      {!isTablet ? (
+        <HistoryDrawer
+          mode="drawer"
+          visible={drawerOpen}
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+          sessions={drawerSessions}
+          activeSessionId={activeSession.id}
+          preferences={preferences}
+          loadedModelName={loadedModel ? loadedModel.name : null}
+          permissionsReadyCount={permissionsReadyCount}
+          permissionsTotalCount={permissions.length}
+          plansLeftToday={plansLeftToday}
+          onOpenSheet={handleOpenSheet}
+          onClose={() => setDrawerOpen(false)}
+          onSelectSession={setActiveSessionId}
+          onTogglePinSession={handleTogglePinSession}
+          onRenameSession={handleRenameSession}
+          onDeleteSession={handleDeleteSession}
+          onShareSession={handleShareSession}
+          onNewChat={handleNewChat}
+          onOpenPersonalize={() => {
+            setPersonalizeTab('profile');
+            setActiveSheet('personalize');
+          }}
+          onOpenModels={() => setActiveSheet('models')}
+          onOpenAccess={() => setActiveSheet('access')}
+        />
+      ) : null}
 
       <PersonalizationSheet
         visible={activeSheet === 'personalize'}
@@ -1632,6 +1894,43 @@ function AppShell() {
       />
 
       <ShortcutsSheet visible={activeSheet === 'shortcuts'} onClose={closeSheet} />
+
+      <DevicesSheet
+        visible={activeSheet === 'devices'}
+        mesh={
+          preferences.mesh ?? {
+            hostEnabled: false,
+            hostPort: 43127,
+            hostPin: '',
+            pairedPeerName: '',
+            pairedPeerUrl: '',
+            offloadMode: 'phone_only',
+            defaultTvBrand: 'samsung',
+            defaultAcBrand: 'lg',
+          }
+        }
+        onChangeMesh={next =>
+          setPreferences(prev => ({
+            ...prev,
+            mesh: {
+              hostEnabled: false,
+              hostPort: 43127,
+              hostPin: '',
+              pairedPeerName: '',
+              pairedPeerUrl: '',
+              offloadMode: 'phone_only',
+              defaultTvBrand: 'samsung',
+              defaultAcBrand: 'lg',
+              ...(prev.mesh ?? {}),
+              ...next,
+            },
+          }))
+        }
+        onRunPrompt={text =>
+          setPendingPrompt({ id: `mesh_q_${Date.now()}`, text })
+        }
+        onClose={closeSheet}
+      />
     </View>
   );
 }
@@ -1653,5 +1952,12 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  tabletShell: {
+    flexDirection: 'row',
+  },
+  mainPane: {
+    flex: 1,
+    minWidth: 0,
   },
 });

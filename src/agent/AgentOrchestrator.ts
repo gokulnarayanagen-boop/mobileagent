@@ -20,9 +20,28 @@ import {
 } from '../llm/LlamaEngine';
 import {
   DeviceAgent,
+  type AutoRotateResult,
+  type BluetoothResult,
   type CapturedNotificationInfo,
+  type DisableAccessibilityResult,
+  type DismissNotificationsResult,
+  type DndResult,
+  type HotspotResult,
+  type IrTransmitResult,
+  type MediaControlResult,
+  type NavigateResult,
+  type NowPlayingInfo,
+  type PlayMediaQueryResult,
+  type RingDeviceResult,
+  type RingerModeResult,
   type SmsMessageInfo,
+  type WifiPanelResult,
 } from '../native/DeviceAgent';
+import {
+  DexMesh,
+  isPhoneOnlyPrompt,
+  parseMeshCommand,
+} from '../mesh/DexMesh';
 import {
   buildSystemPrompt,
   parseToolCalls,
@@ -43,7 +62,7 @@ import {
   DEFAULT_CLOUD,
   looksHard,
 } from '../cloud/CloudEngine';
-import { NetSecrets, SECRET_CLOUD_KEY } from '../native/NetSecrets';
+import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
 import {
   attachmentContext,
   attachmentMeta,
@@ -103,6 +122,8 @@ import {
   REPLY_TOKENS,
 } from './ContextWindow';
 import {
+  buildExpenseSummarySurface,
+  buildNowPlayingSurface,
   buildRealCallConfirmationSurface,
   buildRealDeviceControlSurface,
   buildRealInboxSurface,
@@ -111,10 +132,45 @@ import {
   buildRealUiElementsSurface,
 } from './RealSurfaceBuilder';
 import { briefCity, buildMorningBrief, isBriefRequest } from '../brief/MorningBrief';
-import { describeTime, describeTimeElsewhere, parseTimeQuestion } from './LocalAnswers';
 import {
+  answerInstantGreeting,
+  convertUnitsQuestion,
+  describeTime,
+  describeTimeElsewhere,
+  evaluateMathQuestion,
+  parseQuickActionIntent,
+  parseTimeQuestion,
+  type QuickActionIntent,
+} from './LocalAnswers';
+import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
+import {
+  formatMoney,
+  parseAddExpense,
+  parseClearExpenses,
+  periodCutoffMs,
+  parseExpenseIntent,
+  parseOtpIntent,
+  type ExpensePeriod,
+  type ExpenseSummary,
+  type ExtractedOtp,
+} from './OtpAndExpenses';
+import {
+  formatAutoRotateReply,
+  formatBankingModeReply,
+  formatBluetoothReply,
+  formatDndReply,
+  formatHotspotReply,
+  formatMediaReply,
+  formatRingerReply,
+  formatWifiReply,
+  parseDeviceCommand,
+  type DeviceCommand,
+} from './DeviceControl';
+import {
+  digitsOf,
   fuzzyContacts,
   noticeFrom,
+  parseInboxOrSmsIntent,
   parseReadRequest,
   parseReplyRequest,
   looksLikePhoneNumber,
@@ -125,6 +181,7 @@ import {
   rankContacts,
   relationAliases,
   type ContactLike,
+  type InboxOrSmsRequest,
   type MessageChannel,
 } from './MessageRequest';
 
@@ -162,6 +219,10 @@ export interface AgentContext {
   attachments?: Attachment[];
   /** ✦ Smart answer switched on for this message. */
   smart?: boolean;
+  /** True when spoken via Voice mode so answers stay short & crisp. */
+  fromVoice?: boolean;
+  /** Internal flag set when executing a forwarded Dex Mesh request on the host. */
+  skipMeshForward?: boolean;
 }
 
 export interface AgentDeps {
@@ -229,6 +290,15 @@ function summarizeScreenTextToBullets(rawText: string): string[] {
     return ['No readable text captured on the previous screen.'];
   }
   return lines.slice(0, 4).map(l => (l.length > 120 ? `${l.slice(0, 117)}…` : l));
+}
+
+const WAKE_PREFIX_RE = /^(?:(?:hey|ok|okay|hi)\s+dex[\s,:.-]+|dex[,:;-]\s+)/i;
+
+/** Strip spoken wake-words like "Hey Dex, ..." or "Dex: ..." when a command follows. */
+export function stripWakePrefix(prompt: string): string {
+  const trimmed = prompt.trim();
+  const stripped = trimmed.replace(WAKE_PREFIX_RE, '').trim();
+  return stripped.length > 0 ? stripped : trimmed;
 }
 
 export function createAgentOrchestrator(deps: AgentDeps) {
@@ -342,8 +412,624 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (toolName === 'save_memory') {
         return obj.saved ? 'Saved to memory' : 'Already remembered';
       }
+      if (toolName === 'set_hotspot' && typeof obj.toggled === 'boolean') {
+        return obj.toggled
+          ? obj.enabled
+            ? 'Hotspot on'
+            : 'Hotspot off'
+          : 'Opened Hotspot settings';
+      }
+      if (toolName === 'set_ringer_mode' && typeof obj.mode === 'string') {
+        return obj.applied ? `Sound: ${obj.mode}` : 'Needs DND access';
+      }
+      if (toolName === 'set_dnd' && typeof obj.enabled === 'boolean') {
+        return obj.applied
+          ? obj.enabled
+            ? 'Do Not Disturb on'
+            : 'Do Not Disturb off'
+          : 'Needs DND access';
+      }
+      if (toolName === 'set_auto_rotate' && typeof obj.enabled === 'boolean') {
+        return obj.applied
+          ? obj.enabled
+            ? 'Auto-rotate on'
+            : 'Auto-rotate off'
+          : 'Needs Modify settings';
+      }
+      if (toolName === 'control_media' && typeof obj.action === 'string') {
+        return `Media: ${obj.action}`;
+      }
+      if (toolName === 'set_wifi' && typeof obj.mode === 'string') {
+        return obj.mode === 'panel' ? 'Opened Internet panel' : 'Opened Wi-Fi settings';
+      }
+      if (toolName === 'set_bluetooth' && typeof obj.mode === 'string') {
+        return obj.mode === 'prompt' ? 'Bluetooth popup' : 'Opened Bluetooth settings';
+      }
+      if (toolName === 'open_system_setting' && typeof obj.target === 'string') {
+        return `Opened ${obj.target.replace(/_/g, ' ')} settings`;
+      }
+      if (toolName === 'pause_accessibility') {
+        return obj.disabled ? 'Paused for banking' : 'Already off';
+      }
+      if (toolName === 'get_latest_otp') {
+        return obj.found ? `OTP ${String(obj.code ?? '')}` : 'No recent OTP';
+      }
+      if (toolName === 'get_expense_summary' && typeof obj.totalSpent === 'number') {
+        return `${formatMoney(obj.totalSpent, String(obj.currency ?? '₹'))} spent`;
+      }
+      if (toolName === 'get_now_playing') {
+        return obj.hasSession ? String(obj.title || 'Active media') : 'Nothing playing';
+      }
+      if (toolName === 'navigate_to' && typeof obj.destination === 'string') {
+        return `Navigating to ${obj.destination}`;
+      }
+      if (toolName === 'play_media_query' && typeof obj.app === 'string') {
+        return `Playing on ${obj.app}`;
+      }
     }
     return 'Completed';
+  }
+
+  async function runDeviceCommandRoute(
+    cmd: DeviceCommand,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    switch (cmd.kind) {
+      case 'banking_mode': {
+        const res = await executeToolWithTrace('pause_accessibility', {}, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatBankingModeReply(res.result as DisableAccessibilityResult)
+            : `Couldn't pause Screen reader & taps: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'hotspot': {
+        if (cmd.action === 'open') {
+          const res = await executeToolWithTrace(
+            'open_system_setting',
+            { target: 'hotspot' },
+            callbacks,
+          );
+          if (token.cancelled) return;
+          callbacks.onTextDelta(
+            res.ok
+              ? 'Opened Hotspot settings.'
+              : `I couldn't open Hotspot settings: ${res.error ?? 'unknown error'}.`,
+          );
+          return;
+        }
+        const res = await executeToolWithTrace(
+          'set_hotspot',
+          { enabled: cmd.action === 'on' },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatHotspotReply(res.result as HotspotResult)
+            : `I couldn't change the hotspot: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'dnd': {
+        const res = await executeToolWithTrace('set_dnd', { enabled: cmd.enabled }, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatDndReply(res.result as DndResult)
+            : `I couldn't change Do Not Disturb: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'ringer': {
+        const res = await executeToolWithTrace('set_ringer_mode', { mode: cmd.mode }, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatRingerReply(res.result as RingerModeResult)
+            : `I couldn't change sound mode: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'auto_rotate': {
+        const res = await executeToolWithTrace(
+          'set_auto_rotate',
+          { enabled: cmd.enabled },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatAutoRotateReply(res.result as AutoRotateResult)
+            : `I couldn't change Auto-rotate: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'flashlight': {
+        const res = await executeToolWithTrace(
+          'set_flashlight',
+          { enabled: cmd.enabled },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? `✓ Turned ${cmd.enabled ? 'on' : 'off'} the flashlight.`
+            : `I couldn't switch the flashlight: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'volume': {
+        const res = await executeToolWithTrace(
+          'set_volume',
+          { stream: cmd.stream, percent: cmd.percent },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? `✓ Set ${cmd.stream} volume to ${cmd.percent}%.`
+            : `I couldn't change the volume: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'brightness': {
+        const res = await executeToolWithTrace(
+          'set_brightness',
+          { percent: cmd.percent },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? `✓ Set brightness to ${cmd.percent}%.`
+            : `I couldn't change brightness: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'media': {
+        const res = await executeToolWithTrace(
+          'control_media',
+          { action: cmd.action },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatMediaReply(res.result as MediaControlResult)
+            : `I couldn't control media playback: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'wifi': {
+        const res = await executeToolWithTrace(
+          'set_wifi',
+          { enabled: cmd.enabled, label: cmd.label },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatWifiReply(res.result as WifiPanelResult, cmd.enabled, cmd.label)
+            : `I couldn't open ${cmd.label} controls: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'bluetooth': {
+        const res = await executeToolWithTrace(
+          'set_bluetooth',
+          { enabled: cmd.enabled },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? formatBluetoothReply(res.result as BluetoothResult)
+            : `I couldn't open Bluetooth controls: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'open_setting': {
+        const res = await executeToolWithTrace(
+          'open_system_setting',
+          { target: cmd.target, label: cmd.label },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (!res.ok) {
+          callbacks.onTextDelta(
+            `I couldn't open ${cmd.label} settings: ${res.error ?? 'unknown error'}.`,
+          );
+          return;
+        }
+        callbacks.onTextDelta(
+          cmd.desired
+            ? `Opened ${cmd.label} settings — tap the switch to turn it ${cmd.desired}.`
+            : `Opened ${cmd.label} settings.`,
+        );
+        return;
+      }
+      case 'now_playing': {
+        const res = await executeToolWithTrace('get_now_playing', {}, callbacks);
+        if (token.cancelled) return;
+        if (!res.ok) {
+          callbacks.onTextDelta(`I couldn't check what's playing: ${res.error ?? 'unknown error'}.`);
+          return;
+        }
+        const info = res.result as NowPlayingInfo;
+        if (info.needsNotificationAccess) {
+          callbacks.onTextDelta(
+            'Turn on **App notifications** in Phone access & safety so Dex can read the active media player.',
+          );
+          return;
+        }
+        if (!info.hasSession) {
+          callbacks.onTextDelta('Nothing is playing on your phone right now.');
+          return;
+        }
+        const by = info.artist ? ` by ${info.artist}` : '';
+        const onApp = info.appName ? ` on ${info.appName}` : '';
+        callbacks.onTextDelta(
+          `${info.playing ? '🎵 Now playing' : '⏸ Paused'}: **${info.title || 'Unknown track'}**${by}${onApp}.`,
+        );
+        const sid = nextAgentId('surf_now');
+        callbacks.onA2UIMessages(buildNowPlayingSurface(sid, info), sid);
+        return;
+      }
+      case 'seek_media': {
+        const ok = await device.seekMedia(cmd.offsetSeconds).catch(() => false);
+        if (token.cancelled) return;
+        const abs = Math.abs(cmd.offsetSeconds);
+        callbacks.onTextDelta(
+          ok
+            ? `✓ ${cmd.offsetSeconds >= 0 ? 'Skipped ahead' : 'Rewound'} ${abs}s.`
+            : 'Could not seek the current track (make sure App notifications is on and media is playing).',
+        );
+        return;
+      }
+      case 'play_query': {
+        const res = await executeToolWithTrace(
+          'play_media_query',
+          { query: cmd.query, app: cmd.app ?? '' },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (!res.ok) {
+          callbacks.onTextDelta(`I couldn't play "${cmd.query}": ${res.error ?? 'unknown error'}.`);
+          return;
+        }
+        const r = res.result as PlayMediaQueryResult;
+        callbacks.onTextDelta(`✓ Opened **${r.app}** for “${r.query}”.`);
+        return;
+      }
+      case 'navigate': {
+        const res = await executeToolWithTrace(
+          'navigate_to',
+          { destination: cmd.destination, mode: cmd.mode },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (!res.ok) {
+          callbacks.onTextDelta(
+            `I couldn't start navigation: ${res.error ?? 'unknown error'}.`,
+          );
+          return;
+        }
+        const r = res.result as NavigateResult;
+        callbacks.onTextDelta(`🗺️ Starting ${r.mode} navigation to **${r.destination}**.`);
+        return;
+      }
+      case 'maps_search': {
+        const res = await executeToolWithTrace(
+          'search_maps',
+          { query: cmd.query },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? `🗺️ Opened Google Maps for **${cmd.query}**.`
+            : `I couldn't open Maps: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'clock': {
+        const res = await executeToolWithTrace(
+          'open_clock',
+          { target: cmd.target },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        const msg =
+          cmd.target === 'dismiss'
+            ? '✓ Dismissed ringing alarm.'
+            : cmd.target === 'timers'
+              ? 'Opened your timers.'
+              : 'Opened your alarms.';
+        callbacks.onTextDelta(
+          res.ok ? msg : `I couldn't open the Clock app: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'dismiss_notifs': {
+        const res = await executeToolWithTrace(
+          'dismiss_notifications',
+          { appFilter: cmd.appFilter ?? '' },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (!res.ok) {
+          callbacks.onTextDelta(
+            res.error ?? 'Turn on App notifications in Phone access & safety to clear notifications.',
+          );
+          return;
+        }
+        const r = res.result as DismissNotificationsResult;
+        callbacks.onTextDelta(
+          r.dismissed > 0
+            ? `✓ Cleared ${r.dismissed} ${r.dismissed === 1 ? 'notification' : 'notifications'}${cmd.appFilter ? ` matching “${cmd.appFilter}”` : ''}.`
+            : `No clearable notifications${cmd.appFilter ? ` matching “${cmd.appFilter}”` : ''} right now.`,
+        );
+        return;
+      }
+      case 'ir_control': {
+        const res = await executeToolWithTrace(
+          'control_ir_appliance',
+          {
+            deviceType: cmd.deviceType,
+            brand: cmd.brand,
+            action: cmd.action,
+          },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (res.ok) {
+          const r = res.result as IrTransmitResult;
+          callbacks.onTextDelta(`✓ Sent IR command: **${r.label}**.`);
+        } else {
+          callbacks.onTextDelta(
+            `Could not send IR signal: ${res.error ?? 'unknown error'}. If you are on a tablet without an IR blaster, pair your iQOO 15R in **Paired devices** to relay IR commands over Wi-Fi.`,
+          );
+        }
+        return;
+      }
+      case 'ring_phone': {
+        const res = await executeToolWithTrace(
+          'ring_phone',
+          { durationSeconds: 8, stop: cmd.stop },
+          callbacks,
+        );
+        if (token.cancelled) return;
+        if (res.ok) {
+          const r = res.result as RingDeviceResult;
+          callbacks.onTextDelta(
+            r.ringing
+              ? `✓ Ringing phone loudly for ${r.durationSeconds} seconds.`
+              : '✓ Stopped phone ring.',
+          );
+        } else {
+          callbacks.onTextDelta(`Could not ring phone: ${res.error ?? 'unknown error'}.`);
+        }
+        return;
+      }
+    }
+  }
+
+  async function tryRunMeshRoute(
+    prompt: string,
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    mode: 'early' | 'fallback',
+  ): Promise<boolean> {
+    if (ctx.skipMeshForward) return false;
+    const mesh = ctx.preferences.mesh;
+    if (!mesh?.pairedPeerUrl) return false;
+
+    const explicitCmd = mode === 'early' ? parseMeshCommand(prompt) : null;
+    const offloadMode = mesh.offloadMode ?? 'phone_only';
+    const shouldAuto =
+      mode === 'early'
+        ? (offloadMode === 'always_phone' ||
+            ((offloadMode === 'phone_only' || offloadMode === 'smart_auto') &&
+              isPhoneOnlyPrompt(prompt)))
+        : offloadMode === 'smart_auto';
+
+    if (!explicitCmd && !shouldAuto) return false;
+
+    const peerToken = await NetSecrets.getSecret(SECRET_MESH_CLIENT_TOKEN).catch(() => null);
+    const peerName = mesh.pairedPeerName || 'paired phone';
+    if (!peerToken) {
+      if (explicitCmd) {
+        callbacks.onTextDelta(
+          `Your ${peerName} is saved in Paired devices, but its security token is missing. Pair it again with the 6-digit PIN.`,
+        );
+        return true;
+      }
+      return false;
+    }
+
+    const traceId = `mesh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const t0 = Date.now();
+    callbacks.onToolTraceUpsert({
+      id: traceId,
+      toolName: 'dex_mesh',
+      args: { peer: peerName, kind: explicitCmd?.kind ?? offloadMode },
+      status: 'running',
+    });
+
+    try {
+      const myName = ctx.preferences.displayName?.trim() || 'Tablet';
+      let reply = '';
+
+      if (explicitCmd?.kind === 'ring_peer') {
+        await DexMesh.ringPeer(mesh.pairedPeerUrl, peerToken, 8, Boolean(explicitCmd.stop));
+        reply = explicitCmd.stop
+          ? `✓ Stopped ringing **${peerName}**.`
+          : `✓ Ringing **${peerName}** loudly over local Wi-Fi.`;
+      } else if (explicitCmd?.kind === 'pull_clipboard') {
+        const clip = await DexMesh.pullClipboard(mesh.pairedPeerUrl, peerToken);
+        if (clip) {
+          await device.setClipboard(clip).catch(() => false);
+          reply = `✓ Copied from **${peerName}** to this clipboard:\n\n${clip}`;
+        } else {
+          reply = `Clipboard on **${peerName}** is empty.`;
+        }
+      } else if (explicitCmd?.kind === 'push_clipboard') {
+        const textToPush = explicitCmd.text || (await device.getClipboard().catch(() => ''));
+        if (!textToPush) {
+          reply = 'Nothing on this device clipboard to send.';
+        } else {
+          await DexMesh.pushClipboard(mesh.pairedPeerUrl, peerToken, textToPush);
+          reply = `✓ Sent clipboard text to **${peerName}**.`;
+        }
+      } else if (explicitCmd?.kind === 'peer_status') {
+        const st = await DexMesh.fetchPeerStatus(mesh.pairedPeerUrl, peerToken);
+        reply = `**${st.deviceName}** (${st.model})\n• Battery: ${st.batteryPercent >= 0 ? `${st.batteryPercent}%` : 'Unknown'}\n• Wi-Fi: ${st.wifiConnected ? 'Connected' : 'Disconnected'}\n• IR blaster: ${st.hasIr ? 'Available' : 'None'}`;
+      } else {
+        const targetPrompt =
+          explicitCmd?.kind === 'peer_hotspot'
+            ? `turn ${explicitCmd.enabled ? 'on' : 'off'} mobile hotspot`
+            : explicitCmd?.kind === 'pull_otp'
+              ? 'get latest OTP'
+              : explicitCmd?.kind === 'forward_prompt'
+                ? explicitCmd.prompt
+                : prompt;
+        const resp = await DexMesh.sendPromptToPeer(
+          mesh.pairedPeerUrl,
+          peerToken,
+          targetPrompt,
+          myName,
+        );
+        reply = resp.reply;
+      }
+
+      if (token.cancelled) return true;
+      callbacks.onToolTraceUpsert({
+        id: traceId,
+        toolName: 'dex_mesh',
+        args: { peer: peerName, kind: explicitCmd?.kind ?? offloadMode },
+        status: 'success',
+        durationMs: Date.now() - t0,
+        resultSummary: reply.slice(0, 120),
+      });
+      callbacks.onTextDelta(reply);
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      callbacks.onToolTraceUpsert({
+        id: traceId,
+        toolName: 'dex_mesh',
+        args: { peer: peerName, kind: explicitCmd?.kind ?? offloadMode },
+        status: 'error',
+        durationMs: Date.now() - t0,
+        resultSummary: msg,
+      });
+      if (explicitCmd) {
+        callbacks.onTextDelta(
+          `Couldn't reach **${peerName}** (${mesh.pairedPeerUrl}): ${msg}.\n\nMake sure both devices are on the same Wi-Fi and **Host mode** is turned on in **Paired devices**.`,
+        );
+        return true;
+      }
+      return false;
+    }
+  }
+
+  async function executeSmsToolWithPermission(
+    toolName: string,
+    args: Record<string, unknown>,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<{ ok: boolean; result: unknown; error?: string; noPermission?: boolean }> {
+    let res = await executeToolWithTrace(toolName, args, callbacks);
+    if (!res.ok && /permission/i.test(res.error ?? '')) {
+      const status = await device.requestRuntimePermissions(['sms_read']).catch(() => null);
+      if (!status?.smsRead) {
+        return { ...res, noPermission: true };
+      }
+      res = await executeToolWithTrace(toolName, args, callbacks);
+      if (!res.ok && /permission/i.test(res.error ?? '')) {
+        return { ...res, noPermission: true };
+      }
+    }
+    return res;
+  }
+
+  async function runOtpRoute(
+    copy: boolean,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    let res = await executeToolWithTrace('get_latest_otp', { copy }, callbacks);
+    if (token.cancelled) return;
+    if (!res.ok) {
+      callbacks.onTextDelta(`I couldn't check for OTPs: ${res.error ?? 'unknown error'}.`);
+      return;
+    }
+    let r = res.result as ({ found: false } | ({ found: true; copied: boolean } & ExtractedOtp));
+    if (!r.found) {
+      const perms = await device.getPermissionStatus().catch(() => null);
+      if (perms && !perms.smsRead) {
+        const next = await device.requestRuntimePermissions(['sms_read']).catch(() => null);
+        if (token.cancelled) return;
+        if (next?.smsRead) {
+          res = await executeToolWithTrace('get_latest_otp', { copy }, callbacks);
+          if (token.cancelled) return;
+          if (res.ok) {
+            r = res.result as ({ found: false } | ({ found: true; copied: boolean } & ExtractedOtp));
+          }
+        }
+      }
+    }
+    if (!r.found) {
+      callbacks.onTextDelta(
+        'No recent OTP or verification code found in your notifications or SMS. Make sure **Messages & contacts** or **App notifications** is turned on in Phone access & safety.',
+      );
+      return;
+    }
+    const age = r.ageMinutes <= 0 ? 'just now' : `${r.ageMinutes} min ago`;
+    callbacks.onTextDelta(
+      `🔑 Latest OTP: **${r.code}** (from ${r.sender}, ${age})${r.copied ? ' — copied to clipboard.' : '.'}`,
+    );
+  }
+
+  async function runExpenseRoute(
+    period: ExpensePeriod,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const res = await executeSmsToolWithPermission('get_expense_summary', { period }, callbacks);
+    if (token.cancelled) return;
+    if (!res.ok) {
+      callbacks.onTextDelta(
+        res.noPermission || /permission/i.test(res.error ?? '')
+          ? 'Turn on **Messages & contacts** in Phone access & safety so Dex can summarize your bank and UPI SMS alerts locally on your phone.'
+          : `I couldn't read your expense SMS alerts: ${res.error ?? 'unknown error'}.`,
+      );
+      return;
+    }
+    const summary = res.result as ExpenseSummary;
+    if (summary.debitCount === 0 && summary.creditCount === 0) {
+      callbacks.onTextDelta(
+        `No bank or UPI transaction SMS alerts found for **${summary.periodLabel.toLowerCase()}**.`,
+      );
+      return;
+    }
+    const top = summary.byCategory[0];
+    const topNote = top
+      ? ` Top category: **${top.category}** (${formatMoney(top.amount, summary.currency)}, ${top.pct}%).`
+      : '';
+    const creditNote =
+      summary.totalCredited > 0
+        ? ` Credited: **${formatMoney(summary.totalCredited, summary.currency)}**.`
+        : '';
+    callbacks.onTextDelta(
+      `**${summary.periodLabel}:** spent **${formatMoney(summary.totalSpent, summary.currency)}** across ${summary.debitCount} ${summary.debitCount === 1 ? 'transaction' : 'transactions'}.${topNote}${creditNote}`,
+    );
+    const sid = nextAgentId('surf_exp');
+    callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
   }
 
   /**
@@ -801,6 +1487,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           const list = await device.getRecentNotifications(undefined, 30);
           return Array.isArray(list) ? list : [];
         },
+        sms: async () => {
+          const list = await device.readSms(10).catch(() => []);
+          if (!Array.isArray(list)) return [];
+          return list
+            .filter(m => m.isInbox)
+            .map(m => ({ sender: m.contactName || m.address }));
+        },
       },
     );
     if (token.cancelled) return;
@@ -812,15 +1505,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       durationMs: Date.now() - started,
     });
     if (brief.sources.length) callbacks.onSources?.(brief.sources);
-    await speak(
-      prompt,
-      history,
-      ctx,
-      token,
-      callbacks,
-      `The user's brief for today:\n${brief.text}\nRetell it as a short, friendly brief with the same facts and keep the [n] citations.`,
-      brief.text,
-    );
+    callbacks.onTextDelta(brief.text);
   }
 
   /** Notifications from one person, newest first. */
@@ -860,12 +1545,89 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       resultSummary: `${found.length} from ${from}`,
     });
     if (found.length === 0) {
-      // Not in notifications: their texts (SMS), if Dex may read them.
-      const sms = await executeToolWithTrace('read_sms', { limit: 20 }, callbacks);
+      // Not in active notifications: search Contacts quietly for aliases/phone tails, then scan SMS history.
+      const contactHints: ContactLike[] = [];
+      const seenQueries = new Set<string>([from.toLowerCase()]);
+      const directContacts = await device.searchContacts(from, 6).catch(() => [] as ContactLike[]);
+      if (Array.isArray(directContacts)) contactHints.push(...directContacts);
+      const aliases = relationAliases(from);
+      if (contactHints.length === 0) {
+        for (const alias of aliases.slice(0, 4)) {
+          const more = await device.searchContacts(alias, 6).catch(() => [] as ContactLike[]);
+          if (Array.isArray(more)) contactHints.push(...more);
+        }
+      }
       if (token.cancelled) return;
-      const theirs = (sms.ok && Array.isArray(sms.result) ? (sms.result as SmsMessageInfo[]) : [])
-        .filter(m => m.isInbox && noticeFrom(from, m.contactName || m.address))
-        .slice(0, 3);
+
+      const phoneTails = contactHints
+        .map(c => digitsOf(c.phoneNumber).slice(-10))
+        .filter(d => d.length >= 6);
+      const primaryQuery = phoneTails[0] ?? from;
+
+      let sms = await executeSmsToolWithPermission(
+        'read_sms',
+        { limit: 15, senderQuery: primaryQuery },
+        callbacks,
+      );
+      if (token.cancelled) return;
+      if (sms.noPermission) {
+        callbacks.onTextDelta(
+          `I need **Messages & contacts** permission to read SMS messages from ${from}. Allow it in Phone access & safety and ask again.`,
+        );
+        return;
+      }
+
+      const matchesSender = (m: SmsMessageInfo) => {
+        const who = m.contactName || m.address;
+        if (noticeFrom(from, who)) return true;
+        const msgDigits = digitsOf(m.address);
+        if (msgDigits.length >= 6 && phoneTails.some(t => msgDigits.endsWith(t))) return true;
+        return contactHints.some(c => noticeFrom(c.name, who));
+      };
+
+      const collected: SmsMessageInfo[] = [];
+      const seenIds = new Set<string>();
+      const pushMatching = (list: unknown, strictFilter: boolean) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list as SmsMessageInfo[]) {
+          const id = item.id || `${item.address}_${item.timestamp}`;
+          if (seenIds.has(id)) continue;
+          if (!strictFilter || matchesSender(item)) {
+            seenIds.add(id);
+            collected.push(item);
+          }
+        }
+      };
+
+      if (sms.ok) pushMatching(sms.result, false);
+
+      if (collected.length === 0) {
+        const extraQueries = [
+          from,
+          ...aliases.slice(0, 3),
+          ...contactHints.map(c => c.name).slice(0, 3),
+        ].filter(q => {
+          const low = q.trim().toLowerCase();
+          if (!low || seenQueries.has(low)) return false;
+          seenQueries.add(low);
+          return true;
+        });
+        for (const q of extraQueries) {
+          if (token.cancelled) return;
+          const retry = await executeToolWithTrace('read_sms', { limit: 15, senderQuery: q }, callbacks);
+          if (retry.ok) pushMatching(retry.result, true);
+          if (collected.length >= 3) break;
+        }
+      }
+
+      if (collected.length === 0) {
+        const broad = await executeToolWithTrace('read_sms', { limit: 50 }, callbacks);
+        if (token.cancelled) return;
+        if (broad.ok) pushMatching(broad.result, true);
+      }
+
+      const inboxFirst = collected.filter(m => m.isInbox);
+      const theirs = (inboxFirst.length > 0 ? inboxFirst : collected).slice(0, 5);
       if (theirs.length > 0) {
         callbacks.onTextDelta(
           theirs
@@ -877,7 +1639,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         return;
       }
       callbacks.onTextDelta(
-        `No recent messages from ${from}. Dex sees WhatsApp and other app messages that arrive while App notifications is on (not ones already opened or cleared), and texts if Messages is allowed in Phone access & safety.`,
+        `No messages from ${from} found since Dex was installed.`,
       );
       return;
     }
@@ -982,7 +1744,89 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
     await runLocalLlmMode(prompt, history, ctx, token, callbacks, {
       extraContext: `${facts}\nAnswer the user naturally and briefly from these facts only. Do not call any tools.`,
+      maxTokens: 160,
     });
+  }
+
+  async function runInboxOrSmsRoute(
+    req: InboxOrSmsRequest,
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    let notifications: CapturedNotificationInfo[] = [];
+    if (req.mode === 'inbox') {
+      const notifRes = await executeToolWithTrace(
+        'get_recent_notifications',
+        { limit: 15 },
+        callbacks,
+      );
+      if (token.cancelled) return;
+      notifications = Array.isArray(notifRes.result)
+        ? (notifRes.result as CapturedNotificationInfo[])
+        : [];
+    }
+
+    const smsArgs: Record<string, unknown> = {
+      limit: req.limit,
+      ...(req.query ? { senderQuery: req.query } : {}),
+    };
+    const smsRes = await executeSmsToolWithPermission('read_sms', smsArgs, callbacks);
+    if (token.cancelled) return;
+    const rawSms = Array.isArray(smsRes.result) ? (smsRes.result as SmsMessageInfo[]) : [];
+    const inboxSms = rawSms.filter(m => m.isInbox);
+    const smsList = req.query ? rawSms : inboxSms.length > 0 ? inboxSms : rawSms;
+
+    if (smsRes.noPermission && notifications.length === 0) {
+      callbacks.onTextDelta(
+        'Turn on **Messages & contacts** in Phone access & safety so Dex can read new SMS messages.',
+      );
+      return;
+    }
+
+    const total = notifications.length + smsList.length;
+    if (total === 0) {
+      callbacks.onTextDelta(
+        req.query
+          ? `No SMS messages matching “${req.query}” since Dex was installed.`
+          : req.mode === 'sms'
+            ? 'No new SMS messages since Dex was installed.'
+            : 'No unread notifications or new SMS messages since Dex was installed.',
+      );
+      const sid = nextAgentId('surf_inbox');
+      callbacks.onA2UIMessages(buildRealInboxSurface(sid, [], []), sid);
+      return;
+    }
+
+    const lines: string[] = [];
+    const shownSms = ctx.preferences.responseStyle === 'concise' ? 3 : 5;
+    for (const n of notifications.slice(0, 3)) {
+      const who = n.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '');
+      const snippet = (n.text || '').replace(/\s+/g, ' ').trim();
+      const short = snippet.length > 120 ? `${snippet.slice(0, 119)}…` : snippet;
+      lines.push(`• **${who}** (${n.appName}, ${ago(n.timestamp)}): ${short}`);
+    }
+    for (const m of smsList.slice(0, shownSms)) {
+      const who = m.contactName || m.address || 'SMS';
+      const snippet = (m.body || '').replace(/\s+/g, ' ').trim();
+      const short = snippet.length > 120 ? `${snippet.slice(0, 119)}…` : snippet;
+      lines.push(`• **${who}** (SMS, ${ago(m.timestamp)}): ${short}`);
+    }
+
+    const heading =
+      req.mode === 'sms'
+        ? req.query
+          ? `Found **${smsList.length}** SMS matching “${req.query}”:`
+          : `Here are your **${smsList.length}** recent SMS messages:`
+        : `Found **${notifications.length}** notification${notifications.length === 1 ? '' : 's'} and **${smsList.length}** SMS:`;
+    const permNote = smsRes.noPermission
+      ? '\n\n_(Turn on **Messages & contacts** in Phone access & safety to include SMS.)_'
+      : '';
+
+    callbacks.onTextDelta(`${heading}\n\n${lines.join('\n')}${permNote}`);
+    const sid = nextAgentId('surf_inbox');
+    callbacks.onA2UIMessages(buildRealInboxSurface(sid, notifications, smsList), sid);
+    callbacks.onFollowUps?.(['Phone controls', 'Check expenses']);
   }
 
   /** Every request that leaves the phone goes in the Activity log. */
@@ -1097,7 +1941,35 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     channel: MessageChannel,
     callbacks: AgentTurnCallbacks,
   ): Promise<boolean> {
-    if (channel === 'Telegram') return false;
+    if (channel === 'Telegram') {
+      const recentTg = (await noticesFrom(who.name)).find(
+        n => n.canReply && /telegram|challegram/i.test(n.packageName),
+      );
+      if (recentTg) {
+        const res = await executeToolWithTrace(
+          'reply_to_notification',
+          { key: recentTg.key, message: body, recipient: who.name, appName: 'Telegram' },
+          callbacks,
+        );
+        if (res.ok) {
+          callbacks.onTextDelta(`✓ Sent to ${who.name} on Telegram: “${body}”`);
+          return true;
+        }
+      }
+      const tgRes = await executeToolWithTrace(
+        'send_telegram',
+        { phoneNumber: who.number, message: body, recipient: who.name },
+        callbacks,
+      );
+      if (!tgRes.ok) {
+        callbacks.onTextDelta(`I couldn't open Telegram: ${tgRes.error ?? 'unknown problem'}.`);
+        return true;
+      }
+      callbacks.onTextDelta(
+        `Telegram is open with your message to ${who.name}. Tap Send there.`,
+      );
+      return true;
+    }
     if (channel === 'SMS') {
       const res = await executeToolWithTrace('send_sms', { phoneNumber: who.number, message: body, contactName: who.name }, callbacks);
       if (!res.ok) {
@@ -1248,10 +2120,35 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const wantsCancel = /\b(cancel|delete|remove)\b.*\breminder\b/.test(lower);
     const wantsEvent =
       /\b(add|create|put|schedule|book)\b.*\b(event|meeting|appointment|calendar)\b/.test(lower);
+    const wantsCancelEvent =
+      /\b(cancel|delete|remove)\b.*\b(event|meeting|appointment)\b/.test(lower);
     const wantsAgenda =
       /\b(what'?s on|whats on|what is on|my (plans|schedule|agenda|calendar|day)|agenda|schedule|plans for|what do i have|anything (on|planned)|am i free|busy)\b/.test(
         lower,
+      ) &&
+      !(
+        /\b(?:screen|clipboard|battery)\b/.test(lower) &&
+        !/\b(?:calendar|plans?|agenda|schedule|meetings?|events?|reminders?)\b/.test(lower)
       );
+
+    if (wantsCancelEvent) {
+      const cleanedTitle = prompt
+        .replace(/\b(please|can you|cancel|delete|remove|my|the|calendar|event|meeting|appointment|today|tomorrow|this week|on|for)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const res = await executeToolWithTrace(
+        'delete_calendar_event',
+        { title: cleanedTitle, range: lower },
+        callbacks,
+      );
+      if (token.cancelled) return true;
+      callbacks.onTextDelta(
+        res.ok
+          ? `Deleted “${(res.result as { title: string }).title}” from your calendar.`
+          : `I couldn’t delete that calendar event: ${res.error ?? 'not found'}.`,
+      );
+      return true;
+    }
 
     if (wantsCancel) {
       const q = prompt
@@ -1404,6 +2301,114 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     callbacks.onFollowUps?.(['Remind me to read this tonight']);
   }
 
+  async function runQuickActionRoute(
+    action: QuickActionIntent,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    if (action.kind === 'open_app') {
+      const res = await executeToolWithTrace(
+        'open_app',
+        { query: action.query },
+        callbacks,
+      );
+      if (token.cancelled) return;
+      if (res.ok && res.result && typeof res.result === 'object') {
+        const app = res.result as { label?: string };
+        callbacks.onTextDelta(`Opened ${app.label ?? action.query}.`);
+      } else {
+        callbacks.onTextDelta(res.error ?? `Could not open ${action.query}.`);
+      }
+      return;
+    }
+
+    if (action.kind === 'device_status') {
+      const res = await executeToolWithTrace('get_device_status', {}, callbacks);
+      if (token.cancelled) return;
+      if (!res.ok || !res.result) {
+        callbacks.onTextDelta(res.error ?? 'Could not read device status.');
+        return;
+      }
+      const status = res.result as Awaited<ReturnType<typeof device.getDeviceStatus>>;
+      const availGb = (status.availRamBytes / 1024 ** 3).toFixed(1);
+      callbacks.onTextDelta(
+        `Battery is ${status.batteryPct}% (${status.isCharging ? 'charging' : 'on battery'}) with ${availGb} GB memory free. Adjust live controls below:`,
+      );
+      const sid = nextAgentId('surf_controls');
+      callbacks.onA2UIMessages(buildRealDeviceControlSurface(sid, status), sid);
+      callbacks.onFollowUps?.(['Set a 15m timer', 'Summarize unread messages']);
+      return;
+    }
+
+    if (action.kind === 'read_screen') {
+      const res = await executeToolWithTrace('read_screen_text', {}, callbacks);
+      if (token.cancelled) return;
+      if (!res.ok) {
+        callbacks.onTextDelta(
+          res.error ??
+            'Enable Screen Reader & Actions in Phone Access & Safety to summarize other apps.',
+        );
+        return;
+      }
+      const info = res.result as {
+        packageName: string;
+        appName: string;
+        text: string;
+      };
+      const bullets = summarizeScreenTextToBullets(info.text);
+      callbacks.onTextDelta(
+        info.text
+          ? `Here is what was captured from ${info.appName || 'your last app'}:`
+          : 'Dex reads the screen only when you ask, and right now Dex itself is in front. Open the app you want read, then ask from the Dex bubble or the assistant gesture while it’s on screen. (Screen reader & taps must be on.)',
+      );
+      const sid = nextAgentId('surf_screen');
+      callbacks.onA2UIMessages(
+        buildRealScreenSummarySurface(sid, info, bullets),
+        sid,
+      );
+      callbacks.onFollowUps?.(['Copy screen text', 'Phone controls']);
+      return;
+    }
+
+    if (action.kind === 'set_timer') {
+      callbacks.onTextDelta(
+        `Configured a ${action.durationLabel} countdown timer. Tap Start Timer below:`,
+      );
+      const sid = nextAgentId('surf_timer');
+      callbacks.onA2UIMessages(timerSurface(sid, action.durationLabel), sid);
+      return;
+    }
+
+    if (action.kind === 'set_alarm') {
+      const res = await executeToolWithTrace(
+        'set_alarm',
+        { hour: action.hour, minute: action.minute, label: action.label },
+        callbacks,
+      );
+      if (token.cancelled) return;
+      callbacks.onTextDelta(
+        res.ok
+          ? `✓ Set an alarm for ${String(action.hour).padStart(2, '0')}:${String(action.minute).padStart(2, '0')}.`
+          : res.error ?? 'Could not set alarm.',
+      );
+      return;
+    }
+
+    const res = await executeToolWithTrace('get_clipboard', {}, callbacks);
+    if (token.cancelled) return;
+    if (!res.ok) {
+      callbacks.onTextDelta(res.error ?? 'Could not read your clipboard.');
+      return;
+    }
+    const text =
+      typeof (res.result as { text?: unknown } | undefined)?.text === 'string'
+        ? (res.result as { text: string }).text.trim()
+        : '';
+    callbacks.onTextDelta(
+      text ? `On your clipboard:\n\n${text}` : 'Your clipboard is empty.',
+    );
+  }
+
   async function runDirectNativeMode(
     prompt: string,
     ctx: AgentContext,
@@ -1539,7 +2544,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onTextDelta(
         info.text
           ? `Here is what was captured from ${info.appName || 'your last app'}:`
-          : 'No text was captured yet. Open another app first, then switch back and tap Read screen.',
+          : 'Dex reads the screen only when you ask, and right now Dex itself is in front. Open the app you want read, then ask from the Dex bubble or the assistant gesture while it’s on screen. (Screen reader & taps must be on.)',
       );
       const sid = nextAgentId('surf_screen');
       callbacks.onA2UIMessages(
@@ -1725,6 +2730,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       attachmentText?: string;
       /** Attached photos, for a model that can see. */
       images?: string[];
+      /** Cap generated tokens (e.g., short spoken/fact replies). */
+      maxTokens?: number;
     } = {},
   ): Promise<void> {
     const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary);
@@ -1823,6 +2830,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     for (let step = 0; step < maxSteps; step += 1) {
       if (token.cancelled) return;
 
+      const replyCap = extra.maxTokens ?? (ctx.fromVoice ? 240 : undefined);
       let streamedRaw = '';
       const genResult = await llm.generate(
         messages,
@@ -1835,6 +2843,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             callbacks.onTextDelta(visible);
           }
         },
+        replyCap ? { maxTokens: replyCap } : undefined,
       );
       if (token.cancelled) return;
 
@@ -1871,13 +2880,22 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         if (requiresApproval(call.name, ctx.toolPolicies)) {
           pausedForConfirmation = true;
           const sid = nextAgentId('surf_confirm');
-          if (call.name === 'send_sms' || call.name === 'send_whatsapp') {
+          if (
+            call.name === 'send_sms' ||
+            call.name === 'send_whatsapp' ||
+            call.name === 'send_telegram'
+          ) {
             await draftMessage(
               {
                 recipient: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
                 number: call.arguments.phoneNumber ? String(call.arguments.phoneNumber) : undefined,
                 body: String(call.arguments.message ?? call.arguments.body ?? ''),
-                channel: call.name === 'send_whatsapp' ? 'WhatsApp' : 'SMS',
+                channel:
+                  call.name === 'send_whatsapp'
+                    ? 'WhatsApp'
+                    : call.name === 'send_telegram'
+                      ? 'Telegram'
+                      : 'SMS',
               },
               userTextsOf(history, prompt),
               token,
@@ -1956,7 +2974,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         }
         // Sending or calling without a check first: the number must still be
         // one the user typed or a contact's, never the model's.
-        if (call.name === 'send_sms' || call.name === 'make_call' || call.name === 'send_whatsapp') {
+        if (
+          call.name === 'send_sms' ||
+          call.name === 'make_call' ||
+          call.name === 'send_whatsapp' ||
+          call.name === 'send_telegram'
+        ) {
           const who = await resolveRecipient(
             {
               name: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
@@ -1980,7 +3003,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         );
         const serialized = JSON.stringify(
           exec.ok ? exec.result : { error: exec.error },
-        ).slice(0, 2600);
+        ).slice(0, 1400);
         observations.push(`Tool ${call.name} result: ${serialized}`);
 
         // Attach rich A2UI surface when applicable
@@ -2033,6 +3056,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               }),
               sid,
             );
+          } else if (call.name === 'get_now_playing') {
+            const info = exec.result as NowPlayingInfo;
+            if (info.hasSession) {
+              const sid = nextAgentId('surf_now');
+              callbacks.onA2UIMessages(buildNowPlayingSurface(sid, info), sid);
+            }
+          } else if (call.name === 'get_expense_summary') {
+            const summary = exec.result as ExpenseSummary;
+            if (summary.debitCount > 0 || summary.creditCount > 0) {
+              const sid = nextAgentId('surf_exp');
+              callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
+            }
           }
         }
       }
@@ -2166,12 +3201,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   }
 
   async function runAgentTurn(
-    prompt: string,
+    rawPrompt: string,
     history: ChatMessage[],
     ctx: AgentContext,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
+    const prompt = stripWakePrefix(rawPrompt);
     try {
       // ✦ Smart answer: asked for, or "also for hard questions" with a key saved.
       const cloud = { ...DEFAULT_CLOUD, ...(ctx.preferences.cloud ?? {}) };
@@ -2208,11 +3244,23 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           const plain = there
             ? describeTimeElsewhere(there.name, there.offsetSeconds)
             : `I couldn't find the time in ${timeQ.place}${web.enabled ? '' : ' (web search is off)'}. ${describeTime({ kind: 'time' })}`;
-          await speak(prompt, history, ctx, token, callbacks, `Fact from the phone's clock: ${plain.replace(/\*\*/g, '')}`, plain);
+          callbacks.onTextDelta(plain);
           return;
         }
         const plain = describeTime(timeQ);
-        await speak(prompt, history, ctx, token, callbacks, `Fact from the phone's clock: ${plain.replace(/\*\*/g, '')}`, plain);
+        callbacks.onTextDelta(plain);
+        return;
+      }
+      // Instant offline calculator & unit conversions (no network, no model wait).
+      const instantAnswer = evaluateMathQuestion(prompt) ?? convertUnitsQuestion(prompt);
+      if (instantAnswer) {
+        callbacks.onTextDelta(instantAnswer);
+        return;
+      }
+      // Instant conversational greetings / thanks / identity (no model wait).
+      const greetingReply = answerInstantGreeting(prompt, ctx.preferences.displayName);
+      if (greetingReply) {
+        callbacks.onTextDelta(greetingReply);
         return;
       }
       const past = parsePastChatIntent(prompt);
@@ -2234,6 +3282,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
       if (isBriefRequest(prompt)) {
         await runBriefRoute(prompt, history, ctx, token, callbacks);
+        return;
+      }
+      if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'early')) {
         return;
       }
       // "What did Amma say?" / "Reply to Amma: …" — straight from notifications.
@@ -2286,6 +3337,77 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         );
         return;
       }
+      const otpReq = parseOtpIntent(prompt);
+      if (otpReq) {
+        await runOtpRoute(otpReq.copy, token, callbacks);
+        return;
+      }
+      // "Clear all those expenses": the ones added by hand. Bank SMS ones
+      // can't be deleted (they're the bank's messages), only hidden.
+      const clearExpenses = parseClearExpenses(prompt);
+      if (clearExpenses) {
+        const since =
+          clearExpenses.period === 'all' ? 0 : periodCutoffMs(clearExpenses.period).sinceMs;
+        const removed = await ManualExpenses.clear(since);
+        const when =
+          clearExpenses.period === 'all'
+            ? ''
+            : clearExpenses.period === 'today'
+              ? ' from today'
+              : clearExpenses.period === 'week'
+                ? ' from this week'
+                : ' from this month';
+        const total = removed.reduce((acc, t) => acc + t.amount, 0);
+        callbacks.onTextDelta(
+          removed.length
+            ? `✓ Cleared ${removed.length} expense${removed.length === 1 ? '' : 's'} you added${when} (${formatMoney(total, '₹')}). Expenses from bank messages stay; tap **Not mine** on any of them in the summary to leave it out.`
+            : `There are no expenses you added${when} to clear. Expenses from bank messages can't be deleted, but you can tap **Not mine** on any of them in the summary to leave it out.`,
+        );
+        return;
+      }
+      // "Add 30rs for tea": a cash or other expense without a bank SMS.
+      const addExpense = parseAddExpense(prompt);
+      if (addExpense) {
+        const tx = await ManualExpenses.add(addExpense);
+        const res = await executeToolWithTrace('get_expense_summary', { period: 'month' }, callbacks);
+        if (token.cancelled) return;
+        const what = `${formatMoney(tx.amount, tx.currency)}${tx.merchant !== 'Cash' ? ` for ${tx.merchant.toLowerCase()}` : ''}`;
+        if (!res.ok) {
+          // Saved either way; the SMS side may just need permission.
+          callbacks.onTextDelta(`✓ Added ${what} (${tx.category}).`);
+          return;
+        }
+        const summary = res.result as ExpenseSummary;
+        callbacks.onTextDelta(
+          `✓ Added ${what} (${tx.category}). ${summary.periodLabel}: **${formatMoney(summary.totalSpent, summary.currency)}** spent.`,
+        );
+        const sid = nextAgentId('surf_exp');
+        callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
+        return;
+      }
+      const expenseReq = parseExpenseIntent(prompt);
+      if (expenseReq) {
+        await runExpenseRoute(expenseReq.period, token, callbacks);
+        return;
+      }
+      const deviceCmd = parseDeviceCommand(prompt, {
+        tvBrand: ctx.preferences.mesh?.defaultTvBrand,
+        acBrand: ctx.preferences.mesh?.defaultAcBrand,
+      });
+      if (deviceCmd) {
+        await runDeviceCommandRoute(deviceCmd, token, callbacks);
+        return;
+      }
+      const inboxReq = parseInboxOrSmsIntent(prompt);
+      if (inboxReq) {
+        await runInboxOrSmsRoute(inboxReq, ctx, token, callbacks);
+        return;
+      }
+      const quickAction = parseQuickActionIntent(prompt);
+      if (quickAction) {
+        await runQuickActionRoute(quickAction, token, callbacks);
+        return;
+      }
       if (wantsCloud && !cloudTried) {
         const res = await runCloudRoute(prompt, history, ctx, token, callbacks);
         if (res.answered) return;
@@ -2325,6 +3447,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
       if (llm.isLoaded()) {
         await runLocalLlmMode(prompt, history, ctx, token, callbacks);
+      } else if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'fallback')) {
+        return;
       } else {
         await runDirectNativeMode(prompt, ctx, token, callbacks);
       }
@@ -2395,18 +3519,15 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               callbacks.onTextDelta(res.error ?? 'Could not send reply.');
               return;
             }
-          } else if (channel === 'Telegram') {
-            callbacks.onTextDelta(
-              'Dex can answer Telegram only from a Telegram notification for now. Pick SMS or WhatsApp to send this one.',
-            );
-            return;
           } else {
             // The To field was changed after the number was found: look it up again.
             const resolvedFor = String(context.resolvedFor ?? '').trim();
             if (phoneNumber && resolvedFor && recipient && recipient !== resolvedFor) {
               phoneNumber = '';
             }
-            if (!phoneNumber) {
+            const isTelegramHandle =
+              channel === 'Telegram' && /^@[A-Za-z0-9_]{4,}$/.test(recipient);
+            if (!phoneNumber && !isTelegramHandle) {
               if (/^[+\d\s()-]{6,}$/.test(recipient)) {
                 phoneNumber = recipient;
               } else if (recipient) {
@@ -2427,22 +3548,38 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               }
             }
 
-            if (!phoneNumber) {
+            if (!phoneNumber && !isTelegramHandle) {
               callbacks.onTextDelta(
-                `Could not find a phone number for "${recipient}". Enter a phone number in the To field and try again.`,
+                `Could not find a phone number for "${recipient}". Enter a phone number${channel === 'Telegram' ? ' or @username' : ''} in the To field and try again.`,
               );
               return;
             }
 
             const viaWhatsApp = channel === 'WhatsApp';
+            const viaTelegram = channel === 'Telegram';
+            const sendTool = viaTelegram
+              ? 'send_telegram'
+              : viaWhatsApp
+                ? 'send_whatsapp'
+                : 'send_sms';
             const smsRes = await executeToolWithTrace(
-              viaWhatsApp ? 'send_whatsapp' : 'send_sms',
-              { phoneNumber, message: body, contactName: recipient || phoneNumber },
+              sendTool,
+              {
+                phoneNumber: isTelegramHandle ? recipient : phoneNumber,
+                message: body,
+                contactName: recipient || phoneNumber,
+                recipient: recipient || phoneNumber,
+              },
               callbacks,
             );
             if (!smsRes.ok) {
               callbacks.onTextDelta(
-                smsRes.error ?? (viaWhatsApp ? 'Could not open WhatsApp.' : 'Failed to send SMS.'),
+                smsRes.error ??
+                  (viaTelegram
+                    ? 'Could not open Telegram.'
+                    : viaWhatsApp
+                      ? 'Could not open WhatsApp.'
+                      : 'Failed to send SMS.'),
               );
               return;
             }
@@ -2450,14 +3587,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           }
 
           if (token.cancelled) return;
-          // WhatsApp opens with the message typed in; Dex presses Send when it can.
-          const openedOnly = channel === 'WhatsApp' && !notificationKey && !waSent;
+          // WhatsApp/Telegram opens with the message typed in; Dex presses Send when it can.
+          const openedInChatApp =
+            (channel === 'WhatsApp' && !notificationKey && !waSent) ||
+            (channel === 'Telegram' && !notificationKey);
           callbacks.onA2UIMessages([
             {
               updateDataModel: {
                 surfaceId,
                 path: '/status',
-                value: openedOnly ? 'Opened in WhatsApp' : 'Sent ✓',
+                value: openedInChatApp ? `Opened in ${channel}` : 'Sent ✓',
               },
             },
             {
@@ -2481,8 +3620,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                     id: 'title',
                     component: 'Text',
                     variant: 'title',
-                    text: openedOnly
-                      ? `To ${recipient || phoneNumber} · WhatsApp`
+                    text: openedInChatApp
+                      ? `To ${recipient || phoneNumber} · ${channel}`
                       : `Sent to ${recipient || phoneNumber} · ${channel}`,
                   },
                   {
@@ -2503,9 +3642,40 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             },
           ]);
           callbacks.onTextDelta(
-            openedOnly
-              ? `WhatsApp is open with your message to ${recipient || phoneNumber}. Tap Send there.\n\nTo have Dex press Send for you, turn on Screen reader & taps in Phone access & safety.`
+            openedInChatApp
+              ? channel === 'Telegram'
+                ? `Telegram is open with your message to ${recipient || phoneNumber}. Tap Send there.`
+                : `WhatsApp is open with your message to ${recipient || phoneNumber}. Tap Send there.\n\nTo have Dex press Send for you, turn on Screen reader & taps in Phone access & safety.`
               : `Sent to ${recipient || phoneNumber} via ${channel}.`,
+          );
+          return;
+        }
+
+        // Spend Summary: "Not mine" / "Show again" — recount and update the card.
+        case 'expense_exclude':
+        case 'expense_restore': {
+          const period = String(context.period ?? 'month') as ExpensePeriod;
+          if (name === 'expense_exclude') {
+            const id = String(context.id ?? '');
+            if (id) await ExpenseExclusions.exclude(id);
+          } else {
+            const ids = Array.isArray(context.ids) ? context.ids.map(String) : [];
+            await ExpenseExclusions.includeAll(ids);
+          }
+          const res = await executeToolWithTrace('get_expense_summary', { period }, callbacks);
+          if (token.cancelled) return;
+          if (!res.ok) {
+            callbacks.onTextDelta(`Saved, but I couldn't recount: ${res.error ?? 'unknown error'}.`);
+            return;
+          }
+          const summary = res.result as ExpenseSummary;
+          // Same card, new figures (no new card in the chat).
+          callbacks.onA2UIMessages(buildExpenseSummarySurface(surfaceId, summary));
+          const total = formatMoney(summary.totalSpent, summary.currency);
+          callbacks.onTextDelta(
+            name === 'expense_exclude'
+              ? `Okay, ${String(context.merchant ?? 'that transaction')} (${String(context.amount ?? '')}) isn't counted any more. ${summary.periodLabel}: **${total}** spent.`
+              : `Brought them back. ${summary.periodLabel}: **${total}** spent.`,
           );
           return;
         }
@@ -2542,6 +3712,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           const vol = Number(context.mediaVolume ?? 50);
           const bright = Number(context.brightness ?? 65);
           const torch = Boolean(context.flashlight);
+          const hasDnd = context.dnd !== undefined;
+          const dnd = Boolean(context.dnd);
 
           await executeToolWithTrace(
             'set_volume',
@@ -2558,9 +3730,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             { enabled: torch },
             callbacks,
           );
+          if (hasDnd) {
+            await executeToolWithTrace(
+              'set_dnd',
+              { enabled: dnd },
+              callbacks,
+            );
+          }
 
           callbacks.onTextDelta(
-            `Applied settings: Media volume ${vol}%, brightness ${bright}%, flashlight ${torch ? 'on' : 'off'}.`,
+            `Applied settings: Media volume ${vol}%, brightness ${bright}%, flashlight ${torch ? 'on' : 'off'}${hasDnd ? `, Do Not Disturb ${dnd ? 'on' : 'off'}` : ''}.`,
           );
           return;
         }
@@ -2595,6 +3774,21 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           const text = String(context.text ?? '');
           await executeToolWithTrace('set_clipboard', { text }, callbacks);
           callbacks.onTextDelta('Copied to clipboard.');
+          return;
+        }
+
+        case 'media_transport': {
+          const action = String(context.action ?? 'toggle');
+          const res = await executeToolWithTrace(
+            'control_media',
+            { action },
+            callbacks,
+          );
+          callbacks.onTextDelta(
+            res.ok
+              ? formatMediaReply(res.result as MediaControlResult)
+              : res.error ?? 'Could not control playback.',
+          );
           return;
         }
 

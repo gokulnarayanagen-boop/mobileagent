@@ -77,6 +77,7 @@ export function parseCallRequest(prompt: string): { recipient: string } | null {
   const recipient = cleanRecipient(m[1]);
   if (!recipient || NOT_A_PERSON.test(recipient) || /^(?:me|us|it|back)\b/i.test(recipient)) return null;
   if (/^(?:a\s+)?(?:taxi|cab|uber|ola|ambulance|meeting)$/i.test(recipient)) return null;
+  if (/^(?:(?:this|my|the)\s+)?phone$/i.test(recipient)) return null;
   if (recipient.split(/\s+/).length > 4) return null;
   return { recipient };
 }
@@ -299,22 +300,110 @@ export function fuzzyContacts(name: string, all: ContactLike[]): RankedContact[]
   return out.sort((a, b) => a.name.localeCompare(b.name)).slice(0, 6);
 }
 
-/** "What did Amma say?", "any messages from Ravi", "did Amma message me" → whose messages. */
+const NOT_A_READ_PERSON = /^(?:sms|texts?|text\s+messages?|messages?|inbox|notifications?|my\s+phone|phone|here)$/i;
+
+/** "What did Amma say?", "read previous messages from Amma", "show old sms from HDFC" → whose messages. */
 export function parseReadRequest(prompt: string): { from: string } | null {
-  const text = prompt.trim().replace(/[?.!]+$/, '').replace(/\s+on\s+(?:whats\s?app|telegram)$/i, '');
+  const text = prompt
+    .trim()
+    .replace(/^(?:(?:hey|ok|okay|hi)\s+dex[\s,:.-]+|dex[,:;-]\s+)/i, '')
+    .replace(/[?.!]+$/, '')
+    .replace(/\s+(?:on|in|via)\s+(?:whats\s?app|telegram|sms|texts?)$/i, '')
+    .trim();
+  const adj = '(?:(?:new|the|my|all|recent|latest|last|previous|old|past|earlier|unread)\\s+)*';
+  const noun = '(?:messages?|texts?|text\\s+messages?|sms|chats?)';
   const patterns = [
     /^what\s+(?:did|has|have)\s+(.+?)\s+(?:say|said|sent|send|message|messaged|text|texted|write|written)(?:\s+(?:me|to me))?$/i,
-    /^(?:any|show(?:\s+me)?|read(?:\s+me)?|check)\s+(?:new\s+|the\s+|my\s+)?(?:messages?|texts?|chats?)\s+from\s+(.+)$/i,
-    /^(?:read|show(?:\s+me)?|check)\s+(.+?)['’]s\s+(?:messages?|texts?|chat)$/i,
+    new RegExp(`^(?:any|show(?:\\s+me)?|read(?:\\s+me)?|check|get|find|list)\\s+${adj}${noun}\\s+from\\s+(.+)$`, 'i'),
+    new RegExp(`^(?:read|show(?:\\s+me)?|check|get)\\s+(.+?)['’]s\\s+${adj}${noun}$`, 'i'),
     /^did\s+(.+?)\s+(?:message|text|reply|write)(?:\s+(?:me|back))?$/i,
   ];
   for (const re of patterns) {
     const m = text.match(re);
     if (!m) continue;
     const from = stripHonorifics(m[1].replace(/^(?:my|our)\s+/i, '').trim());
-    if (!from || NOT_A_PERSON.test(from) || from.split(/\s+/).length > 4) return null;
+    if (!from || NOT_A_PERSON.test(from) || NOT_A_READ_PERSON.test(from) || from.split(/\s+/).length > 4) {
+      return null;
+    }
     return { from };
   }
+  return null;
+}
+
+export interface InboxOrSmsRequest {
+  mode: 'sms' | 'inbox';
+  limit: number;
+  query?: string;
+}
+
+/**
+ * Direct intent parser for reading recent/previous SMS, unread messages, or notifications
+ * ("read my previous messages", "show old sms", "summarize my unread messages", "catch me up").
+ */
+export function parseInboxOrSmsIntent(prompt: string): InboxOrSmsRequest | null {
+  const cleanPrompt = prompt
+    .trim()
+    .replace(/^(?:(?:hey|ok|okay|hi)\s+dex[\s,:.-]+|dex[,:;-]\s+)/i, '')
+    .replace(/^(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+|pls\s+)?/i, '')
+    .replace(/^(?:please|pls)\s+/i, '')
+    .replace(/[?.!]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanPrompt) return null;
+
+  if (
+    /^(?:what\s+(?:is|are|was|were)|how\s+(?:do|does|did|to)|explain|define|why)\b/i.test(cleanPrompt) ||
+    /\bscreen\b/i.test(cleanPrompt) ||
+    /^(?:send|reply|answer|respond|whatsapp|telegram)\b/i.test(cleanPrompt) ||
+    /^(?:text|message|msg)\s+(?!messages?\b)(?!from\b)\S+/i.test(cleanPrompt) ||
+    /\b(?:otp|verification\s+code|expense|expenses|spend|spent|spending|remind|reminders?|alarm|alarms?|timer|timers?)\b/i.test(cleanPrompt)
+  ) {
+    return null;
+  }
+
+  const countMatch = cleanPrompt.match(/\b(?:last|recent|previous|past|top|latest)\s+(\d{1,2})\b/i);
+  const parsedCount = countMatch ? Number(countMatch[1]) : 10;
+  const limit = Math.max(1, Math.min(30, Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 10));
+
+  // Search SMS/messages by topic/keyword: "search sms about airtel", "check previous messages for flight"
+  const searchMatch = cleanPrompt.match(
+    /^(?:search|find|check|read(?:\s+me)?|show(?:\s+me)?|get)\s+(?:my\s+|the\s+|all\s+)?(?:(?:previous|old|past|earlier|recent|latest)\s+)*(?:sms|texts?|text\s+messages?|messages?)\s+(?:about|for|containing|with|regarding)\s+(.+)$/i,
+  );
+  if (searchMatch) {
+    const query = clean(searchMatch[1]);
+    if (query) {
+      return { mode: 'sms', limit: Math.max(limit, 15), query };
+    }
+  }
+
+  const explicitSms =
+    /^(?:read(?:\s+me|\s+out)?|show(?:\s+me)?|check|get|summari[sz]e|list|open|view|any|what(?:'s|\s+are|\s+were))\s+(?:the\s+|my\s+|all\s+|any\s+)?(?:(?:recent|latest|last|previous|old|past|earlier|unread|new|\d{1,2})\s+)*(?:sms|text\s+messages?|texts)\b/i.test(
+      cleanPrompt,
+    ) ||
+    /^(?:read(?:\s+me|\s+out)?|show(?:\s+me)?|check|get|summari[sz]e|list|any)\s+(?:the\s+|my\s+|all\s+)?(?:previous|old|past|earlier)\s+(?:sms|messages?|texts?)\b/i.test(
+      cleanPrompt,
+    ) ||
+    /^(?:(?:my|the|all|recent|latest|last|previous|old|past|earlier)\s+)+(?:sms|texts?)$/i.test(cleanPrompt) ||
+    /^(?:(?:my|all)\s+)?(?:previous|old|past|earlier)\s+messages?$/i.test(cleanPrompt) ||
+    /^sms$/i.test(cleanPrompt);
+
+  if (explicitSms) {
+    return { mode: 'sms', limit };
+  }
+
+  const inboxMatch =
+    /^(?:catch\s+me\s+up|what\s+did\s+i\s+miss)$/i.test(cleanPrompt) ||
+    /\b(?:unread\s+(?:messages?|texts?|notifications?|inbox|alerts?)|summari[sz]e\s+(?:my\s+)?(?:unread|recent|latest|new)?\s*(?:messages?|notifications?|inbox))\b/i.test(
+      cleanPrompt,
+    ) ||
+    /^(?:read(?:\s+me)?|show(?:\s+me)?|check|get|list|any)\s+(?:the\s+|my\s+|all\s+|any\s+)?(?:(?:recent|latest|last|new|unread|\d{1,2})\s+)*(?:messages?|notifications?|inbox|alerts?)$/i.test(
+      cleanPrompt,
+    );
+
+  if (inboxMatch) {
+    return { mode: 'inbox', limit };
+  }
+
   return null;
 }
 

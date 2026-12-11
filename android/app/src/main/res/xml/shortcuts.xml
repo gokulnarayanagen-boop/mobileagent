@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ask_dex"
+        android:enabled="true"
+        android:icon="@drawable/ic_qs_dex"
+        android:shortcutShortLabel="@string/shortcut_ask_short"
+        android:shortcutLongLabel="@string/shortcut_ask_long">
+        <intent
+            android:action="android.intent.action.ASSIST"
+            android:targetPackage="com.mobileagent"
+            android:targetClass="com.mobileagent.AssistActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="morning_brief"
+        android:enabled="true"
+        android:icon="@drawable/ic_qs_dex"
+        android:shortcutShortLabel="@string/shortcut_brief_short"
+        android:shortcutLongLabel="@string/shortcut_brief_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.mobileagent"
+            android:targetClass="com.mobileagent.MainActivity">
+            <extra android:name="mobileagent.prompt" android:value="Give me my Morning Brief" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="my_expenses"
+        android:enabled="true"
+        android:icon="@drawable/ic_qs_dex"
+        android:shortcutShortLabel="@string/shortcut_expenses_short"
+        android:shortcutLongLabel="@string/shortcut_expenses_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.mobileagent"
+            android:targetClass="com.mobileagent.MainActivity">
+            <extra android:name="mobileagent.prompt" android:value="How much did I spend this month?" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_plans"
+        android:enabled="true"
+        android:icon="@drawable/ic_qs_dex"
+        android:shortcutShortLabel="@string/shortcut_plans_short"
+        android:shortcutLongLabel="@string/shortcut_plans_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.mobileagent"
+            android:targetClass="com.mobileagent.MainActivity">
+            <extra android:name="mobileagent.openSheet" android:value="plans" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -15,6 +15,8 @@ export interface PersistedAppState {
   preferences?: UserPreferences;
   loadedModelId?: string | null;
   runtimeConfig?: RuntimeConfig;
+  runtimeConfigChosen?: boolean;
+  smsSetupPrompted?: boolean;
   permissions?: PermissionItem[];
   toolPolicies?: ToolPolicyItem[];
   voiceSettings?: Partial<VoiceSettings>;

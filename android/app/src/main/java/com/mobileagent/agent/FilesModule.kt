@@ -1,6 +1,7 @@
 package com.mobileagent.agent
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -45,6 +46,93 @@ class FilesModule(reactContext: ReactApplicationContext) :
         private const val REQ_CAMERA = 7104
         private const val REQ_PICK_DOC = 7105
         private const val MAX_IMAGE_SIDE = 2048
+
+        private fun attachmentsDirFor(context: Context): File =
+            File(context.filesDir, "attachments").apply { mkdirs() }
+
+        private fun queryDisplayName(context: Context, uri: Uri): String? {
+            if (uri.scheme == "file") return uri.lastPathSegment
+            return try {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && idx >= 0) c.getString(idx) else null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        fun saveImageBundle(context: Context, uri: Uri, name: String): android.os.Bundle {
+            val resolver = context.contentResolver
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= MAX_IMAGE_SIDE || bounds.outHeight / (sample * 2) >= MAX_IMAGE_SIDE) {
+                sample *= 2
+            }
+            val decoded = resolver.openInputStream(uri)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: throw IllegalStateException("That photo couldn’t be opened")
+
+            val rotation = try {
+                resolver.openInputStream(uri)?.use {
+                    when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                        else -> 0f
+                    }
+                } ?: 0f
+            } catch (_: Exception) {
+                0f
+            }
+            var bmp = decoded
+            val scale = MAX_IMAGE_SIDE.toFloat() / maxOf(bmp.width, bmp.height)
+            if (rotation != 0f || scale < 1f) {
+                val m = Matrix().apply {
+                    if (scale < 1f) postScale(scale, scale)
+                    if (rotation != 0f) postRotate(rotation)
+                }
+                bmp = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+            }
+            val target = File(attachmentsDirFor(context), "img_${System.currentTimeMillis()}.jpg")
+            FileOutputStream(target).use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+            return android.os.Bundle().apply {
+                putString("kind", "image")
+                putString("path", target.absolutePath)
+                putString("name", name)
+                putDouble("width", bmp.width.toDouble())
+                putDouble("height", bmp.height.toDouble())
+                putDouble("bytes", target.length().toDouble())
+            }
+        }
+
+        /** Copies an image or PDF shared from another app while its temporary URI grant is active. */
+        fun importSharedStream(context: Context, uri: Uri, mimeHint: String? = null): android.os.Bundle? {
+            return try {
+                val mime = (context.contentResolver.getType(uri) ?: mimeHint.orEmpty()).lowercase()
+                val name = queryDisplayName(context, uri)
+                    ?: if (mime.startsWith("image/")) "Shared photo" else "Shared document"
+                if (mime.startsWith("image/")) {
+                    saveImageBundle(context, uri, name)
+                } else {
+                    val isPdf = mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
+                    val ext = if (isPdf) "pdf" else "txt"
+                    val target = File(attachmentsDirFor(context), "doc_${System.currentTimeMillis()}.$ext")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { input.copyTo(it, 64 * 1024) }
+                    } ?: return null
+                    android.os.Bundle().apply {
+                        putString("kind", if (isPdf) "pdf" else "text")
+                        putString("path", target.absolutePath)
+                        putString("name", name)
+                        putDouble("bytes", target.length().toDouble())
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 
     private val executor = Executors.newSingleThreadExecutor()

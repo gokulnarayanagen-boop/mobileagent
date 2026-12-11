@@ -69,6 +69,21 @@ describe('morning brief', () => {
     expect(isBriefRequest('send hi to amma')).toBe(false);
   });
 
+  test('includes recent SMS in Messages when provided', async () => {
+    const brief = await buildMorningBrief(
+      { city: 'Nellore', name: 'Gokul', now: new Date(2026, 11, 10, 8, 0) },
+      {
+        weather: async () => null,
+        news: async () => [],
+        topNews: async () => [],
+        agenda: async () => [],
+        notifications: async () => [],
+        sms: async () => [{ sender: 'Mom' }, { sender: 'AX-HDFCBK' }],
+      },
+    );
+    expect(brief.text).toContain('💬 **Messages:** SMS: Mom, AX-HDFCBK.');
+  });
+
   test('who messaged', () => {
     expect(summarizeNotices([
       { appName: 'WhatsApp', title: 'A' }, { appName: 'WhatsApp', title: 'B' },

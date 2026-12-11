@@ -11,6 +11,7 @@ import {
   type EmitterSubscription,
 } from 'react-native';
 import type { CalendarEventItem, ReminderItem } from '../types/ui';
+import type { PickedFile } from './Files';
 
 const isAndroid = Platform.OS === 'android';
 const VoiceIONative = isAndroid ? NativeModules.VoiceIO : undefined;
@@ -90,7 +91,7 @@ export const VoiceIO = {
 
   speak(
     text: string,
-    opts: { rate?: number; pitch?: number; voiceName?: string; utteranceId?: string },
+    opts: { rate?: number; pitch?: number; voiceName?: string; utteranceId?: string; queue?: boolean },
   ): Promise<boolean> {
     return VoiceIONative ? VoiceIONative.speak(text, opts) : Promise.resolve(false);
   },
@@ -177,6 +178,8 @@ export interface LaunchPayload {
   openSheet?: string;
   /** Open this chat (e.g. a scheduled task's answer). */
   openSession?: string;
+  /** Photo or PDF shared directly to Dex from another app. */
+  sharedFile?: PickedFile;
 }
 
 export const AppLaunch = {
@@ -190,6 +193,11 @@ export const AppLaunch = {
   openMainApp(prompt?: string, openSheet?: string): Promise<boolean> {
     return LaunchNative
       ? LaunchNative.openMainApp(prompt ?? null, openSheet ?? null)
+      : Promise.resolve(false);
+  },
+  openMainAppWithFile(prompt?: string, file?: PickedFile | null): Promise<boolean> {
+    return LaunchNative
+      ? LaunchNative.openMainAppWithFile(prompt ?? null, file ?? null)
       : Promise.resolve(false);
   },
   /** First screen drawn: the splash (orb) can go. */

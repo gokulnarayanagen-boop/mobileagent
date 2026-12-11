@@ -11,9 +11,163 @@ export interface NativePermissionStatus {
   accessibility: boolean;
   overlay: boolean;
   writeSettings: boolean;
+  dndAccess?: boolean;
   calendar?: boolean;
   exactAlarms?: boolean;
   defaultAssistant?: boolean;
+  batteryUnrestricted?: boolean;
+  hasIrBlaster?: boolean;
+}
+
+export interface HotspotResult {
+  enabled: boolean;
+  toggled: boolean;
+  opened: boolean;
+  already?: boolean;
+  method: 'quick_settings' | 'settings';
+  needsAccessibility?: boolean;
+}
+
+export interface RingerModeResult {
+  mode: 'normal' | 'vibrate' | 'silent';
+  applied: boolean;
+  needsDndAccess?: boolean;
+}
+
+export interface DndResult {
+  enabled: boolean;
+  applied: boolean;
+  needsDndAccess?: boolean;
+}
+
+export interface AutoRotateResult {
+  enabled: boolean;
+  applied: boolean;
+  needsWriteSettings?: boolean;
+}
+
+export interface MediaControlResult {
+  action: string;
+  ok: boolean;
+}
+
+export interface WifiPanelResult {
+  opened: boolean;
+  mode: 'panel' | 'settings';
+}
+
+export interface BluetoothResult {
+  enabled: boolean;
+  mode: 'prompt' | 'settings';
+  toggled?: boolean;
+  already?: boolean;
+}
+
+export interface DisableAccessibilityResult {
+  disabled: boolean;
+  wasEnabled: boolean;
+}
+
+export interface NowPlayingInfo {
+  hasSession: boolean;
+  playing: boolean;
+  needsNotificationAccess?: boolean;
+  title?: string;
+  artist?: string;
+  album?: string;
+  packageName?: string;
+  appName?: string;
+  positionMs?: number;
+  durationMs?: number;
+}
+
+export interface NavigateResult {
+  opened: boolean;
+  destination: string;
+  mode: string;
+}
+
+export interface MapsSearchResult {
+  opened: boolean;
+  query: string;
+}
+
+export interface PlayMediaQueryResult {
+  opened: boolean;
+  query: string;
+  app: string;
+}
+
+export interface ComposeEmailResult {
+  opened: boolean;
+  to: string;
+  subject: string;
+}
+
+export interface TelegramOpenResult {
+  opened: boolean;
+  target: string;
+  app: string;
+}
+
+export interface InsertContactResult {
+  opened: boolean;
+  name: string;
+  phone: string;
+}
+
+export interface ClockOpenResult {
+  opened: boolean;
+  target: string;
+}
+
+export interface DismissNotificationsResult {
+  dismissed: number;
+}
+
+export type SystemSettingTarget =
+  | 'notification_listener'
+  | 'accessibility'
+  | 'overlay'
+  | 'write_settings'
+  | 'dnd_access'
+  | 'default_assistant'
+  | 'exact_alarms'
+  | 'voice_input'
+  | 'speech_languages'
+  | 'hotspot'
+  | 'wifi'
+  | 'mobile_data'
+  | 'bluetooth'
+  | 'airplane_mode'
+  | 'battery_saver'
+  | 'location'
+  | 'display'
+  | 'sound'
+  | 'storage'
+  | 'settings'
+  | 'battery_optimization'
+  | 'oem_autostart'
+  | 'app_details';
+
+export interface IrStatusResult {
+  hasEmitter: boolean;
+  minFreq?: number;
+  maxFreq?: number;
+  supportedTvBrands: string[];
+  supportedAcBrands: string[];
+}
+
+export interface IrTransmitResult {
+  ok: boolean;
+  label: string;
+  carrierHz: number;
+  pulses: number;
+}
+
+export interface RingDeviceResult {
+  ringing: boolean;
+  durationSeconds: number;
 }
 
 export interface FetchedPage {
@@ -32,6 +186,8 @@ export interface NativeDeviceStatus {
   ringVolumePct: number;
   brightnessPct: number;
   dndEnabled: boolean;
+  ringerMode?: 'normal' | 'vibrate' | 'silent';
+  autoRotate?: boolean;
   flashlightOn: boolean;
   totalRamBytes: number;
   availRamBytes: number;
@@ -55,6 +211,7 @@ export interface SmsMessageInfo {
   body: string;
   timestamp: number;
   isInbox: boolean;
+  isRead?: boolean;
 }
 
 export interface CapturedNotificationInfo {
@@ -135,18 +292,7 @@ export const DeviceAgent = {
     return native.requestRuntimePermissions(keys ?? []);
   },
 
-  async openSystemSetting(
-    target:
-      | 'notification_listener'
-      | 'accessibility'
-      | 'overlay'
-      | 'write_settings'
-      | 'default_assistant'
-      | 'exact_alarms'
-      | 'voice_input'
-      | 'speech_languages'
-      | 'app_details',
-  ): Promise<boolean> {
+  async openSystemSetting(target: SystemSettingTarget): Promise<boolean> {
     return requireNative().openSystemSetting(target);
   },
 
@@ -156,6 +302,42 @@ export const DeviceAgent = {
 
   async setFlashlight(enabled: boolean): Promise<boolean> {
     return requireNative().setFlashlight(enabled);
+  },
+
+  async setHotspot(enabled: boolean): Promise<HotspotResult> {
+    return requireNative().setHotspot(enabled);
+  },
+
+  async setRingerMode(
+    mode: 'normal' | 'vibrate' | 'silent',
+  ): Promise<RingerModeResult> {
+    return requireNative().setRingerMode(mode);
+  },
+
+  async setDnd(enabled: boolean): Promise<DndResult> {
+    return requireNative().setDnd(enabled);
+  },
+
+  async setAutoRotate(enabled: boolean): Promise<AutoRotateResult> {
+    return requireNative().setAutoRotate(enabled);
+  },
+
+  async controlMedia(
+    action: 'play' | 'pause' | 'toggle' | 'next' | 'previous' | 'stop' | 'mute' | 'unmute',
+  ): Promise<MediaControlResult> {
+    return requireNative().controlMedia(action);
+  },
+
+  async openWifiPanel(): Promise<WifiPanelResult> {
+    return requireNative().openWifiPanel();
+  },
+
+  async setBluetooth(enabled: boolean): Promise<BluetoothResult> {
+    return requireNative().setBluetooth(enabled);
+  },
+
+  async disableAccessibility(): Promise<DisableAccessibilityResult> {
+    return requireNative().disableAccessibility();
   },
 
   async setVolume(
@@ -238,6 +420,74 @@ export const DeviceAgent = {
     return requireNative().readSms(limit, senderQuery ?? null);
   },
 
+  async readSmsSince(
+    sinceMs: number,
+    maxCount = 400,
+  ): Promise<SmsMessageInfo[]> {
+    return requireNative().readSmsSince(sinceMs, maxCount);
+  },
+
+  async getNowPlaying(): Promise<NowPlayingInfo> {
+    return requireNative().getNowPlaying();
+  },
+
+  async seekMedia(offsetSeconds: number): Promise<boolean> {
+    return requireNative().seekMedia(Math.round(offsetSeconds));
+  },
+
+  async dismissNotifications(
+    appFilter?: string,
+  ): Promise<DismissNotificationsResult> {
+    return requireNative().dismissNotifications(appFilter ?? null);
+  },
+
+  async navigateTo(
+    destination: string,
+    mode?: string,
+  ): Promise<NavigateResult> {
+    return requireNative().navigateTo(destination, mode ?? 'drive');
+  },
+
+  async searchMaps(query: string): Promise<MapsSearchResult> {
+    return requireNative().searchMaps(query);
+  },
+
+  async playMediaQuery(
+    query: string,
+    app?: string,
+  ): Promise<PlayMediaQueryResult> {
+    return requireNative().playMediaQuery(query, app ?? '');
+  },
+
+  async composeEmail(
+    to: string,
+    subject = '',
+    body = '',
+  ): Promise<ComposeEmailResult> {
+    return requireNative().composeEmail(to, subject, body);
+  },
+
+  async openTelegramChat(
+    target: string,
+    message = '',
+  ): Promise<TelegramOpenResult> {
+    return requireNative().openTelegramChat(target, message);
+  },
+
+  async insertContact(
+    name: string,
+    phone = '',
+    email = '',
+  ): Promise<InsertContactResult> {
+    return requireNative().insertContact(name, phone, email);
+  },
+
+  async openClock(
+    target: 'alarms' | 'timers' | 'dismiss' = 'alarms',
+  ): Promise<ClockOpenResult> {
+    return requireNative().openClock(target);
+  },
+
   async sendSms(
     phoneNumber: string,
     message: string,
@@ -304,5 +554,32 @@ export const DeviceAgent = {
     if (!emitter) return () => {};
     const sub = emitter.addListener('VoiceRecognitionEvent', cb);
     return () => sub.remove();
+  },
+
+  async hasIrBlaster(): Promise<IrStatusResult> {
+    if (!native) {
+      return {
+        hasEmitter: false,
+        supportedTvBrands: [],
+        supportedAcBrands: [],
+      };
+    }
+    return native.hasIrBlaster();
+  },
+
+  async sendIrCommand(
+    deviceType: string,
+    brand: string,
+    action: string,
+  ): Promise<IrTransmitResult> {
+    return requireNative().sendIrCommand(deviceType, brand, action);
+  },
+
+  async sendRawIr(carrierHz: number, pattern: number[]): Promise<IrTransmitResult> {
+    return requireNative().sendRawIr(carrierHz, pattern);
+  },
+
+  async ringDevice(durationSeconds = 8, stop = false): Promise<RingDeviceResult> {
+    return requireNative().ringDevice(durationSeconds, stop);
   },
 };

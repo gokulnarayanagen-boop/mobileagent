@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Check, CircleDot, Home, Lightbulb, Share2 } from 'lucide-react-native';
+import { Check, CircleDot, Home, Lightbulb, Share2, Sparkles, Type } from 'lucide-react-native';
 import { AppLaunch } from '../../native/NativeBridges';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { colors } from '../theme';
@@ -98,8 +98,22 @@ export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose
           <ListRow
             icon={Share2}
             tint="blue"
-            title="Share menu"
-            subtitle="Send links and text from any app"
+            title="Share links, photos & PDFs"
+            subtitle="Send articles, bills, receipts or documents from any app"
+            right={<StatusPill label="Ready" tone="success" icon={Check} />}
+          />
+          <ListRow
+            icon={Type}
+            tint="amber"
+            title="Select text → Ask Dex"
+            subtitle="Highlight text in Chrome, Gmail or PDFs and tap Ask Dex"
+            right={<StatusPill label="Ready" tone="success" icon={Check} />}
+          />
+          <ListRow
+            icon={Sparkles}
+            tint="green"
+            title="Quick Settings & icon shortcuts"
+            subtitle="Add the Ask Dex tile in Quick Settings or long-press the app icon"
             right={<StatusPill label="Ready" tone="success" icon={Check} />}
           />
           <ListRow

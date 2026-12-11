@@ -3,7 +3,7 @@
  *
  *  - Whisper (whisper.rn, MIT) turns recorded speech into text with no
  *    internet. The native recorder stops by itself when you pause.
- *  - The phone's own recognizer is the zero-download fallback.
+ *  - The phone's own recognizer is the zero-download fallback (on-device only).
  *  - Replies are read with the phone's text-to-speech at your speed/voice.
  */
 import { DeviceAgent } from '../native/DeviceAgent';
@@ -14,7 +14,7 @@ import {
   type VoiceIOEvent,
 } from '../native/NativeBridges';
 import type { VoiceEngineId, VoiceSettings } from '../types/ui';
-import { markdownToSpeech } from '../ui/markdown/parse';
+import { markdownToSpeech, splitThinking } from '../ui/markdown/parse';
 
 export interface WhisperModelInfo {
   id: Exclude<VoiceEngineId, 'system'>;
@@ -97,7 +97,8 @@ export async function getWhisperModelState(
     path: '',
     sizeBytes: 0,
   }));
-  return { downloaded: info.exists, path: info.path, sizeBytes: info.sizeBytes };
+  const valid = Boolean(info.exists && info.sizeBytes > 1_000_000);
+  return { downloaded: valid, path: valid ? info.path : '', sizeBytes: info.sizeBytes };
 }
 
 export function downloadWhisperModel(
@@ -143,52 +144,99 @@ interface WhisperCtx {
 let whisperCtx: WhisperCtx | null = null;
 let whisperPath = '';
 let whisperLoading: Promise<WhisperCtx> | null = null;
+let whisperLoadGen = 0;
 
 async function getWhisper(path: string): Promise<WhisperCtx> {
   if (whisperCtx && whisperPath === path) return whisperCtx;
   if (whisperLoading && whisperPath === path) return whisperLoading;
-  if (whisperCtx) {
-    await whisperCtx.release().catch(() => {});
-    whisperCtx = null;
+
+  const myGen = ++whisperLoadGen;
+  if (whisperLoading) {
+    const oldLoading = whisperLoading;
+    whisperLoading = null;
+    await oldLoading.then(ctx => ctx.release().catch(() => {})).catch(() => {});
   }
+  if (whisperCtx) {
+    const oldCtx = whisperCtx;
+    whisperCtx = null;
+    whisperPath = '';
+    await oldCtx.release().catch(() => {});
+  }
+  if (myGen !== whisperLoadGen) {
+    throw new Error('Whisper load cancelled');
+  }
+
   whisperPath = path;
   // Loaded lazily so tests and Basic mode never touch the native library.
   const { initWhisper } = require('whisper.rn');
-  whisperLoading = initWhisper({ filePath: path, useGpu: false }).then(
-    (ctx: WhisperCtx) => {
+  const loadingPromise: Promise<WhisperCtx> = initWhisper({ filePath: path, useGpu: false }).then(
+    async (ctx: WhisperCtx) => {
+      if (myGen !== whisperLoadGen) {
+        await ctx.release().catch(() => {});
+        throw new Error('Whisper load cancelled');
+      }
       whisperCtx = ctx;
-      whisperLoading = null;
+      if (whisperLoading === loadingPromise) {
+        whisperLoading = null;
+      }
       return ctx;
     },
     (err: unknown) => {
-      whisperLoading = null;
-      whisperPath = '';
+      if (whisperLoading === loadingPromise) {
+        whisperLoading = null;
+      }
+      if (whisperPath === path) {
+        whisperPath = '';
+      }
       throw err;
     },
   );
-  return whisperLoading as Promise<WhisperCtx>;
+  whisperLoading = loadingPromise;
+  return loadingPromise;
 }
 
 export async function releaseWhisper(): Promise<void> {
-  if (whisperCtx) {
-    await whisperCtx.release().catch(() => {});
-  }
-  whisperCtx = null;
+  whisperLoadGen += 1;
+  const pending = whisperLoading;
+  whisperLoading = null;
   whisperPath = '';
+  const active = whisperCtx;
+  whisperCtx = null;
+  if (active) {
+    await active.release().catch(() => {});
+  }
+  if (pending) {
+    await pending.then(ctx => ctx.release().catch(() => {})).catch(() => {});
+  }
 }
 
-/** Whisper writes non-speech as [BLANK_AUDIO], (music), etc. Drop those. */
+/** Whisper writes non-speech as [BLANK_AUDIO], (music), <|nospeech|>, etc. Drop those. */
 export function cleanTranscript(raw: string): string {
-  return raw
+  const cleaned = raw
+    .replace(/<\|[^|>]+\|>/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\((?:music|silence|noise|applause|laughs?|inaudible)[^)]*\)/gi, ' ')
+    .replace(
+      /\((?:music|silence|noise|applause|laughs?|laughter|inaudible|sighs?|coughing|breathing|beeping|clicking|keyboard clicking|buzzing|phone ringing|speaking[^)]*|foreign[^)]*)\)/gi,
+      ' ',
+    )
+    .replace(/[♪♫][^♪♫]*[♪♫]/g, ' ')
+    .replace(/[♪♫]/g, ' ')
     .replace(/\*[^*]*\*/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+  if (!cleaned || /^[.\s,!?;:\-–—…'"()]+$/.test(cleaned)) {
+    return '';
+  }
+  if (/^(?:thanks for watching\.?|subtitles by\b.*|amara\.org)$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
 }
 
-function whisperLanguage(settings: VoiceSettings): string {
-  if (settings.mixedLanguages || settings.language === 'auto') return 'auto';
+export function whisperLanguage(settings: VoiceSettings): string {
+  if (settings.language === 'auto') return 'auto';
+  if (settings.language.toLowerCase().startsWith('en')) return 'en';
+  if (settings.mixedLanguages) return 'auto';
   return settings.language.split('-')[0] || 'auto';
 }
 
@@ -196,12 +244,20 @@ function whisperLanguage(settings: VoiceSettings): string {
 
 export type ListenState = 'starting' | 'listening' | 'transcribing' | 'idle';
 
+export type ListenErrorKind =
+  | 'no_speech'
+  | 'permission'
+  | 'unavailable'
+  | 'audio'
+  | 'transcribe'
+  | 'unknown';
+
 export interface ListenCallbacks {
   onState?: (state: ListenState) => void;
   onLevel?: (level: number, speaking: boolean) => void;
   onPartial?: (text: string) => void;
   onFinal: (text: string) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, kind?: ListenErrorKind) => void;
   /** Which engine actually runs, e.g. "Offline · Whisper". */
   onEngine?: (label: string, offline: boolean) => void;
 }
@@ -222,92 +278,124 @@ async function ensureMic(): Promise<boolean> {
   return !!after?.recordAudio;
 }
 
+let activeListenToken = 0;
+let activeListenCancel: (() => void) | null = null;
+
 export async function startListening(
   settings: VoiceSettings,
   cb: ListenCallbacks,
 ): Promise<ListenSession> {
+  const token = ++activeListenToken;
+  activeListenCancel?.();
+  activeListenCancel = null;
+
+  let cancelledBeforeStart = false;
+  let innerSession: ListenSession | null = null;
+
+  const cancelOuter = () => {
+    cancelledBeforeStart = true;
+    if (innerSession) {
+      innerSession.cancel();
+    } else {
+      cb.onState?.('idle');
+    }
+    if (activeListenCancel === cancelOuter) {
+      activeListenCancel = null;
+    }
+  };
+  activeListenCancel = cancelOuter;
+
+  const isSuperseded = () => cancelledBeforeStart || token !== activeListenToken;
+
   cb.onState?.('starting');
   if (!VoiceIO.isAvailable()) {
-    cb.onError?.('Voice needs the Android app.');
-    cb.onState?.('idle');
+    if (!isSuperseded()) {
+      if (activeListenCancel === cancelOuter) activeListenCancel = null;
+      cb.onError?.('Voice needs the Android app.', 'unavailable');
+      cb.onState?.('idle');
+    }
     return { finish: () => {}, cancel: () => {} };
   }
-  if (!(await ensureMic())) {
-    cb.onError?.('Allow the microphone to talk to Dex.');
+
+  const hasMic = await ensureMic();
+  if (isSuperseded()) {
+    return { finish: () => {}, cancel: () => {} };
+  }
+  if (!hasMic) {
+    if (activeListenCancel === cancelOuter) activeListenCancel = null;
+    cb.onError?.('Allow the microphone to talk to Dex.', 'permission');
     cb.onState?.('idle');
     return { finish: () => {}, cancel: () => {} };
   }
 
+  let whisperState: { downloaded: boolean; path: string; sizeBytes: number } | null = null;
   if (settings.engine !== 'system') {
-    const state = await getWhisperModelState(settings.engine);
-    if (state.downloaded) {
-      return startWhisperSession(state.path, settings, cb);
+    whisperState = await getWhisperModelState(settings.engine);
+    if (isSuperseded()) {
+      return { finish: () => {}, cancel: () => {} };
     }
   }
-  return startSystemSession(settings, cb);
+
+  innerSession = whisperState?.downloaded
+    ? startWhisperSession(whisperState.path, settings, cb, () => {
+        if (activeListenCancel === cancelOuter) activeListenCancel = null;
+      })
+    : startSystemSession(settings, cb, () => {
+        if (activeListenCancel === cancelOuter) activeListenCancel = null;
+      });
+
+  return innerSession;
 }
 
 function startWhisperSession(
   modelPath: string,
   settings: VoiceSettings,
   cb: ListenCallbacks,
+  onRelease?: () => void,
 ): ListenSession {
   let ended = false;
   let finishing = false;
   let heardSpeech = false;
   let partialBusy = false;
   let partialJob: { stop: () => Promise<void> } | null = null;
+  let partialPromise: Promise<void> | null = null;
+  let finalJob: { stop: () => Promise<void> } | null = null;
   const language = whisperLanguage(settings);
+  const transcribeOpts = {
+    language,
+    maxThreads: 4,
+    translate: false,
+    beamSize: 1,
+    bestOf: 1,
+    temperature: 0,
+    maxContext: 0,
+  };
+
+  let startPromise: Promise<boolean> | null = null;
   const ctxPromise = getWhisper(modelPath);
-  ctxPromise.catch(() => {});
 
   cb.onEngine?.('Offline · Whisper', true);
 
-  const unsub = VoiceIO.subscribe((ev: VoiceIOEvent) => {
-    if (ended) return;
-    if (ev.type === 'level') {
-      cb.onLevel?.(ev.level, ev.speaking);
-    } else if (ev.type === 'speech_start') {
-      heardSpeech = true;
-    } else if (ev.type === 'autostop') {
-      if (ev.reason === 'no_speech') {
-        cancel();
-        cb.onError?.('I didn’t hear anything. Tap the mic to try again.');
-      } else {
-        finish();
-      }
-    }
-  });
-
-  const partialTimer = setInterval(async () => {
-    if (ended || finishing || partialBusy || !heardSpeech) return;
-    partialBusy = true;
-    try {
-      const ctx = await ctxPromise;
-      const snap = await VoiceIO.snapshotRecording();
-      if (ended || finishing || snap.durationMs < 600) return;
-      const job = ctx.transcribe(snap.path, {
-        language,
-        maxThreads: 4,
-        translate: false,
-      });
-      partialJob = job;
-      const res = await job.promise;
-      partialJob = null;
-      const text = cleanTranscript(res.result ?? '');
-      if (!ended && !finishing && text) cb.onPartial?.(text);
-    } catch {
-      // A failed preview is fine; the final pass is what counts.
-    } finally {
-      partialBusy = false;
-    }
-  }, 1600);
-
   const cleanup = () => {
+    if (ended) return;
     ended = true;
     clearInterval(partialTimer);
     unsub();
+    onRelease?.();
   };
+
+  ctxPromise.catch(err => {
+    if (ended || finishing) return;
+    cleanup();
+    VoiceIO.cancelRecording().catch(() => {});
+    cb.onError?.(
+      err instanceof Error && err.message && !/cancelled/i.test(err.message)
+        ? 'Could not load the Whisper voice model. Try re-downloading it in Voice settings.'
+        : 'Could not load the Whisper voice model.',
+      'transcribe',
+    );
+    cb.onState?.('idle');
+  });
 
   const finish = () => {
     if (ended || finishing) return;
@@ -316,38 +404,51 @@ function startWhisperSession(
     cb.onState?.('transcribing');
     (async () => {
       try {
+        if (startPromise) {
+          await startPromise.catch(() => {});
+          if (ended) return;
+        }
         if (partialJob) {
           await partialJob.stop().catch(() => {});
           partialJob = null;
         }
+        if (partialPromise) {
+          await partialPromise.catch(() => {});
+          if (ended) return;
+        }
         const take = await VoiceIO.stopRecording();
+        if (ended) return;
         if (take.durationMs < 400) {
           cleanup();
-          cb.onError?.('That was too short. Try again.');
+          cb.onError?.('That was too short. Try again.', 'no_speech');
           cb.onState?.('idle');
           return;
         }
         const ctx = await ctxPromise;
-        // Wait for any preview pass still holding the context.
+        if (ended) return;
         for (let i = 0; i < 40 && partialBusy; i += 1) {
           await new Promise<void>(r => setTimeout(r, 50));
+          if (ended) return;
         }
-        const res = await ctx.transcribe(take.path, {
-          language,
-          maxThreads: 4,
-          translate: false,
-        }).promise;
+        const job = ctx.transcribe(take.path, transcribeOpts);
+        finalJob = job;
+        const res = await job.promise;
+        finalJob = null;
+        if (ended) return;
         cleanup();
         const text = cleanTranscript(res.result ?? '');
         if (text) {
           cb.onFinal(text);
         } else {
-          cb.onError?.('I didn’t catch that. Try again.');
+          cb.onError?.('I didn’t catch that. Try again.', 'no_speech');
         }
       } catch (err) {
+        finalJob = null;
+        if (ended) return;
         cleanup();
         cb.onError?.(
           err instanceof Error ? err.message : 'Could not turn speech into text.',
+          'transcribe',
         );
       }
       cb.onState?.('idle');
@@ -358,21 +459,77 @@ function startWhisperSession(
     if (ended) return;
     cleanup();
     partialJob?.stop().catch(() => {});
+    partialJob = null;
+    finalJob?.stop().catch(() => {});
+    finalJob = null;
     VoiceIO.cancelRecording().catch(() => {});
     cb.onState?.('idle');
   };
 
-  VoiceIO.startRecording({
-    silenceMs: 1300,
+  const unsub = VoiceIO.subscribe((ev: VoiceIOEvent) => {
+    if (ended) return;
+    if (ev.type === 'level') {
+      cb.onLevel?.(ev.level, ev.speaking);
+    } else if (ev.type === 'speech_start') {
+      heardSpeech = true;
+    } else if (ev.type === 'stt_error') {
+      cleanup();
+      VoiceIO.cancelRecording().catch(() => {});
+      cb.onError?.(ev.error || 'Microphone error. Try again.', 'audio');
+      cb.onState?.('idle');
+    } else if (ev.type === 'autostop') {
+      if (ev.reason === 'no_speech') {
+        cleanup();
+        VoiceIO.cancelRecording().catch(() => {});
+        cb.onError?.('I didn’t hear anything. Try again.', 'no_speech');
+        cb.onState?.('idle');
+      } else {
+        finish();
+      }
+    }
+  });
+
+  const partialTimer = setInterval(() => {
+    if (ended || finishing || partialBusy || !heardSpeech) return;
+    partialBusy = true;
+    const run = (async () => {
+      try {
+        const ctx = await ctxPromise;
+        if (ended || finishing) return;
+        const snap = await VoiceIO.snapshotRecording();
+        if (ended || finishing || snap.durationMs < 600 || snap.durationMs > 12000) return;
+        const job = ctx.transcribe(snap.path, transcribeOpts);
+        partialJob = job;
+        const res = await job.promise;
+        partialJob = null;
+        const text = cleanTranscript(res.result ?? '');
+        if (!ended && !finishing && text) cb.onPartial?.(text);
+      } catch {
+        // A failed preview is fine; the final pass is what counts.
+      } finally {
+        partialJob = null;
+        partialBusy = false;
+        partialPromise = null;
+      }
+    })();
+    partialPromise = run;
+  }, 2000);
+
+  startPromise = VoiceIO.startRecording({
+    silenceMs: 950,
     maxMs: 30000,
     autoStop: settings.sendOnPause,
-  })
+  });
+  startPromise
     .then(() => {
-      if (!ended) cb.onState?.('listening');
+      if (!ended && !finishing) cb.onState?.('listening');
     })
     .catch(err => {
+      if (ended) return;
       cleanup();
-      cb.onError?.(err instanceof Error ? err.message : 'Microphone failed.');
+      const msg = err instanceof Error ? err.message : 'Microphone failed.';
+      const kind: ListenErrorKind = /permission/i.test(msg) ? 'permission' : 'audio';
+      cb.onError?.(msg, kind);
       cb.onState?.('idle');
     });
 
@@ -382,45 +539,76 @@ function startWhisperSession(
 function startSystemSession(
   settings: VoiceSettings,
   cb: ListenCallbacks,
+  onRelease?: () => void,
 ): ListenSession {
   let ended = false;
+  let finishing = false;
   let lastText = '';
+  let startTimer: ReturnType<typeof setTimeout> | null = null;
+  let finishTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = () => {
+    if (startTimer) {
+      clearTimeout(startTimer);
+      startTimer = null;
+    }
+    if (finishTimer) {
+      clearTimeout(finishTimer);
+      finishTimer = null;
+    }
+  };
+
+  const cleanup = () => {
+    if (ended) return;
+    ended = true;
+    clearTimers();
+    unsub();
+    onRelease?.();
+  };
+
   const unsub = VoiceIO.subscribe((ev: VoiceIOEvent) => {
     if (ended) return;
     switch (ev.type) {
+      case 'ready':
+      case 'speech_start':
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
+        break;
       case 'level':
         cb.onLevel?.(ev.level, ev.speaking);
         break;
       case 'stt_partial':
+        if (startTimer) {
+          clearTimeout(startTimer);
+          startTimer = null;
+        }
         if (ev.text) {
           lastText = ev.text;
           cb.onPartial?.(ev.text);
         }
         break;
       case 'stt_final':
-        ended = true;
-        unsub();
+        cleanup();
         cb.onState?.('idle');
         if (ev.text || lastText) {
           cb.onFinal(ev.text || lastText);
         } else {
-          cb.onError?.('I didn’t catch that. Try again.');
+          cb.onError?.('I didn’t catch that. Try again.', 'no_speech');
         }
         break;
-      case 'stt_error':
-        ended = true;
-        unsub();
+      case 'stt_error': {
+        cleanup();
         cb.onState?.('idle');
         if (lastText) {
           cb.onFinal(lastText);
         } else {
-          cb.onError?.(
-            ev.code === 7 || ev.code === 6
-              ? 'I didn’t hear anything. Tap the mic to try again.'
-              : 'The phone’s recognizer is not available. Download Whisper in Voice settings.',
-          );
+          const info = speechErrorInfo(ev.code);
+          cb.onError?.(info.message, info.kind);
         }
         break;
+      }
       default:
         break;
     }
@@ -428,31 +616,72 @@ function startSystemSession(
 
   VoiceIO.startSystemRecognition(settings.language, true)
     .then(res => {
+      if (ended) {
+        VoiceIO.cancelSystemRecognition().catch(() => {});
+        return;
+      }
       cb.onEngine?.(
         res.onDevice ? 'Phone · on-device' : 'Phone recognizer',
         res.onDevice,
       );
-      if (!ended) cb.onState?.('listening');
+      cb.onState?.('listening');
+      startTimer = setTimeout(() => {
+        if (ended || finishing) return;
+        cleanup();
+        VoiceIO.cancelSystemRecognition().catch(() => {});
+        cb.onError?.('The speech recognizer did not respond. Try again.', 'audio');
+        cb.onState?.('idle');
+      }, 10000);
     })
     .catch(err => {
-      ended = true;
-      unsub();
-      cb.onError?.(
-        err instanceof Error ? err.message : 'Speech recognizer unavailable.',
-      );
+      if (ended) return;
+      cleanup();
+      const msg = err instanceof Error ? err.message : 'Speech recognizer unavailable.';
+      const kind: ListenErrorKind =
+        err?.code === 'STT_PRIVATE_ONLY' || /offline|Whisper/i.test(msg)
+          ? 'unavailable'
+          : err?.code === 'AUDIO_PERMISSION' || /permission/i.test(msg)
+            ? 'permission'
+            : 'audio';
+      cb.onError?.(msg, kind);
       cb.onState?.('idle');
     });
 
+  const finalizeFromTimeout = () => {
+    if (ended) return;
+    cleanup();
+    VoiceIO.cancelSystemRecognition().catch(() => {});
+    cb.onState?.('idle');
+    if (lastText) {
+      cb.onFinal(lastText);
+    } else {
+      cb.onError?.('I didn’t hear anything. Try again.', 'no_speech');
+    }
+  };
+
   return {
     finish: () => {
-      if (ended) return;
+      if (ended || finishing) return;
+      finishing = true;
+      if (startTimer) {
+        clearTimeout(startTimer);
+        startTimer = null;
+      }
       cb.onState?.('transcribing');
-      VoiceIO.stopSystemRecognition().catch(() => {});
+      finishTimer = setTimeout(finalizeFromTimeout, 2500);
+      VoiceIO.stopSystemRecognition()
+        .then(stopped => {
+          if (!ended && stopped === false) {
+            finalizeFromTimeout();
+          }
+        })
+        .catch(() => {
+          finalizeFromTimeout();
+        });
     },
     cancel: () => {
       if (ended) return;
-      ended = true;
-      unsub();
+      cleanup();
       VoiceIO.cancelSystemRecognition().catch(() => {});
       cb.onState?.('idle');
     },
@@ -460,6 +689,59 @@ function startSystemSession(
 }
 
 // ---------------------------------------------------------------- speaking
+
+/**
+ * Android's speech error codes in plain words. Only a missing language or
+ * recognizer needs Whisper; most errors just need another try.
+ */
+export function speechErrorInfo(code: number | undefined): {
+  message: string;
+  kind: ListenErrorKind;
+} {
+  switch (code) {
+    case 6: // speech timeout
+    case 7: // no match
+      return {
+        message: 'I didn’t hear anything. Tap to try again.',
+        kind: 'no_speech',
+      };
+    case 9:
+      return {
+        message: 'Dex needs the microphone. Allow it in Phone access & safety.',
+        kind: 'permission',
+      };
+    case 1: // network timeout
+    case 2: // network
+    case 4: // server
+      return {
+        message: 'The recognizer stopped. Tap to try again.',
+        kind: 'audio',
+      };
+    case 3: // audio
+    case 5: // client
+    case 8: // busy
+    case 11: // server disconnected
+      return {
+        message: 'I couldn’t hear you clearly. Tap to try again.',
+        kind: 'audio',
+      };
+    case 12: // language not supported
+    case 13: // language unavailable
+      return {
+        message: 'This phone can’t recognise your language offline. Download Whisper in Voice settings.',
+        kind: 'unavailable',
+      };
+    default:
+      return {
+        message: 'I couldn’t hear that. Tap to try again, or download Whisper in Voice settings.',
+        kind: 'unknown',
+      };
+  }
+}
+
+export function speechErrorText(code: number | undefined): string {
+  return speechErrorInfo(code).message;
+}
 
 /** Removes markdown, emoji and symbols that sound bad when read aloud. */
 export function speakableText(text: string): string {
@@ -474,13 +756,251 @@ export function speakableText(text: string): string {
     .trim();
 }
 
+const STREAM_ABBREV_RE =
+  /(?:\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Rs|vs|etc|No|approx|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.|(?:e\.g|i\.e|a\.m|p\.m)\.|(?:^|\s)[A-Z]\.)$/i;
+
+/**
+ * Splits streamed text at safe sentence/paragraph boundaries without breaking
+ * decimals, abbreviations, numbered list markers, code fences, or links.
+ */
+export function extractReadySentences(
+  fullText: string,
+  consumedLen: number,
+  isFinal: boolean,
+): { sentences: string[]; nextConsumedLen: number } {
+  let start = Math.max(0, Math.min(consumedLen, fullText.length));
+  if (start >= fullText.length) {
+    return { sentences: [], nextConsumedLen: fullText.length };
+  }
+
+  const sentences: string[] = [];
+
+  for (let i = start; i < fullText.length; i += 1) {
+    const ch = fullText[i];
+    const minLen = start === 0 && sentences.length === 0 ? 18 : 28;
+
+    let boundaryEnd = -1;
+    if (ch === '\n') {
+      const seg = fullText.slice(start, i).trim();
+      const isDoubleBreak = fullText[i + 1] === '\n';
+      if (seg.length >= (isDoubleBreak ? 18 : Math.max(minLen, 20))) {
+        boundaryEnd = i + 1;
+      }
+    } else if (ch === '.' || ch === '!' || ch === '?') {
+      const next = fullText[i + 1] ?? '';
+      const atEnd = i + 1 === fullText.length;
+      // While still streaming, wait for trailing whitespace so decimals, ellipses,
+      // and abbreviations are never split mid-token.
+      if (!(/\s/.test(next) || (isFinal && atEnd))) {
+        continue;
+      }
+      if (ch === '.') {
+        if (next === '.' || (i > 0 && fullText[i - 1] === '.')) continue;
+        const lineStart = Math.max(start, fullText.lastIndexOf('\n', i) + 1);
+        if (/^\s*\d+$/.test(fullText.slice(lineStart, i))) continue;
+        const upToDot = fullText.slice(start, i + 1);
+        if (STREAM_ABBREV_RE.test(upToDot)) continue;
+      }
+      const seg = fullText.slice(start, i + 1).trim();
+      if (seg.length >= minLen) {
+        boundaryEnd = i + 1;
+      }
+    }
+
+    if (boundaryEnd === -1) continue;
+
+    // Wait if inside an unclosed code fence or unclosed markdown link while streaming.
+    if (!isFinal) {
+      const prefix = fullText.slice(0, boundaryEnd);
+      const fenceCount = prefix.match(/```/g)?.length ?? 0;
+      if (fenceCount % 2 === 1) continue;
+
+      const tailSeg = fullText.slice(start, boundaryEnd);
+      const lastOpen = tailSeg.lastIndexOf('[');
+      if (lastOpen !== -1) {
+        const afterOpen = tailSeg.slice(lastOpen + 1);
+        const closeBracket = afterOpen.indexOf(']');
+        if (closeBracket === -1) continue;
+        const afterClose = afterOpen.slice(closeBracket + 1);
+        if (/^\s*\(/.test(afterClose) && afterClose.indexOf(')') === -1) continue;
+      }
+    }
+
+    const ready = fullText.slice(start, boundaryEnd).trim();
+    if (ready) {
+      sentences.push(ready);
+    }
+    start = boundaryEnd;
+    while (start < fullText.length && /\s/.test(fullText[start])) {
+      start += 1;
+    }
+    i = start - 1;
+  }
+
+  if (isFinal) {
+    const tail = fullText.slice(start).trim();
+    if (tail) {
+      sentences.push(tail);
+    }
+    return { sentences, nextConsumedLen: fullText.length };
+  }
+
+  return { sentences, nextConsumedLen: start };
+}
+
 export interface SpeakCallbacks {
   onStart?: () => void;
   onRange?: (start: number, end: number) => void;
   onDone?: (interrupted: boolean) => void;
 }
 
+export interface StreamingSpeakCallbacks {
+  onStart?: () => void;
+  onUpdate?: (spokenText: string, spokenEnd: number) => void;
+  onDone?: (interrupted: boolean) => void;
+}
+
+export interface StreamingSpeaker {
+  push: (rawText: string) => void;
+  finish: (finalRawText: string) => void;
+  stop: () => void;
+  hasStarted: () => boolean;
+}
+
 let utteranceCounter = 0;
+
+export function createStreamingSpeaker(
+  settings: Pick<VoiceSettings, 'speechRate' | 'voiceName'>,
+  cb: StreamingSpeakCallbacks = {},
+): StreamingSpeaker {
+  let rawConsumed = 0;
+  let rawPrefix = '';
+  let spokenText = '';
+  let spokenEnd = 0;
+  let hasQueuedAny = false;
+  let started = false;
+  let inputFinished = false;
+  let done = false;
+  const inFlight = new Map<string, { baseOffset: number; length: number }>();
+
+  const complete = (interrupted: boolean) => {
+    if (done) return;
+    done = true;
+    unsub();
+    inFlight.clear();
+    cb.onDone?.(interrupted);
+  };
+
+  const unsub = VoiceIO.subscribe((ev: VoiceIOEvent) => {
+    if (done || !('utteranceId' in ev)) return;
+    const meta = inFlight.get(ev.utteranceId);
+    if (!meta) return;
+    if (ev.type === 'tts_start') {
+      if (!started) {
+        started = true;
+        cb.onStart?.();
+      }
+    } else if (ev.type === 'tts_range') {
+      const nextEnd = meta.baseOffset + ev.end;
+      if (nextEnd > spokenEnd) {
+        spokenEnd = nextEnd;
+        cb.onUpdate?.(spokenText, spokenEnd);
+      }
+    } else if (ev.type === 'tts_done' || ev.type === 'tts_error') {
+      inFlight.delete(ev.utteranceId);
+      spokenEnd = Math.max(spokenEnd, meta.baseOffset + meta.length);
+      cb.onUpdate?.(spokenText, spokenEnd);
+      if (ev.type === 'tts_done' && ev.interrupted) {
+        complete(true);
+      } else if (inputFinished && inFlight.size === 0) {
+        complete(false);
+      }
+    }
+  });
+
+  const enqueueChunk = (rawChunk: string) => {
+    if (done) return;
+    const clean = speakableText(rawChunk);
+    if (!clean) return;
+    const baseOffset = spokenText.length ? spokenText.length + 1 : 0;
+    spokenText = spokenText ? `${spokenText} ${clean}` : clean;
+    utteranceCounter += 1;
+    const utteranceId = `ma_s_${Date.now()}_${utteranceCounter}`;
+    inFlight.set(utteranceId, { baseOffset, length: clean.length });
+    const queue = hasQueuedAny;
+    hasQueuedAny = true;
+    cb.onUpdate?.(spokenText, spokenEnd);
+
+    VoiceIO.speak(clean, {
+      rate: settings.speechRate,
+      voiceName: settings.voiceName,
+      utteranceId,
+      queue,
+    })
+      .then(ok => {
+        if (done) return;
+        if (!ok && inFlight.delete(utteranceId)) {
+          spokenEnd = Math.max(spokenEnd, baseOffset + clean.length);
+          cb.onUpdate?.(spokenText, spokenEnd);
+          if (inputFinished && inFlight.size === 0) {
+            complete(false);
+          }
+        }
+      })
+      .catch(() => {
+        if (done) return;
+        if (inFlight.delete(utteranceId)) {
+          spokenEnd = Math.max(spokenEnd, baseOffset + clean.length);
+          cb.onUpdate?.(spokenText, spokenEnd);
+          if (inputFinished && inFlight.size === 0) {
+            complete(false);
+          }
+        }
+      });
+  };
+
+  const ingest = (rawText: string, isFinal: boolean) => {
+    if (done) return;
+    const answerText = splitThinking(rawText).answer;
+    if (rawPrefix && !answerText.startsWith(rawPrefix)) {
+      rawConsumed = 0;
+      rawPrefix = '';
+    }
+    const { sentences, nextConsumedLen } = extractReadySentences(
+      answerText,
+      rawConsumed,
+      isFinal,
+    );
+    rawConsumed = nextConsumedLen;
+    rawPrefix = answerText.slice(0, nextConsumedLen);
+    for (const s of sentences) {
+      enqueueChunk(s);
+    }
+  };
+
+  return {
+    push: (rawText: string) => {
+      if (done || inputFinished) return;
+      ingest(rawText, false);
+    },
+    finish: (finalRawText: string) => {
+      if (done || inputFinished) return;
+      inputFinished = true;
+      ingest(finalRawText, true);
+      if (inFlight.size === 0 && !done) {
+        setTimeout(() => {
+          complete(false);
+        }, 0);
+      }
+    },
+    stop: () => {
+      if (done) return;
+      VoiceIO.stopSpeaking().catch(() => {});
+      complete(true);
+    },
+    hasStarted: () => started,
+  };
+}
 
 export function speak(
   text: string,
@@ -491,42 +1011,51 @@ export function speak(
   utteranceCounter += 1;
   const utteranceId = `ma_${Date.now()}_${utteranceCounter}`;
   let finished = false;
+  const finish = (interrupted: boolean) => {
+    if (finished) return;
+    finished = true;
+    unsub();
+    cb.onDone?.(interrupted);
+  };
   const unsub = VoiceIO.subscribe((ev: VoiceIOEvent) => {
     if (!('utteranceId' in ev) || ev.utteranceId !== utteranceId) return;
     if (ev.type === 'tts_start') cb.onStart?.();
     else if (ev.type === 'tts_range') cb.onRange?.(ev.start, ev.end);
     else if (ev.type === 'tts_done' || ev.type === 'tts_error') {
-      if (finished) return;
-      finished = true;
-      unsub();
-      cb.onDone?.(ev.type === 'tts_done' ? !!ev.interrupted : true);
+      finish(ev.type === 'tts_done' ? !!ev.interrupted : true);
     }
   });
   if (!spoken) {
     unsub();
-    setTimeout(() => cb.onDone?.(false), 0);
-    return { spoken, stop: () => {} };
+    setTimeout(() => {
+      if (!finished) {
+        finished = true;
+        cb.onDone?.(false);
+      }
+    }, 0);
+    return {
+      spoken,
+      stop: () => {
+        finished = true;
+      },
+    };
   }
   VoiceIO.speak(spoken, {
     rate: settings.speechRate,
     voiceName: settings.voiceName,
     utteranceId,
-  }).catch(() => {
-    if (!finished) {
-      finished = true;
-      unsub();
-      cb.onDone?.(true);
-    }
-  });
+  })
+    .then(ok => {
+      if (!ok) finish(false);
+    })
+    .catch(() => {
+      finish(true);
+    });
   return {
     spoken,
     stop: () => {
       VoiceIO.stopSpeaking().catch(() => {});
-      if (!finished) {
-        finished = true;
-        unsub();
-        cb.onDone?.(true);
-      }
+      finish(true);
     },
   };
 }

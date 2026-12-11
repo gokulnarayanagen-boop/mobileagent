@@ -5,11 +5,21 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.mobileagent.MainActivity
+import java.util.concurrent.atomic.AtomicBoolean
+
+data class HotspotToggleOutcome(
+    val toggled: Boolean,
+    val opened: Boolean,
+    val already: Boolean,
+    val method: String
+)
 
 data class UiElementSnapshot(
     val index: Int,
@@ -44,32 +54,26 @@ class AgentAccessibilityService : AccessibilityService() {
         var lastExternalElements: List<UiElementSnapshot> = emptyList()
             private set
 
-        @Volatile
-        private var lastCaptureMs: Long = 0L
-
+        /**
+         * Reads the screen ONLY when asked: the app in front, or the app under
+         * Dex's bubble or assistant panel. Nothing is read in the background.
+         */
         fun getScreenText(maxChars: Int = 6000): ScreenTextSnapshot? {
-            val svc = instance ?: return lastExternalScreen
-            val live = svc.captureCurrentWindow(maxChars)
-            if (live != null && live.packageName != svc.applicationContext.packageName) {
-                lastExternalScreen = live
-                return live
-            }
-            return lastExternalScreen ?: live
+            val svc = instance ?: return null
+            val root = svc.appRootForReading() ?: return null
+            val pkg = root.packageName?.toString().orEmpty()
+            val snap = svc.extractTextFromRoot(root, pkg, maxChars)
+            lastExternalScreen = snap
+            return snap
         }
 
         fun getInteractiveElements(maxElements: Int = 50): Pair<String, List<UiElementSnapshot>> {
-            val svc = instance ?: return Pair(
-                lastExternalScreen?.appName ?: "",
-                lastExternalElements
-            )
-            val root = svc.rootInActiveWindow
-            val pkg = root?.packageName?.toString().orEmpty()
-            if (root != null && pkg.isNotEmpty() && pkg != svc.applicationContext.packageName) {
-                val list = svc.collectInteractiveElements(root, maxElements)
-                lastExternalElements = list
-                return Pair(svc.resolveAppLabel(pkg), list)
-            }
-            return Pair(lastExternalScreen?.appName ?: "", lastExternalElements)
+            val svc = instance ?: return Pair("", emptyList())
+            val root = svc.appRootForReading() ?: return Pair("", emptyList())
+            val pkg = root.packageName?.toString().orEmpty()
+            val list = svc.collectInteractiveElements(root, maxElements)
+            lastExternalElements = list
+            return Pair(svc.resolveAppLabel(pkg), list)
         }
 
         fun performAction(action: String, elementIndex: Int, text: String?): Pair<Boolean, String> {
@@ -105,6 +109,240 @@ class AgentAccessibilityService : AccessibilityService() {
             }, timeoutMs)
             return true
         }
+
+        private val HOTSPOT_TILE_REGEX =
+            Regex("\\b(?:mobile\\s+|wi-?fi\\s+|wifi\\s+|personal\\s+|portable\\s+)?hotspot\\b", RegexOption.IGNORE_CASE)
+        private val HOTSPOT_STATE_ON_REGEX =
+            Regex("\\b(?:on|active|enabled)\\b", RegexOption.IGNORE_CASE)
+        private val HOTSPOT_STATE_OFF_REGEX =
+            Regex("\\b(?:off|inactive|disabled)\\b", RegexOption.IGNORE_CASE)
+
+        private class PendingHotspotToggle(
+            val desiredEnabled: Boolean,
+            val done: (HotspotToggleOutcome) -> Unit,
+            var launchedInDexTask: Boolean = false,
+            var drillStepsUsed: Int = 0,
+            var lastDrillMs: Long = 0L,
+            var verifyingClick: Boolean = false,
+            val finished: AtomicBoolean = AtomicBoolean(false),
+            var timeoutRunnable: Runnable? = null,
+        ) {
+            fun complete(outcome: HotspotToggleOutcome) {
+                if (!finished.compareAndSet(false, true)) return
+                timeoutRunnable?.let { main.removeCallbacks(it) }
+                timeoutRunnable = null
+                if (pendingHotspot === this) {
+                    pendingHotspot = null
+                }
+                done(outcome)
+            }
+        }
+
+        private class PendingBluetoothToggle(
+            val desiredEnabled: Boolean,
+            val done: (HotspotToggleOutcome) -> Unit,
+            var launchedInDexTask: Boolean = false,
+            var verifyingClick: Boolean = false,
+            val finished: AtomicBoolean = AtomicBoolean(false),
+            var timeoutRunnable: Runnable? = null,
+        ) {
+            fun complete(outcome: HotspotToggleOutcome) {
+                if (!finished.compareAndSet(false, true)) return
+                timeoutRunnable?.let { main.removeCallbacks(it) }
+                timeoutRunnable = null
+                if (pendingBluetooth === this) {
+                    pendingBluetooth = null
+                }
+                done(outcome)
+            }
+        }
+
+        fun disableService(): Boolean {
+            val svc = instance ?: return false
+            main.post {
+                try {
+                    svc.disableSelf()
+                } catch (_: Exception) {
+                }
+            }
+            return true
+        }
+
+        @Volatile
+        private var pendingHotspot: PendingHotspotToggle? = null
+
+        @Volatile
+        private var pendingBluetooth: PendingBluetoothToggle? = null
+
+        fun toggleHotspot(
+            desiredEnabled: Boolean,
+            openSettings: () -> Pair<Boolean, Boolean>,
+            done: (HotspotToggleOutcome) -> Unit,
+        ): Boolean {
+            val svc = instance ?: return false
+            pendingHotspot?.complete(
+                HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+            )
+            val pending = PendingHotspotToggle(desiredEnabled, done)
+
+            fun fallbackToSettings() {
+                if (pending.finished.get()) return
+                val currentSvc = instance
+                currentSvc?.dismissQuickSettings(returnAfter = false)
+                main.postDelayed({
+                    if (pending.finished.get()) return@postDelayed
+                    val (opened, inDexTask) = try {
+                        openSettings()
+                    } catch (_: Exception) {
+                        Pair(false, false)
+                    }
+                    if (!opened) {
+                        pending.complete(
+                            HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+                        )
+                        return@postDelayed
+                    }
+                    pending.launchedInDexTask = inDexTask
+                    pendingHotspot = pending
+                    val timeout = Runnable {
+                        pending.complete(
+                            HotspotToggleOutcome(toggled = false, opened = true, already = false, method = "settings")
+                        )
+                    }
+                    pending.timeoutRunnable = timeout
+                    main.postDelayed(timeout, 6500L)
+                    main.postDelayed({
+                        if (pending.finished.get()) return@postDelayed
+                        val activeSvc = instance ?: return@postDelayed
+                        val root = activeSvc.rootInActiveWindow ?: return@postDelayed
+                        val pkg = root.packageName?.toString().orEmpty()
+                        if (pkg.isNotEmpty() && pkg != activeSvc.applicationContext.packageName && pkg != "com.android.systemui") {
+                            activeSvc.tryToggleHotspotInSettings(root, pkg, pending)
+                        }
+                    }, 550L)
+                }, 280L)
+            }
+
+            fun inspectQuickSettings(allowRetry: Boolean) {
+                if (pending.finished.get()) return
+                val activeSvc = instance
+                if (activeSvc == null) {
+                    pending.complete(
+                        HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+                    )
+                    return
+                }
+                val (sysUiVisible, match) = activeSvc.findQuickSettingsHotspotTile()
+                if (!sysUiVisible && allowRetry) {
+                    main.postDelayed({ inspectQuickSettings(false) }, 400L)
+                    return
+                }
+                if (match == null || match.currentState == null) {
+                    fallbackToSettings()
+                    return
+                }
+                if (match.currentState == desiredEnabled) {
+                    activeSvc.dismissQuickSettings(returnAfter = true)
+                    pending.complete(
+                        HotspotToggleOutcome(toggled = true, opened = false, already = true, method = "quick_settings")
+                    )
+                    return
+                }
+                var clicked = match.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (!clicked) {
+                    val rect = Rect()
+                    match.node.getBoundsInScreen(rect)
+                    if (!rect.isEmpty) {
+                        val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+                        val gesture = GestureDescription.Builder()
+                            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+                            .build()
+                        clicked = activeSvc.dispatchGesture(gesture, null, null)
+                    }
+                }
+                if (!clicked) {
+                    fallbackToSettings()
+                    return
+                }
+                main.postDelayed({
+                    if (pending.finished.get()) return@postDelayed
+                    val afterSvc = instance
+                    val (_, afterMatch) = afterSvc?.findQuickSettingsHotspotTile() ?: Pair(false, null)
+                    if (afterMatch?.currentState == desiredEnabled) {
+                        afterSvc?.dismissQuickSettings(returnAfter = true)
+                        pending.complete(
+                            HotspotToggleOutcome(toggled = true, opened = false, already = false, method = "quick_settings")
+                        )
+                    } else {
+                        fallbackToSettings()
+                    }
+                }, 450L)
+            }
+
+            main.post {
+                if (pending.finished.get()) return@post
+                val activeSvc = instance
+                if (activeSvc == null) {
+                    pending.complete(
+                        HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+                    )
+                    return@post
+                }
+                val openedShade = activeSvc.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                if (!openedShade) {
+                    fallbackToSettings()
+                    return@post
+                }
+                main.postDelayed({ inspectQuickSettings(true) }, 450L)
+            }
+            return true
+        }
+
+        fun toggleBluetooth(
+            desiredEnabled: Boolean,
+            openSettings: () -> Pair<Boolean, Boolean>,
+            done: (HotspotToggleOutcome) -> Unit,
+        ): Boolean {
+            if (instance == null) return false
+            pendingBluetooth?.complete(
+                HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+            )
+            val pending = PendingBluetoothToggle(desiredEnabled, done)
+
+            main.post {
+                if (pending.finished.get()) return@post
+                val (opened, inDexTask) = try {
+                    openSettings()
+                } catch (_: Exception) {
+                    Pair(false, false)
+                }
+                if (!opened) {
+                    pending.complete(
+                        HotspotToggleOutcome(toggled = false, opened = false, already = false, method = "settings")
+                    )
+                    return@post
+                }
+                pending.launchedInDexTask = inDexTask
+                pendingBluetooth = pending
+                val timeout = Runnable {
+                    pending.complete(
+                        HotspotToggleOutcome(toggled = false, opened = true, already = false, method = "settings")
+                    )
+                }
+                pending.timeoutRunnable = timeout
+                main.postDelayed(timeout, 5500L)
+                main.postDelayed({
+                    if (pending.finished.get()) return@postDelayed
+                    val activeSvc = instance ?: return@postDelayed
+                    val root = activeSvc.rootInActiveWindow ?: return@postDelayed
+                    val pkg = root.packageName?.toString().orEmpty()
+                    if (pkg.isNotEmpty() && pkg != activeSvc.applicationContext.packageName && pkg != "com.android.systemui") {
+                        activeSvc.tryToggleBluetoothInSettings(root, pkg, pending)
+                    }
+                }, 550L)
+            }
+            return true
+        }
     }
 
     private var cachedLiveNodes: MutableList<AccessibilityNodeInfo> = mutableListOf()
@@ -128,17 +366,37 @@ class AgentAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == applicationContext.packageName) return
+        // Only a task the user just asked for (WhatsApp Send, hotspot). The
+        // screen is never copied in the background.
         pendingSend?.let { if (it.pkg == pkg) trySend(root, it) }
-
-        val now = System.currentTimeMillis()
-        if (now - lastCaptureMs < 550L) return
-        lastCaptureMs = now
-
-        val textSnap = extractTextFromRoot(root, pkg, 6000)
-        if (textSnap.text.isNotBlank()) {
-            lastExternalScreen = textSnap
+        if (pkg != "com.android.systemui") {
+            pendingHotspot?.let { tryToggleHotspotInSettings(root, pkg, it) }
+            pendingBluetooth?.let { tryToggleBluetoothInSettings(root, pkg, it) }
         }
-        lastExternalElements = collectInteractiveElements(root, 50)
+    }
+
+    /**
+     * The app to read on request: the one in front, or, when Dex's own bubble
+     * or assistant panel is on top, the app window just below it.
+     */
+    private fun appRootForReading(): AccessibilityNodeInfo? {
+        val own = applicationContext.packageName
+        val active = rootInActiveWindow
+        val activePkg = active?.packageName?.toString().orEmpty()
+        if (active != null && activePkg.isNotEmpty() && activePkg != own && activePkg != "com.android.systemui") {
+            return active
+        }
+        return try {
+            windows
+                ?.filter { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+                ?.mapNotNull { it.root }
+                ?.firstOrNull {
+                    val p = it.packageName?.toString().orEmpty()
+                    p.isNotEmpty() && p != own && p != "com.android.systemui"
+                }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun trySend(root: AccessibilityNodeInfo, p: PendingSend) {
@@ -154,20 +412,622 @@ class AgentAccessibilityService : AccessibilityService() {
         p.done(true)
         // Back to Dex once it has gone.
         main.postDelayed({
-            try {
-                val back = packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
-                }
-                if (back != null) startActivity(back)
-            } catch (_: Exception) {
-            }
+            returnToDex(maxBackSteps = 2, preferBack = false)
         }, 700)
     }
 
-    private fun captureCurrentWindow(maxChars: Int): ScreenTextSnapshot? {
-        val root = rootInActiveWindow ?: return null
-        val pkg = root.packageName?.toString().orEmpty()
-        return extractTextFromRoot(root, pkg, maxChars)
+    private data class QuickSettingsTileMatch(
+        val node: AccessibilityNodeInfo,
+        val currentState: Boolean?,
+    )
+
+    private data class TileLabelSnapshot(
+        val text: String,
+        val state: String,
+        val partCount: Int,
+    )
+
+    private fun collectTileLabels(node: AccessibilityNodeInfo): TileLabelSnapshot {
+        val textParts = mutableListOf<String>()
+        val stateParts = mutableListOf<String>()
+
+        fun appendNodeLabels(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            n.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { textParts.add(it) }
+            n.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { textParts.add(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                n.stateDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { stateParts.add(it) }
+            }
+        }
+
+        appendNodeLabels(node)
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            appendNodeLabels(child)
+            for (j in 0 until child.childCount) {
+                appendNodeLabels(child.getChild(j))
+            }
+        }
+        return TileLabelSnapshot(
+            text = textParts.joinToString(" "),
+            state = stateParts.joinToString(" "),
+            partCount = textParts.size,
+        )
+    }
+
+    private fun findQuickSettingsHotspotTile(): Pair<Boolean, QuickSettingsTileMatch?> {
+        var sysUiVisible = false
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        try {
+            windows?.forEach { w ->
+                val r = w.root ?: return@forEach
+                if (r.packageName?.toString() == "com.android.systemui") {
+                    sysUiVisible = true
+                    roots.add(r)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val active = rootInActiveWindow
+            if (active != null && active.packageName?.toString() == "com.android.systemui") {
+                sysUiVisible = true
+                if (roots.none { it === active }) {
+                    roots.add(active)
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (!sysUiVisible) return Pair(false, null)
+
+        var match: QuickSettingsTileMatch? = null
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 18 || match != null) return
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+                if (match != null) return
+            }
+            if (node.isVisibleToUser && node.isClickable && node.childCount <= 6) {
+                val labels = collectTileLabels(node)
+                if (labels.partCount > 5) return
+                val fullText = listOf(labels.text, labels.state).filter { it.isNotEmpty() }.joinToString(" ")
+                val lower = fullText.lowercase()
+                if (
+                    HOTSPOT_TILE_REGEX.containsMatchIn(fullText) &&
+                    !lower.contains("instant") &&
+                    !lower.contains("auto") &&
+                    !lower.contains("settings")
+                ) {
+                    val state: Boolean? = if (node.isCheckable) {
+                        isNodeChecked(node)
+                    } else {
+                        val stateSource = labels.state.ifEmpty { fullText }
+                        when {
+                            HOTSPOT_STATE_ON_REGEX.containsMatchIn(stateSource) -> true
+                            HOTSPOT_STATE_OFF_REGEX.containsMatchIn(stateSource) -> false
+                            HOTSPOT_STATE_ON_REGEX.containsMatchIn(fullText) -> true
+                            HOTSPOT_STATE_OFF_REGEX.containsMatchIn(fullText) -> false
+                            else -> null
+                        }
+                    }
+                    match = QuickSettingsTileMatch(node, state)
+                }
+            }
+        }
+
+        for (r in roots) {
+            walk(r, 0)
+            if (match != null) break
+        }
+        return Pair(true, match)
+    }
+
+    private fun activePackageName(): String {
+        val activePkg = rootInActiveWindow?.packageName?.toString().orEmpty()
+        if (activePkg.isNotEmpty()) return activePkg
+        return try {
+            windows?.firstOrNull { it.isActive }?.root?.packageName?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun isDexInForeground(): Boolean =
+        activePackageName() == applicationContext.packageName
+
+    private fun isLauncherPackage(pkg: String): Boolean {
+        if (pkg.isEmpty()) return false
+        val p = pkg.lowercase()
+        return p.contains("launcher") || p == "com.bbk.launcher2" || p.endsWith(".home")
+    }
+
+    private fun startMainActivityIntent() {
+        try {
+            val back = Intent(this, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+            }
+            startActivity(back)
+        } catch (_: Exception) {
+            try {
+                val launch = packageManager.getLaunchIntentForPackage(packageName)?.apply {
+                    addFlags(
+                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+                }
+                if (launch != null) startActivity(launch)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Reliably brings Dex back to the foreground after changing Settings or dismissing the shade,
+     * navigating past Android 14/15/16 & OEM Background Activity Launch (BAL) restrictions.
+     */
+    private fun returnToDex(maxBackSteps: Int = 3, preferBack: Boolean = false) {
+        if (isDexInForeground()) return
+
+        fun stepBackThenFallback(remaining: Int) {
+            if (isDexInForeground()) return
+            val curPkg = activePackageName()
+            if (remaining <= 0 || isLauncherPackage(curPkg)) {
+                startMainActivityIntent()
+                return
+            }
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            main.postDelayed({
+                stepBackThenFallback(remaining - 1)
+            }, 260L)
+        }
+
+        if (preferBack) {
+            stepBackThenFallback(maxBackSteps)
+        } else {
+            startMainActivityIntent()
+            main.postDelayed({
+                if (!isDexInForeground()) {
+                    stepBackThenFallback(maxBackSteps)
+                }
+            }, 350L)
+        }
+    }
+
+    private fun dismissQuickSettings(returnAfter: Boolean = true) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            } else if (activePackageName() == "com.android.systemui") {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+            }
+            main.postDelayed({
+                if (activePackageName() == "com.android.systemui") {
+                    performGlobalAction(GLOBAL_ACTION_BACK)
+                    main.postDelayed({
+                        if (activePackageName() == "com.android.systemui") {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        }
+                        if (returnAfter && !isDexInForeground()) {
+                            main.postDelayed({
+                                returnToDex(maxBackSteps = 1, preferBack = false)
+                            }, 200L)
+                        }
+                    }, 260L)
+                } else if (returnAfter && !isDexInForeground()) {
+                    returnToDex(maxBackSteps = 1, preferBack = false)
+                }
+            }, 260L)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun collectTextLeaves(node: AccessibilityNodeInfo?, maxLeaves: Int = 6): List<String> {
+        val leaves = mutableListOf<String>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 6 || leaves.size >= maxLeaves) return
+            if (n.isVisibleToUser) {
+                val t = n.text?.toString()?.trim().orEmpty()
+                val d = n.contentDescription?.toString()?.trim().orEmpty()
+                val v = t.ifEmpty { d }
+                if (v.isNotEmpty() && !leaves.contains(v)) {
+                    leaves.add(v)
+                }
+            }
+            for (i in 0 until n.childCount) {
+                walk(n.getChild(i), depth + 1)
+                if (leaves.size >= maxLeaves) break
+            }
+        }
+        walk(node, 0)
+        return leaves
+    }
+
+    private fun rowTextForSwitch(switchNode: AccessibilityNodeInfo): String {
+        val selfParts = mutableListOf<String>()
+        switchNode.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { selfParts.add(it) }
+        switchNode.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { selfParts.add(it) }
+
+        var rowContainer: AccessibilityNodeInfo? = switchNode
+        var cur: AccessibilityNodeInfo? = switchNode.parent
+        for (step in 1..3) {
+            if (cur == null) break
+            val leaves = collectTextLeaves(cur, 8)
+            if (leaves.size <= 6) {
+                rowContainer = cur
+                if (cur.isClickable) break
+            } else {
+                break
+            }
+            cur = cur.parent
+        }
+        val rowLeaves = collectTextLeaves(rowContainer, 6)
+        return (selfParts + rowLeaves).distinct().joinToString(" ").trim()
+    }
+
+    private fun clickSwitchOrRow(switchNode: AccessibilityNodeInfo): Boolean {
+        if (switchNode.isClickable && switchNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            return true
+        }
+        var target: AccessibilityNodeInfo? = switchNode.parent
+        for (i in 0 until 3) {
+            if (target == null) break
+            if (target.isClickable && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            target = target.parent
+        }
+        val rect = Rect()
+        switchNode.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+                .build()
+            if (dispatchGesture(gesture, null, null)) return true
+        }
+        return false
+    }
+
+    private fun findHotspotMasterSwitch(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+    ): AccessibilityNodeInfo? {
+        val excludedKeywords = listOf(
+            "automatically", "auto", "compatibility", "extend", "maximize",
+            "instant", "usb", "bluetooth", "ethernet", "timeout", "power",
+            "band", "5 ghz", "6 ghz", "wi-fi 6", "wifi 6", "protected",
+            "hidden", "broadcast", "one-time", "password", "security", "speed"
+        )
+
+        val switches = mutableListOf<AccessibilityNodeInfo>()
+        fun findSwitches(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 22) return
+            if (node.isVisibleToUser) {
+                val cls = node.className?.toString().orEmpty()
+                if (
+                    node.isCheckable ||
+                    cls.endsWith("Switch") ||
+                    cls.endsWith("CheckBox") ||
+                    cls.endsWith("ToggleButton")
+                ) {
+                    switches.add(node)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                findSwitches(node.getChild(i), depth + 1)
+            }
+        }
+        findSwitches(root, 0)
+
+        val screenSnapshotText = extractTextFromRoot(root, pkg, 1200).text
+        val headerMentionsHotspot = screenSnapshotText.lines()
+            .take(4)
+            .any { it.contains("hotspot", ignoreCase = true) }
+
+        for (sw in switches) {
+            val rowText = rowTextForSwitch(sw)
+            val lower = rowText.lowercase()
+            if (excludedKeywords.any { lower.contains(it) }) continue
+
+            if (lower.contains("hotspot")) {
+                return sw
+            }
+
+            if (headerMentionsHotspot) {
+                val viewId = sw.viewIdResourceName?.lowercase().orEmpty()
+                val isMasterId = viewId.contains("switch_widget") ||
+                    viewId.contains("switch_bar") ||
+                    viewId.contains("main_switch")
+                val isMasterLabel = Regex("\\b(?:use wi-?fi hotspot|use hotspot|on|off)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(rowText)
+                if (isMasterId || isMasterLabel) {
+                    return sw
+                }
+            }
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isNodeChecked(node: AccessibilityNodeInfo): Boolean = node.isChecked
+
+    private fun isSwitchDesiredState(
+        sw: AccessibilityNodeInfo,
+        pkg: String,
+        desiredEnabled: Boolean,
+    ): Boolean {
+        if (sw.refresh()) {
+            return isNodeChecked(sw) == desiredEnabled
+        }
+        val activeRoot = rootInActiveWindow ?: return false
+        val activePkg = activeRoot.packageName?.toString().orEmpty()
+        if (activePkg.isEmpty()) return false
+        val reFound = findHotspotMasterSwitch(activeRoot, activePkg.ifEmpty { pkg }) ?: return false
+        return isNodeChecked(reFound) == desiredEnabled
+    }
+
+    private fun verifySwitchState(
+        delaysMs: List<Long>,
+        index: Int,
+        isStopped: () -> Boolean,
+        check: () -> Boolean,
+        onMatched: () -> Unit,
+        onTimeout: () -> Unit,
+    ) {
+        if (isStopped()) return
+        main.postDelayed({
+            if (isStopped()) return@postDelayed
+            if (check()) {
+                onMatched()
+            } else if (index + 1 < delaysMs.size) {
+                verifySwitchState(delaysMs, index + 1, isStopped, check, onMatched, onTimeout)
+            } else {
+                onTimeout()
+            }
+        }, delaysMs[index])
+    }
+
+    private fun tryToggleHotspotInSettings(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+        p: PendingHotspotToggle,
+    ) {
+        if (p.finished.get() || p.verifyingClick) return
+        val isSettingsPkg = pkg.contains("settings", ignoreCase = true) ||
+            pkg.contains("tether", ignoreCase = true) ||
+            pkg.contains("wireless", ignoreCase = true)
+        if (!isSettingsPkg) return
+
+        val matchedSwitch = findHotspotMasterSwitch(root, pkg)
+
+        if (matchedSwitch != null) {
+            val currentlyOn = isNodeChecked(matchedSwitch)
+            if (currentlyOn == p.desiredEnabled) {
+                p.complete(
+                    HotspotToggleOutcome(toggled = true, opened = true, already = true, method = "settings")
+                )
+                main.postDelayed({
+                    returnToDex(maxBackSteps = p.drillStepsUsed + 2, preferBack = p.launchedInDexTask)
+                }, 250L)
+                return
+            }
+            if (clickSwitchOrRow(matchedSwitch)) {
+                p.verifyingClick = true
+                verifySwitchState(
+                    delaysMs = listOf(350L, 450L, 500L),
+                    index = 0,
+                    isStopped = { p.finished.get() },
+                    check = { isSwitchDesiredState(matchedSwitch, pkg, p.desiredEnabled) },
+                    onMatched = {
+                        p.complete(
+                            HotspotToggleOutcome(toggled = true, opened = true, already = false, method = "settings")
+                        )
+                        main.postDelayed({
+                            returnToDex(maxBackSteps = p.drillStepsUsed + 2, preferBack = p.launchedInDexTask)
+                        }, 250L)
+                    },
+                    onTimeout = {
+                        // Tap gesture fallback once if ACTION_CLICK did not flip the switch
+                        val rect = Rect()
+                        matchedSwitch.getBoundsInScreen(rect)
+                        val tapped = if (!rect.isEmpty) {
+                            val path = Path().apply { moveTo(rect.centerX().toFloat(), rect.centerY().toFloat()) }
+                            val gesture = GestureDescription.Builder()
+                                .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+                                .build()
+                            dispatchGesture(gesture, null, null)
+                        } else {
+                            false
+                        }
+                        if (!tapped) {
+                            p.complete(
+                                HotspotToggleOutcome(toggled = false, opened = true, already = false, method = "settings")
+                            )
+                            return@verifySwitchState
+                        }
+                        verifySwitchState(
+                            delaysMs = listOf(400L, 500L),
+                            index = 0,
+                            isStopped = { p.finished.get() },
+                            check = { isSwitchDesiredState(matchedSwitch, pkg, p.desiredEnabled) },
+                            onMatched = {
+                                p.complete(
+                                    HotspotToggleOutcome(toggled = true, opened = true, already = false, method = "settings")
+                                )
+                                main.postDelayed({
+                                    returnToDex(maxBackSteps = p.drillStepsUsed + 2, preferBack = p.launchedInDexTask)
+                                }, 250L)
+                            },
+                            onTimeout = {
+                                p.complete(
+                                    HotspotToggleOutcome(toggled = false, opened = true, already = false, method = "settings")
+                                )
+                            },
+                        )
+                    },
+                )
+                return
+            }
+        }
+
+        // Step B: Drill down from parent settings pages ("Hotspot & tethering", "Network & internet")
+        val now = System.currentTimeMillis()
+        if (p.drillStepsUsed < 2 && now - p.lastDrillMs > 700L) {
+            val priority1 = Regex("\\b(?:wi-?fi|wifi|mobile|portable|personal)\\s+hotspot\\b", RegexOption.IGNORE_CASE)
+            val priority2 = Regex("\\b(?:hotspot\\s*(?:&|and)\\s*tethering|tethering)\\b", RegexOption.IGNORE_CASE)
+
+            var p1Node: AccessibilityNodeInfo? = null
+            var p2Node: AccessibilityNodeInfo? = null
+
+            fun findDrillRow(node: AccessibilityNodeInfo?, depth: Int) {
+                if (node == null || depth > 20 || p1Node != null) return
+                if (node.isVisibleToUser && node.isClickable) {
+                    val rowText = collectTextLeaves(node, 4).joinToString(" ")
+                    val lower = rowText.lowercase()
+                    if (
+                        priority1.containsMatchIn(rowText) &&
+                        !lower.contains("instant") &&
+                        !lower.contains("auto") &&
+                        !lower.contains("automatically")
+                    ) {
+                        p1Node = node
+                        return
+                    }
+                    if (p2Node == null && priority2.containsMatchIn(rowText)) {
+                        p2Node = node
+                    }
+                }
+                for (i in 0 until node.childCount) {
+                    findDrillRow(node.getChild(i), depth + 1)
+                    if (p1Node != null) return
+                }
+            }
+
+            findDrillRow(root, 0)
+            val target = p1Node ?: p2Node
+            if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                p.drillStepsUsed += 1
+                p.lastDrillMs = now
+            }
+        }
+    }
+
+    private fun findBluetoothMasterSwitch(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+    ): AccessibilityNodeInfo? {
+        val excludedKeywords = listOf(
+            "scanning", "tethering", "visibility", "receive", "dual", "media", "calls", "pair"
+        )
+        val switches = mutableListOf<AccessibilityNodeInfo>()
+        fun findSwitches(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 22) return
+            if (node.isVisibleToUser) {
+                val cls = node.className?.toString().orEmpty()
+                if (
+                    node.isCheckable ||
+                    cls.endsWith("Switch") ||
+                    cls.endsWith("CheckBox") ||
+                    cls.endsWith("ToggleButton")
+                ) {
+                    switches.add(node)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                findSwitches(node.getChild(i), depth + 1)
+            }
+        }
+        findSwitches(root, 0)
+
+        val headerText = extractTextFromRoot(root, pkg, 900).text
+        val headerMentionsBluetooth = headerText.lines().take(5).any { it.contains("bluetooth", ignoreCase = true) }
+
+        for (sw in switches) {
+            val rowText = rowTextForSwitch(sw)
+            val lower = rowText.lowercase()
+            if (excludedKeywords.any { lower.contains(it) }) continue
+            if (lower.contains("bluetooth")) {
+                return sw
+            }
+            if (headerMentionsBluetooth) {
+                val viewId = sw.viewIdResourceName?.lowercase().orEmpty()
+                val isMasterId = viewId.contains("switch_widget") ||
+                    viewId.contains("switch_bar") ||
+                    viewId.contains("main_switch")
+                val isMasterLabel = Regex("\\b(?:use bluetooth|bluetooth|on|off)\\b", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(rowText)
+                if (isMasterId || isMasterLabel) {
+                    return sw
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isBluetoothSwitchDesiredState(
+        sw: AccessibilityNodeInfo,
+        pkg: String,
+        desiredEnabled: Boolean,
+    ): Boolean {
+        if (sw.refresh()) {
+            return isNodeChecked(sw) == desiredEnabled
+        }
+        val activeRoot = rootInActiveWindow ?: return false
+        val activePkg = activeRoot.packageName?.toString().orEmpty()
+        if (activePkg.isEmpty()) return false
+        val reFound = findBluetoothMasterSwitch(activeRoot, activePkg.ifEmpty { pkg }) ?: return false
+        return isNodeChecked(reFound) == desiredEnabled
+    }
+
+    private fun tryToggleBluetoothInSettings(
+        root: AccessibilityNodeInfo,
+        pkg: String,
+        p: PendingBluetoothToggle,
+    ) {
+        if (p.finished.get() || p.verifyingClick) return
+        val isSettingsPkg = pkg.contains("settings", ignoreCase = true) ||
+            pkg.contains("bluetooth", ignoreCase = true) ||
+            pkg.contains("wireless", ignoreCase = true)
+        if (!isSettingsPkg) return
+
+        val matchedSwitch = findBluetoothMasterSwitch(root, pkg) ?: return
+        if (isNodeChecked(matchedSwitch) == p.desiredEnabled) {
+            p.complete(
+                HotspotToggleOutcome(toggled = true, opened = true, already = true, method = "settings")
+            )
+            main.postDelayed({
+                returnToDex(maxBackSteps = 2, preferBack = p.launchedInDexTask)
+            }, 250L)
+            return
+        }
+        if (clickSwitchOrRow(matchedSwitch)) {
+            p.verifyingClick = true
+            verifySwitchState(
+                delaysMs = listOf(350L, 450L, 500L),
+                index = 0,
+                isStopped = { p.finished.get() },
+                check = { isBluetoothSwitchDesiredState(matchedSwitch, pkg, p.desiredEnabled) },
+                onMatched = {
+                    p.complete(
+                        HotspotToggleOutcome(toggled = true, opened = true, already = false, method = "settings")
+                    )
+                    main.postDelayed({
+                        returnToDex(maxBackSteps = 2, preferBack = p.launchedInDexTask)
+                    }, 250L)
+                },
+                onTimeout = {
+                    p.complete(
+                        HotspotToggleOutcome(toggled = false, opened = true, already = false, method = "settings")
+                    )
+                },
+            )
+        }
     }
 
     private fun extractTextFromRoot(

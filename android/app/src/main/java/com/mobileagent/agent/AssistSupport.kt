@@ -20,6 +20,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.mobileagent.AssistActivity
@@ -64,6 +65,7 @@ object LaunchIntents {
     const val EXTRA_PROMPT = "mobileagent.prompt"
     const val EXTRA_OPEN_SHEET = "mobileagent.openSheet"
     const val EXTRA_OPEN_SESSION = "mobileagent.openSession"
+    const val EXTRA_SHARED_FILE = "mobileagent.sharedFile"
 
     @Volatile var pending: Bundle? = null
     @Volatile var liveContext: ReactApplicationContext? = null
@@ -74,11 +76,13 @@ object LaunchIntents {
         intent.getStringExtra(EXTRA_PROMPT)?.let { b.putString("prompt", it) }
         intent.getStringExtra(EXTRA_OPEN_SHEET)?.let { b.putString("openSheet", it) }
         intent.getStringExtra(EXTRA_OPEN_SESSION)?.let { b.putString("openSession", it) }
+        intent.getBundleExtra(EXTRA_SHARED_FILE)?.let { b.putBundle("sharedFile", it) }
         if (b.isEmpty) return
         // Consume so a rotation or re-delivery does not run it twice.
         intent.removeExtra(EXTRA_PROMPT)
         intent.removeExtra(EXTRA_OPEN_SHEET)
         intent.removeExtra(EXTRA_OPEN_SESSION)
+        intent.removeExtra(EXTRA_SHARED_FILE)
         pending = b
         val ctx = liveContext ?: return
         try {
@@ -122,12 +126,45 @@ class AppLaunchModule(reactContext: ReactApplicationContext) :
     /** From the assist/share panel: continue in the full app. */
     @ReactMethod
     fun openMainApp(prompt: String?, openSheet: String?, promise: Promise) {
+        openMainAppInternal(prompt, openSheet, null, promise)
+    }
+
+    @ReactMethod
+    fun openMainAppWithFile(prompt: String?, fileMap: ReadableMap?, promise: Promise) {
+        val fileBundle = if (fileMap != null) {
+            Bundle().apply {
+                putString("kind", fileMap.getString("kind") ?: "image")
+                putString("path", fileMap.getString("path") ?: "")
+                putString("name", fileMap.getString("name") ?: "Shared file")
+                if (fileMap.hasKey("width") && !fileMap.isNull("width")) {
+                    putDouble("width", fileMap.getDouble("width"))
+                }
+                if (fileMap.hasKey("height") && !fileMap.isNull("height")) {
+                    putDouble("height", fileMap.getDouble("height"))
+                }
+                if (fileMap.hasKey("bytes") && !fileMap.isNull("bytes")) {
+                    putDouble("bytes", fileMap.getDouble("bytes"))
+                }
+            }
+        } else {
+            null
+        }
+        openMainAppInternal(prompt, null, fileBundle, promise)
+    }
+
+    private fun openMainAppInternal(
+        prompt: String?,
+        openSheet: String?,
+        sharedFile: Bundle?,
+        promise: Promise,
+    ) {
         try {
             val ctx = reactApplicationContext
             val intent = Intent(ctx, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 if (!prompt.isNullOrBlank()) putExtra(LaunchIntents.EXTRA_PROMPT, prompt)
                 if (!openSheet.isNullOrBlank()) putExtra(LaunchIntents.EXTRA_OPEN_SHEET, openSheet)
+                if (sharedFile != null) putExtra(LaunchIntents.EXTRA_SHARED_FILE, sharedFile)
             }
             ctx.startActivity(intent)
             (ctx.currentActivity as? AssistActivity)?.finish()

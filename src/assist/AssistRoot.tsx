@@ -41,6 +41,7 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 import { DeviceAgent } from '../native/DeviceAgent';
+import type { PickedFile } from '../native/Files';
 import { AppLaunch } from '../native/NativeBridges';
 import { PlansStore } from '../plans/PlansStore';
 import { presetTime, whenLabel } from '../plans/timeParser';
@@ -58,6 +59,7 @@ interface AssistRootProps {
   mode?: 'assist' | 'share';
   sharedText?: string;
   sharedSubject?: string;
+  sharedFile?: PickedFile;
 }
 
 function firstUrl(text: string): string | null {
@@ -69,16 +71,29 @@ function domainOf(url: string): string {
   return url.replace(/^https?:\/\//i, '').split(/[/?#]/)[0].replace(/^www\./, '');
 }
 
-const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = '', sharedSubject = '' }) => {
+const AssistPanel: React.FC<AssistRootProps> = ({
+  mode = 'assist',
+  sharedText = '',
+  sharedSubject = '',
+  sharedFile,
+}) => {
   const insets = useSafeAreaInsets();
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
-  const [phase, setPhase] = useState<'idle' | 'listening' | 'transcribing'>('idle');
-  const listening = phase === 'listening';
+  const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+  const listening = phase === 'listening' || phase === 'starting';
   const [transcript, setTranscript] = useState('');
   const [typed, setTyped] = useState('');
   const [canSee, setCanSee] = useState(false);
   const [toast, setToast] = useState('');
   const [preview, setPreview] = useState<{ title: string; sub: string; isLink: boolean }>(() => {
+    if (sharedFile?.path) {
+      const kindWord = sharedFile.kind === 'image' ? 'photo' : sharedFile.kind === 'pdf' ? 'PDF' : 'document';
+      return {
+        title: sharedFile.name || `Shared ${kindWord}`,
+        sub: `${kindWord} · shared to Dex`,
+        isLink: false,
+      };
+    }
     const url = firstUrl(sharedText);
     return {
       title: sharedSubject || (url ? domainOf(url) : sharedText.slice(0, 90) || 'Shared text'),
@@ -87,6 +102,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
     };
   });
   const sessionRef = useRef<ListenSession | null>(null);
+  const listenGenRef = useRef(0);
   const lift = useRef(new Animated.Value(40)).current;
   const fade = useRef(new Animated.Value(0)).current;
   const doneRef = useRef(false);
@@ -109,28 +125,57 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
   }, [fade, lift]);
 
   const close = useCallback(() => {
+    listenGenRef.current += 1;
     sessionRef.current?.cancel();
+    sessionRef.current = null;
     AppLaunch.closeAssist().catch(() => {});
   }, []);
 
-  const handOff = useCallback((prompt: string, openSheet?: string) => {
-    if (doneRef.current) return;
-    doneRef.current = true;
-    sessionRef.current?.cancel();
-    AppLaunch.openMainApp(prompt, openSheet).catch(() => {});
-  }, []);
+  const handOff = useCallback(
+    (prompt: string, openSheet?: string) => {
+      if (doneRef.current) return;
+      doneRef.current = true;
+      listenGenRef.current += 1;
+      sessionRef.current?.cancel();
+      sessionRef.current = null;
+      if (sharedFile?.path && !openSheet) {
+        AppLaunch.openMainAppWithFile(prompt, sharedFile).catch(() => {});
+      } else {
+        AppLaunch.openMainApp(prompt, openSheet).catch(() => {});
+      }
+    },
+    [sharedFile],
+  );
 
   const listen = useCallback(
     async (settings: VoiceSettings) => {
+      listenGenRef.current += 1;
+      const gen = listenGenRef.current;
       sessionRef.current?.cancel();
+      sessionRef.current = null;
       finishAskedRef.current = false;
       setTranscript('');
-      setPhase('listening');
+      setPhase('starting');
+      const live = () => aliveRef.current && !doneRef.current && gen === listenGenRef.current;
       const s = await startListening(settings, {
-        onState: st =>
-          setPhase(st === 'transcribing' ? 'transcribing' : st === 'idle' ? 'idle' : 'listening'),
-        onPartial: t => setTranscript(t),
+        onState: st => {
+          if (!live()) return;
+          setPhase(
+            st === 'transcribing'
+              ? 'transcribing'
+              : st === 'starting'
+                ? 'starting'
+                : st === 'idle'
+                  ? 'idle'
+                  : 'listening',
+          );
+        },
+        onPartial: t => {
+          if (live()) setTranscript(t);
+        },
         onFinal: t => {
+          if (!live()) return;
+          sessionRef.current = null;
           setPhase('idle');
           const text = t.trim();
           setTranscript(text);
@@ -145,11 +190,13 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
           }
         },
         onError: msg => {
+          if (!live()) return;
+          sessionRef.current = null;
           setPhase('idle');
           setToast(msg);
         },
       });
-      if (!aliveRef.current || doneRef.current) {
+      if (!live()) {
         s.cancel();
         return;
       }
@@ -251,28 +298,44 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
       icon: Sparkles,
       tint: 'teal',
       primary: true,
-      run: () => handOff(`Summarize this: ${target}`),
+      run: () =>
+        handOff(sharedFile?.path ? 'Summarize this clearly' : `Summarize this: ${target}`),
     },
     {
       label: 'Key points',
       sub: 'As a quick list',
       icon: ListChecks,
       tint: 'blue',
-      run: () => handOff(`Give me the key points of this: ${target}`),
+      run: () =>
+        handOff(
+          sharedFile?.path
+            ? 'Extract the key points and important details'
+            : `Give me the key points of this: ${target}`,
+        ),
     },
     {
       label: 'Translate',
       sub: 'Into your language',
       icon: Languages,
       tint: 'violet',
-      run: () => handOff(`Translate this into English: ${target}`),
+      run: () =>
+        handOff(
+          sharedFile?.path
+            ? 'Translate all text in this into English'
+            : `Translate this into English: ${target}`,
+        ),
     },
     {
       label: 'Send to someone',
       sub: 'With a short note',
       icon: Send,
       tint: 'green',
-      run: () => handOff(`Send a text saying ${target}`),
+      run: () =>
+        handOff(
+          sharedFile?.path
+            ? 'Read the text in this and draft a short message from it'
+            : `Send a text saying ${target}`,
+        ),
     },
     {
       label: 'Remind me later',
@@ -287,14 +350,17 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
       icon: Star,
       tint: 'pink',
       run: () =>
-        handOff(`${sharedSubject ? `${sharedSubject} — ` : ''}${content}`.slice(0, 400), 'remember'),
+        handOff(
+          `${sharedSubject ? `${sharedSubject} — ` : ''}${content || preview.title}`.slice(0, 400),
+          'remember',
+        ),
     },
   ];
 
   const submitTyped = () => {
     const q = typed.trim();
     if (!q) return;
-    if (mode === 'share') {
+    if (mode === 'share' && !sharedFile?.path) {
       handOff(`${q}\n\n${target}`);
     } else {
       handOff(q);
@@ -330,12 +396,30 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
           {mode === 'assist' ? (
             <>
               <View style={styles.headRow}>
-                <View style={styles.orbWrap}>
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    phase === 'listening'
+                      ? 'Finish listening'
+                      : phase === 'idle'
+                        ? 'Start listening'
+                        : 'Listening status'
+                  }
+                  disabled={phase === 'transcribing' || phase === 'starting'}
+                  style={styles.orbWrap}
+                  onPress={() => {
+                    if (phase === 'listening') {
+                      finishAskedRef.current = true;
+                      sessionRef.current?.finish();
+                    } else if (phase === 'idle') {
+                      listen(voice);
+                    }
+                  }}>
                   <BreathingMark
                     size={40}
                     state={listening ? 'listening' : phase === 'transcribing' ? 'thinking' : 'idle'}
                   />
-                </View>
+                </TouchableOpacity>
                 <View style={styles.headText}>
                   <Text style={styles.headTitle}>
                     {listening
@@ -395,7 +479,9 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
                   value={typed}
                   onChangeText={setTyped}
                   onFocus={() => {
+                    listenGenRef.current += 1;
                     sessionRef.current?.cancel();
+                    sessionRef.current = null;
                     setPhase('idle');
                   }}
                   placeholder="Or type a question…"
@@ -412,12 +498,16 @@ const AssistPanel: React.FC<AssistRootProps> = ({ mode = 'assist', sharedText = 
                 ) : (
                   <TouchableOpacity
                     accessibilityLabel={listening ? 'Stop listening' : 'Talk'}
-                    style={styles.sendBtn}
+                    disabled={phase === 'transcribing' || phase === 'starting'}
+                    style={[
+                      styles.sendBtn,
+                      (phase === 'transcribing' || phase === 'starting') && styles.sendOff,
+                    ]}
                     onPress={() => {
-                      if (listening) {
+                      if (phase === 'listening') {
                         finishAskedRef.current = true;
                         sessionRef.current?.finish();
-                      } else {
+                      } else if (phase === 'idle') {
                         listen(voice);
                       }
                     }}>

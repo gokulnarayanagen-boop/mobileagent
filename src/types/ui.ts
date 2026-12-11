@@ -1,4 +1,5 @@
 import type { A2UISurface } from '../a2ui/types';
+import type { MeshSettings } from '../mesh/DexMesh';
 
 export type ResponseStyleId = 'concise' | 'natural' | 'executive';
 
@@ -31,6 +32,8 @@ export interface UserPreferences {
   cloud?: CloudSettings;
   /** The daily morning brief. */
   brief?: BriefSettings;
+  /** Cross-device LAN mesh (iQOO 15R host + Galaxy Tab A9+ client). */
+  mesh?: MeshSettings;
 }
 
 export interface BriefSettings {
@@ -98,7 +101,8 @@ export type ActiveSheet =
   | 'plans'
   | 'activity'
   | 'voice'
-  | 'shortcuts';
+  | 'shortcuts'
+  | 'devices';
 
 export type PersonalizeTab = 'profile' | 'routines' | 'memory';
 
@@ -261,7 +265,15 @@ export interface VoiceSettings {
 export type ActivityOutcome = 'approved' | 'automatic' | 'stopped' | 'failed';
 
 export interface ActivityUndo {
-  tool: 'set_volume' | 'set_brightness' | 'set_flashlight' | 'cancel_reminder';
+  tool:
+    | 'set_volume'
+    | 'set_brightness'
+    | 'set_flashlight'
+    | 'set_hotspot'
+    | 'set_dnd'
+    | 'set_ringer_mode'
+    | 'set_auto_rotate'
+    | 'cancel_reminder';
   args: Record<string, unknown>;
   label: string;
 }

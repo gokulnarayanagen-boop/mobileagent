@@ -59,6 +59,7 @@ import {
 import { llamaEngine } from '../../llm/LlamaEngine';
 import { MemoryBank } from '../../memory/MemoryBank';
 import { buildDraftRecipientUpdate } from '../../agent/RealSurfaceBuilder';
+import { parseYesNo, voiceCardAction } from '../../voice/VoiceConfirm';
 import { MarkdownText } from '../components/MarkdownText';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
@@ -151,6 +152,7 @@ interface AgentScreenProps {
   proactiveSummary: ProactiveSummary;
   loadedModelName: string | null;
   bottomInset: number;
+  isTablet?: boolean;
   onUpdateSession: (
     sessionId: string,
     updater: (prev: ChatSession) => ChatSession,
@@ -167,7 +169,7 @@ interface AgentScreenProps {
   onNewTemporaryChat?: () => void;
   voiceSettings: VoiceSettings;
   /** A prompt handed over from the assist panel, a notification, etc. */
-  pendingPrompt?: { id: string; text: string } | null;
+  pendingPrompt?: { id: string; text: string; sharedFile?: PickedFile } | null;
   onPendingPromptConsumed?: () => void;
 }
 
@@ -270,6 +272,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   proactiveSummary,
   loadedModelName,
   bottomInset,
+  isTablet = false,
   onUpdateSession,
   onOpenDrawer,
   onNewChat,
@@ -324,10 +327,23 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const [isDictating, setIsDictating] = useState(false);
   const [dictatedText, setDictatedText] = useState('');
   const [dictateSeconds, setDictateSeconds] = useState(0);
+  const [dictStatus, setDictStatus] = useState<
+    'listening' | 'transcribing' | 'ready' | 'error'
+  >('listening');
+  const [dictError, setDictError] = useState('');
+  const [dictRetryNonce, setDictRetryNonce] = useState(0);
 
   const activeCancelRef = useRef<AgentCancelToken | null>(null);
   const scrollRef = useRef<ScrollView | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deltaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const waveAnim = useRef(new Animated.Value(0)).current;
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
+  const dictatedTextRef = useRef(dictatedText);
+  dictatedTextRef.current = dictatedText;
+  const dictStatusRef = useRef(dictStatus);
+  dictStatusRef.current = dictStatus;
 
   useEffect(() => {
     const showSub = Keyboard.addListener('keyboardDidShow', () =>
@@ -352,20 +368,83 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   useEffect(() => {
     if (!isDictating) {
       setDictateSeconds(0);
+      setDictError('');
+      setDictStatus('listening');
       dictSessionRef.current?.cancel();
       dictSessionRef.current = null;
       return;
     }
 
     let active = true;
+    speakStopRef.current?.();
+    speakStopRef.current = null;
+    setSpeakingMsgId(null);
     setDictatedText('');
+    setDictError('');
+    setDictateSeconds(0);
+    setDictStatus('listening');
     dictFinalRef.current = null;
     dictAfterRef.current = null;
 
+    startListening(
+      { ...voiceSettingsRef.current, sendOnPause: false },
+      {
+        onState: s => {
+          if (!active) return;
+          if (s === 'transcribing') setDictStatus('transcribing');
+          else if (s === 'listening') setDictStatus('listening');
+        },
+        onPartial: t => {
+          if (active) setDictatedText(t);
+        },
+        onFinal: t => {
+          if (!active) return;
+          dictSessionRef.current = null;
+          dictFinalRef.current = t;
+          setDictatedText(t);
+          setDictStatus('ready');
+          const after = dictAfterRef.current;
+          if (after) {
+            dictDeliverRef.current(t, after);
+          }
+        },
+        onError: msg => {
+          if (!active) return;
+          dictSessionRef.current = null;
+          const after = dictAfterRef.current;
+          dictAfterRef.current = null;
+          const partial = dictatedTextRef.current.trim();
+          if (after && partial) {
+            dictDeliverRef.current(partial, after);
+            return;
+          }
+          setDictError(msg);
+          setDictStatus('error');
+        },
+      },
+    ).then(session => {
+      if (active) {
+        dictSessionRef.current = session;
+      } else {
+        session.cancel();
+      }
+    });
+
+    return () => {
+      active = false;
+      dictSessionRef.current?.cancel();
+      dictSessionRef.current = null;
+    };
+  }, [dictRetryNonce, isDictating]);
+
+  useEffect(() => {
+    if (!isDictating || dictStatus !== 'listening') {
+      waveAnim.setValue(0);
+      return;
+    }
     const secTimer = setInterval(() => {
       setDictateSeconds(s => s + 1);
     }, 1000);
-
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(waveAnim, {
@@ -383,60 +462,57 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       ]),
     );
     loop.start();
-
-    startListening(
-      { ...voiceSettings, sendOnPause: true },
-      {
-        onPartial: t => active && setDictatedText(t),
-        onFinal: t => {
-          if (!active) return;
-          dictFinalRef.current = t;
-          setDictatedText(t);
-          const after = dictAfterRef.current;
-          if (after) {
-            dictDeliverRef.current(t, after);
-          }
-        },
-        onError: msg => {
-          if (!active) return;
-          if (dictAfterRef.current) {
-            setIsDictating(false);
-          } else {
-            setDictatedText(msg);
-          }
-        },
-      },
-    ).then(session => {
-      if (active) {
-        dictSessionRef.current = session;
-      } else {
-        session.cancel();
-      }
-    });
-
     return () => {
-      active = false;
       clearInterval(secTimer);
       loop.stop();
-      dictSessionRef.current?.cancel();
-      dictSessionRef.current = null;
     };
-  }, [isDictating, voiceSettings, waveAnim]);
+  }, [dictStatus, isDictating, waveAnim]);
 
   const scrollToEnd = useCallback(() => {
-    setTimeout(() => {
+    if (scrollTimerRef.current) {
+      clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       scrollRef.current?.scrollToEnd({ animated: true });
-    }, 45);
+    }, 60);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current) {
+        clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = null;
+      }
+      if (deltaTimerRef.current) {
+        clearTimeout(deltaTimerRef.current);
+        deltaTimerRef.current = null;
+      }
+    };
   }, []);
 
   const stopGeneration = useCallback(() => {
     if (activeCancelRef.current) {
       activeCancelRef.current.cancelled = true;
     }
+    if (deltaTimerRef.current) {
+      clearTimeout(deltaTimerRef.current);
+      deltaTimerRef.current = null;
+    }
     llamaEngine.stop().catch(() => {});
     setIsBusy(false);
     setMarkState('idle');
-  }, []);
+    onUpdateSession(session.id, prev =>
+      prev.messages.some(m => m.isStreaming)
+        ? {
+            ...prev,
+            messages: prev.messages.map(m =>
+              m.isStreaming ? { ...m, isStreaming: false } : m,
+            ),
+          }
+        : prev,
+    );
+  }, [onUpdateSession, session.id]);
 
   useEffect(() => {
     stopGeneration();
@@ -520,6 +596,30 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       const token: AgentCancelToken = { cancelled: false };
       activeCancelRef.current = token;
 
+      let pendingDelta: string | null = null;
+      let flushedFirst = false;
+
+      const clearDeltaTimer = () => {
+        if (deltaTimerRef.current) {
+          clearTimeout(deltaTimerRef.current);
+          deltaTimerRef.current = null;
+        }
+      };
+
+      const flushDelta = () => {
+        clearDeltaTimer();
+        if (pendingDelta === null || token.cancelled) return;
+        const textToCommit = pendingDelta;
+        pendingDelta = null;
+        onUpdateSession(targetSessionId, prev => ({
+          ...prev,
+          messages: prev.messages.map(m =>
+            m.id === assistantId ? { ...m, text: textToCommit } : m,
+          ),
+        }));
+        scrollToEnd();
+      };
+
       await runAgentTurn(
         prompt,
         historySnapshot,
@@ -535,6 +635,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           forceWebSearch: webNext,
           attachments: atts.length ? atts : undefined,
           smart: smartNext && smartReady,
+          fromVoice: !!opts?.fromVoice,
         },
         token,
         {
@@ -558,15 +659,16 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           onTextDelta: fullText => {
             replyText = fullText;
             setMarkState('thinking');
-            onUpdateSession(targetSessionId, prev => ({
-              ...prev,
-              messages: prev.messages.map(m =>
-                m.id === assistantId ? { ...m, text: fullText } : m,
-              ),
-            }));
-            scrollToEnd();
+            pendingDelta = fullText;
+            if (!flushedFirst && fullText.length > 0) {
+              flushedFirst = true;
+              flushDelta();
+            } else if (!deltaTimerRef.current) {
+              deltaTimerRef.current = setTimeout(flushDelta, 50);
+            }
           },
           onA2UIMessages: (a2uiMsgs, attachSurfaceId) => {
+            flushDelta();
             onUpdateSession(targetSessionId, prev => {
               const nextSurfaces = applyA2UIMessages(prev.surfaces, a2uiMsgs);
               const nextMessages = attachSurfaceId
@@ -630,6 +732,9 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             }));
           },
           onComplete: () => {
+            clearDeltaTimer();
+            const committedText = pendingDelta;
+            pendingDelta = null;
             onUpdateSession(targetSessionId, prev => ({
               ...prev,
               updatedAt: Date.now(),
@@ -637,6 +742,9 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 m.id === assistantId
                   ? {
                       ...m,
+                      ...(committedText !== null && !token.cancelled
+                        ? { text: committedText }
+                        : null),
                       isStreaming: false,
                       durationMs: Date.now() - m.timestamp,
                     }
@@ -726,10 +834,19 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     if (pendingRunRef.current === pendingPrompt.id) return;
     pendingRunRef.current = pendingPrompt.id;
     const text = pendingPrompt.text;
-    pendingTimerRef.current = setTimeout(() => {
+    const sharedFile = pendingPrompt.sharedFile;
+    pendingTimerRef.current = setTimeout(async () => {
       pendingTimerRef.current = null;
       consumedRef.current?.();
-      executePromptRef.current(text);
+      if (sharedFile?.path) {
+        const att = await readAttachment(sharedFile, Files);
+        executePromptRef.current(
+          text || defaultAttachmentPrompt([att]),
+          { attachments: [att] },
+        );
+      } else {
+        executePromptRef.current(text);
+      }
     }, 250);
   }, [isBusy, pendingPrompt]);
   useEffect(
@@ -834,7 +951,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   );
 
   const handleSurfaceAction = useCallback(
-    async (userAction: A2UIUserAction) => {
+    async (userAction: A2UIUserAction, opts?: { fromVoice?: boolean }) => {
       if (await handleLocalAction(userAction)) {
         return;
       }
@@ -844,6 +961,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
 
       const targetSessionId = session.id;
       const assistantId = nextAgentId('msg_a');
+      // Answered by voice ("yes, call"): voice mode speaks how it went.
+      setVoiceTurnId(opts?.fromVoice ? assistantId : null);
       const assistantMsg: ChatMessage = {
         id: assistantId,
         role: 'assistant',
@@ -1087,16 +1206,23 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   };
 
   const finishDictation = (mode: 'insert' | 'send') => {
+    if (dictStatusRef.current === 'transcribing') return;
     if (dictFinalRef.current !== null) {
       dictDeliverRef.current(dictFinalRef.current, mode);
       return;
     }
+    if (dictStatusRef.current === 'error') {
+      const partial = dictatedTextRef.current.trim();
+      if (partial) dictDeliverRef.current(partial, mode);
+      return;
+    }
     // Still listening: stop now and use the text once it is ready.
-    dictAfterRef.current = mode;
-    if (dictSessionRef.current) {
+    if (dictSessionRef.current && dictStatusRef.current === 'listening') {
+      dictAfterRef.current = mode;
+      setDictStatus('transcribing');
       dictSessionRef.current.finish();
-    } else {
-      dictDeliverRef.current(dictatedText, mode);
+    } else if (dictatedTextRef.current.trim()) {
+      dictDeliverRef.current(dictatedTextRef.current, mode);
     }
   };
 
@@ -1129,6 +1255,23 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       }
     : null;
 
+  /** Voice mode: "yes" / "no" answers the last card; anything else is a question. */
+  const handleVoicePrompt = (prompt: string): boolean => {
+    if (isBusy || readingLabel) return false;
+    const answer = parseYesNo(prompt);
+    if (answer && voiceMsg?.surfaceIds?.length) {
+      for (const sid of voiceMsg.surfaceIds) {
+        const act = voiceCardAction(session.surfaces?.[sid], answer);
+        if (act) {
+          handleSurfaceAction(act, { fromVoice: true });
+          return true;
+        }
+      }
+    }
+    executePrompt(prompt, { fromVoice: true });
+    return true;
+  };
+
   // Voice mode: what Dex is doing now, and the reply's card.
   const voiceTraces = voiceMsg?.toolCalls ?? [];
   const voiceActivity = voiceTraces.length ? stepLabel(voiceTraces[voiceTraces.length - 1]) : null;
@@ -1141,7 +1284,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               key={sid}
               surface={surface}
               showInspectorToggle={false}
-              onAction={handleSurfaceAction}
+              onAction={a => handleSurfaceAction(a, { fromVoice: true })}
               onDataChange={handleSurfaceDataChange}
             />
           ) : null;
@@ -1163,13 +1306,15 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       {/* Top bar */}
       <View style={styles.topBar}>
-        <TouchableOpacity
-          accessibilityLabel="Open chat history and menu"
-          activeOpacity={0.78}
-          style={styles.iconBtn}
-          onPress={onOpenDrawer}>
-          <Menu size={20} color={colors.textPrimary} />
-        </TouchableOpacity>
+        {!isTablet ? (
+          <TouchableOpacity
+            accessibilityLabel="Open chat history and menu"
+            activeOpacity={0.78}
+            style={styles.iconBtn}
+            onPress={onOpenDrawer}>
+            <Menu size={20} color={colors.textPrimary} />
+          </TouchableOpacity>
+        ) : null}
 
         {isEmpty ? (
           <View style={styles.topCenter}>
@@ -1247,6 +1392,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         style={styles.scroll}
         contentContainerStyle={[
           styles.scrollContent,
+          isTablet && styles.tabletColumn,
           isEmpty && styles.scrollContentEmpty,
         ]}
         keyboardShouldPersistTaps="handled"
@@ -1606,6 +1752,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       <View
         style={[
           styles.bottomZone,
+          isTablet && styles.tabletColumn,
           {
             paddingBottom: keyboardVisible
               ? spacing.sm
@@ -1699,7 +1846,13 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               <X size={18} color={colors.textSecondary} />
             </TouchableOpacity>
 
-            <View style={styles.dictCenter}>
+            <Pressable
+              style={styles.dictCenter}
+              onPress={() => {
+                if (dictStatus === 'error') {
+                  setDictRetryNonce(n => n + 1);
+                }
+              }}>
               <View style={styles.dictWaveRow}>
                 {[0.4, 0.85, 0.6, 1, 0.7, 0.9, 0.5, 0.75].map((m, i) => {
                   const h = waveAnim.interpolate({
@@ -1709,29 +1862,79 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                   return (
                     <Animated.View
                       key={i}
-                      style={[styles.dictWaveBar, { height: h }]}
+                      style={[
+                        styles.dictWaveBar,
+                        { height: dictStatus === 'listening' ? h : 4 },
+                        dictStatus !== 'listening' && styles.dimmed,
+                      ]}
                     />
                   );
                 })}
                 <Text style={styles.dictTimer}>{formattedDictTime}</Text>
               </View>
-              <Text style={styles.dictPreview} numberOfLines={1}>
-                {dictatedText || 'Listening…'}
+              <Text
+                style={[
+                  styles.dictPreview,
+                  dictStatus === 'error' && styles.dictErrorText,
+                ]}
+                numberOfLines={1}>
+                {dictStatus === 'transcribing'
+                  ? 'Transcribing…'
+                  : dictStatus === 'error'
+                    ? `${dictError} Tap to retry`
+                    : dictatedText || 'Listening…'}
               </Text>
-            </View>
+            </Pressable>
+
+            {dictStatus === 'error' ? (
+              <TouchableOpacity
+                accessibilityLabel="Retry dictation"
+                style={styles.roundBtn}
+                onPress={() => setDictRetryNonce(n => n + 1)}>
+                <Mic size={18} color={colors.accentBright} />
+              </TouchableOpacity>
+            ) : null}
 
             <TouchableOpacity
               accessibilityLabel="Insert dictated text"
-              style={styles.roundBtn}
+              disabled={
+                dictStatus === 'transcribing' ||
+                (dictStatus === 'error' && !dictatedText.trim())
+              }
+              style={[
+                styles.roundBtn,
+                (dictStatus === 'transcribing' ||
+                  (dictStatus === 'error' && !dictatedText.trim())) &&
+                  styles.dimmed,
+              ]}
               onPress={acceptDictationIntoBox}>
               <Check size={18} color={colors.textPrimary} />
             </TouchableOpacity>
 
             <TouchableOpacity
               accessibilityLabel="Send dictated command"
-              style={[styles.sendBtn, styles.sendBtnActive]}
+              disabled={
+                dictStatus === 'transcribing' ||
+                (dictStatus === 'error' && !dictatedText.trim())
+              }
+              style={[
+                styles.sendBtn,
+                dictStatus === 'transcribing' ||
+                (dictStatus === 'error' && !dictatedText.trim())
+                  ? styles.sendBtnDisabled
+                  : styles.sendBtnActive,
+              ]}
               onPress={sendDictationNow}>
-              <ArrowUp size={19} color={colors.onAccent} strokeWidth={2.5} />
+              <ArrowUp
+                size={19}
+                color={
+                  dictStatus === 'transcribing' ||
+                  (dictStatus === 'error' && !dictatedText.trim())
+                    ? colors.textMuted
+                    : colors.onAccent
+                }
+                strokeWidth={2.5}
+              />
             </TouchableOpacity>
           </View>
         ) : (
@@ -1802,7 +2005,14 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                   styles.sendBtn,
                   !isBusy ? styles.sendBtnActive : styles.sendBtnDisabled,
                 ]}
-                onPress={() => setVoiceOpen(true)}>
+                onPress={() => {
+                  speakStopRef.current?.();
+                  speakStopRef.current = null;
+                  setSpeakingMsgId(null);
+                  setIsDictating(false);
+                  setVoiceTurnId(null);
+                  setVoiceOpen(true);
+                }}>
                 <AudioLines
                   size={19}
                   color={!isBusy ? colors.onAccent : colors.textMuted}
@@ -1818,7 +2028,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         visible={voiceOpen}
         voiceSettings={voiceSettings}
         onClose={() => setVoiceOpen(false)}
-        onSubmitPrompt={prompt => executePrompt(prompt, { fromVoice: true })}
+        onSubmitPrompt={handleVoicePrompt}
+        onStopAgent={stopGeneration}
         onOpenVoiceSettings={() => {
           setVoiceOpen(false);
           onOpenSheet?.('voice');
@@ -1982,6 +2193,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
+  },
+  tabletColumn: {
+    width: '100%',
+    maxWidth: 780,
+    alignSelf: 'center',
   },
   scrollContentEmpty: {
     flexGrow: 1,
@@ -2585,5 +2801,8 @@ const styles = StyleSheet.create({
   dictPreview: {
     fontSize: 13,
     color: colors.textSecondary,
+  },
+  dictErrorText: {
+    color: colors.statusWarn,
   },
 });

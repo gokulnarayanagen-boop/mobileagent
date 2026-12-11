@@ -25,6 +25,7 @@ import {
   Search,
   ShieldCheck,
   Share2,
+  Smartphone,
   SquarePen,
   Trash2,
   X,
@@ -41,6 +42,8 @@ import { BreathingMark } from './BreathingMark';
 
 interface HistoryDrawerProps {
   visible: boolean;
+  /** 'drawer' = animated slide-over Modal on phones; 'sidebar' = persistent left pane on tablets. */
+  mode?: 'drawer' | 'sidebar';
   topInset: number;
   bottomInset: number;
   sessions: ChatSession[];
@@ -133,10 +136,12 @@ const QUICK_LINKS: QuickLink[] = [
   { sheet: 'activity', label: 'Activity', icon: History, tint: 'green' },
   { sheet: 'voice', label: 'Voice', icon: Mic, tint: 'violet' },
   { sheet: 'shortcuts', label: 'Shortcuts', icon: Zap, tint: 'blue' },
+  { sheet: 'devices', label: 'Devices', icon: Smartphone, tint: 'cyan' },
 ];
 
 export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   visible,
+  mode = 'drawer',
   topInset,
   bottomInset,
   sessions,
@@ -246,7 +251,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   };
 
   const go = (fn: () => void) => {
-    onClose();
+    if (mode !== 'sidebar') onClose();
     fn();
   };
 
@@ -305,7 +310,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
           onPress={() => {
             setMenuId(null);
             onSelectSession(session.id);
-            onClose();
+            if (mode !== 'sidebar') onClose();
           }}>
           <View style={styles.rowText}>
             <Text
@@ -390,37 +395,12 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
     );
   };
 
-  if (!rendered) {
+  if (mode !== 'sidebar' && !rendered) {
     return null;
   }
 
-  return (
-    <Modal
-      visible={rendered}
-      transparent
-      animationType="none"
-      statusBarTranslucent
-      navigationBarTranslucent
-      onRequestClose={onClose}>
-      <View style={styles.overlay}>
-        <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}>
-          <Pressable
-            accessibilityLabel="Close menu"
-            style={styles.flex}
-            onPress={onClose}
-          />
-        </Animated.View>
-
-        <Animated.View
-          accessibilityLabel="Chat history"
-          style={[
-            styles.drawer,
-            {
-              paddingTop: Math.max(topInset, 12) + 8,
-              paddingBottom: Math.max(bottomInset, 12) + 4,
-              transform: [{ translateX: slideX }],
-            },
-          ]}>
+  const innerContent = (
+    <>
           <View style={styles.brandRow}>
             <BreathingMark size={32} animated={false} />
             <View style={styles.flex}>
@@ -584,6 +564,53 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               <ChevronRight size={16} color={colors.textMuted} />
             </TouchableOpacity>
           </View>
+    </>
+  );
+
+  if (mode === 'sidebar') {
+    return (
+      <View
+        accessibilityLabel="Chat history sidebar"
+        style={[
+          styles.sidebar,
+          {
+            paddingTop: Math.max(topInset, 12) + 8,
+            paddingBottom: Math.max(bottomInset, 12) + 4,
+          },
+        ]}>
+        {innerContent}
+      </View>
+    );
+  }
+
+  return (
+    <Modal
+      visible={rendered}
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      navigationBarTranslucent
+      onRequestClose={onClose}>
+      <View style={styles.overlay}>
+        <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}>
+          <Pressable
+            accessibilityLabel="Close menu"
+            style={styles.flex}
+            onPress={onClose}
+          />
+        </Animated.View>
+
+        <Animated.View
+          accessibilityLabel="Chat history"
+          style={[
+            styles.drawer,
+            {
+              paddingTop: Math.max(topInset, 12) + 8,
+              paddingBottom: Math.max(bottomInset, 12) + 4,
+              transform: [{ translateX: slideX }],
+            },
+          ]}>
+          {innerContent}
         </Animated.View>
       </View>
     </Modal>
@@ -617,6 +644,15 @@ const styles = StyleSheet.create({
     borderRightWidth: 1,
     borderRightColor: colors.border,
     boxShadow: '16px 0px 40px rgba(0, 0, 0, 0.45)',
+  },
+  sidebar: {
+    width: 300,
+    height: '100%',
+    gap: 14,
+    paddingHorizontal: 14,
+    backgroundColor: colors.bgElevated,
+    borderRightWidth: 1,
+    borderRightColor: colors.border,
   },
   brandRow: {
     height: 44,
@@ -779,28 +815,29 @@ const styles = StyleSheet.create({
   },
   quickRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
   },
   quickTile: {
     flex: 1,
-    height: 70,
+    minWidth: 0,
+    height: 68,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    borderRadius: 16,
+    gap: 5,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
   },
   quickIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 11,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
   quickLabel: {
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '500',
     color: colors.textSecondary,
   },

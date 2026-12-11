@@ -55,3 +55,5 @@ export const NetSecrets = {
 
 export const SECRET_BRAVE_KEY = 'brave_search_key';
 export const SECRET_CLOUD_KEY = 'cloud_api_key';
+export const SECRET_MESH_CLIENT_TOKEN = 'dex_mesh_client_token';
+export const SECRET_MESH_HOST_TOKEN = 'dex_mesh_host_token';

@@ -38,6 +38,8 @@ export interface BriefDeps {
   /** Events and reminders left today, already labelled ("Dentist at 4:30 PM"). */
   agenda: () => Promise<string[]>;
   notifications: () => Promise<Notice[]>;
+  /** Recent/previous SMS messages (fallback/addition alongside notifications). */
+  sms?: () => Promise<Array<{ sender: string }>>;
 }
 
 export interface Brief {
@@ -92,12 +94,13 @@ export async function buildMorningBrief(
   };
   const safe = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
 
-  const [weather, gold, top, plans, notices] = await Promise.all([
+  const [weather, gold, top, plans, notices, smsSenders] = await Promise.all([
     opts.city ? safe(deps.weather(opts.city), null) : Promise.resolve(null),
     safe(deps.news(`gold rate today${opts.city ? ` ${opts.city}` : ''}`), [] as Headline[]),
     safe(deps.topNews(), [] as Headline[]),
     safe(deps.agenda(), [] as string[]),
     safe(deps.notifications(), [] as Notice[]),
+    deps.sms ? safe(deps.sms(), [] as Array<{ sender: string }>) : Promise.resolve([] as Array<{ sender: string }>),
   ]);
 
   const first = opts.name?.split(/\s+/)[0];
@@ -121,7 +124,14 @@ export async function buildMorningBrief(
       : '📅 **Today:** nothing planned.',
   );
 
-  const msgs = summarizeNotices(notices);
+  const combinedNotices: Notice[] = [
+    ...notices,
+    ...smsSenders
+      .map(s => s.sender?.trim())
+      .filter((s): s is string => Boolean(s))
+      .map(sender => ({ appName: 'SMS', title: sender })),
+  ];
+  const msgs = summarizeNotices(combinedNotices);
   if (msgs) lines.push(`💬 **Messages:** ${msgs}.`);
 
   if (top.length) {

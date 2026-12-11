@@ -141,7 +141,7 @@ describe('battery and heat', () => {
 });
 
 describe('prompt reuse', () => {
-  test('the prompt start stays the same across turns; the time is last, to the minute', () => {
+  test('the prompt stays identical across different minutes of the same day for KV-cache reuse', () => {
     const prefs: UserPreferences = {
       displayName: 'Sam',
       customInstructions: '',
@@ -153,10 +153,13 @@ describe('prompt reuse', () => {
     } as unknown as UserPreferences;
     const a = buildSystemPrompt(prefs, '2026-12-10T05:24:10.123Z');
     const b = buildSystemPrompt(prefs, '2026-12-10T05:31:59.999Z');
-    const timeAt = a.indexOf('Current time:');
-    expect(timeAt).toBeGreaterThan(a.indexOf('Available tools:'));
-    expect(a.slice(0, timeAt)).toBe(b.slice(0, timeAt));
-    expect(a.slice(timeAt)).not.toMatch(/\d\d:\d\d:\d\d/);
+    const nextDay = buildSystemPrompt(prefs, '2026-12-11T05:31:59.999Z');
+    const dateAt = a.indexOf('Current date:');
+    expect(dateAt).toBeGreaterThan(a.indexOf('Available tools:'));
+    expect(a).toBe(b);
+    expect(a.slice(0, dateAt)).toBe(nextDay.slice(0, dateAt));
+    expect(a.slice(dateAt)).not.toBe(nextDay.slice(dateAt));
+    expect(a.slice(dateAt)).not.toMatch(/\d\d:\d\d/);
     expect(promptTime('not a date')).toBe('not a date');
   });
 });
