@@ -67,7 +67,14 @@ export interface CatalogEntry {
   minRamGb: number;
   /** Only models we ship in the list get recommended. */
   curated?: boolean;
+  /** Who picks phone actions: the model ('self', the default) or Needle. */
+  actions?: 'self' | 'needle';
 }
+
+/** Room to leave free on top of the download (the phone needs space too). */
+const STORAGE_MARGIN_GB = 1;
+/** Below this many words a second, a model feels too slow to suggest. */
+export const SLOW_WORDS_PER_SEC = 5;
 
 /** 10.98 GiB reads as the "12 GB" printed on the box. */
 export function marketingRam(gib: number): number {
@@ -95,26 +102,48 @@ export function threadOptions(specs: Pick<DeviceSpecs, 'cores' | 'fastCores'>): 
 }
 
 /**
- * The biggest model that fits comfortably: bigger answers better, and one
- * that fits leaves room for the phone's other apps.
+ * The model to suggest for this phone:
+ *  1. it must fit in memory and in free storage (with room to spare);
+ *  2. with 4 GB+ the best model that does its own actions wins (faster, no
+ *     helper needed); otherwise the biggest that fits;
+ *  3. if a speed test showed a model too slow here, only smaller ones count.
  */
 export function recommendModel(
   models: CatalogEntry[],
   specs: Pick<DeviceSpecs, 'totalRamGb' | 'freeDiskGb'> | null,
+  opts: { tooSlowAtGb?: number } = {},
 ): string | null {
   if (!specs || specs.totalRamGb <= 0) return null;
   const ram = marketingRam(specs.totalRamGb);
-  const fits = models
-    .filter(m => m.curated !== false)
-    .filter(m => m.minRamGb <= ram)
-    .sort((a, b) => b.sizeGb - a.sizeGb);
+  const listed = models.filter(m => m.curated !== false);
+  const fitsStorage = (m: CatalogEntry) =>
+    !(specs.freeDiskGb > 0) || m.sizeGb + STORAGE_MARGIN_GB <= specs.freeDiskGb;
+  const fastEnough = (m: CatalogEntry) =>
+    opts.tooSlowAtGb == null || m.sizeGb < opts.tooSlowAtGb;
+  const bySizeDesc = (a: CatalogEntry, b: CatalogEntry) => b.sizeGb - a.sizeGb;
+
+  const fits = listed.filter(m => m.minRamGb <= ram && fitsStorage(m) && fastEnough(m)).sort(bySizeDesc);
   if (fits.length === 0) {
-    const smallest = [...models]
-      .filter(m => m.curated !== false)
-      .sort((a, b) => a.sizeGb - b.sizeGb)[0];
+    // Nothing fits everything: the smallest one that still fits in storage.
+    const smallest = listed.filter(fitsStorage).sort((a, b) => a.sizeGb - b.sizeGb)[0];
     return smallest?.id ?? null;
   }
+  if (ram >= 4) {
+    const selfActing = fits.find(m => m.actions !== 'needle');
+    if (selfActing) return selfActing.id;
+  }
   return fits[0].id;
+}
+
+/**
+ * From speed tests: the size of the smallest model that was too slow on this
+ * phone, so suggestions stay below it.
+ */
+export function tooSlowAtGb(
+  tests: Array<{ sizeGb: number; writePerSec: number }>,
+): number | undefined {
+  const slow = tests.filter(t => wordsPerSecond(t.writePerSec) < SLOW_WORDS_PER_SEC).map(t => t.sizeGb);
+  return slow.length ? Math.min(...slow) : undefined;
 }
 
 /** Seconds a typical turn takes: read a prompt, then write a reply. */

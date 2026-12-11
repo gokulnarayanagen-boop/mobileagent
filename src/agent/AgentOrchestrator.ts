@@ -47,6 +47,7 @@ import {
   parseToolCalls,
   requiresApproval,
   TOOL_SPECS,
+  type ParsedToolCall,
 } from '../tools/ToolRegistry';
 import {
   describePastChats,
@@ -143,6 +144,9 @@ import {
   type QuickActionIntent,
 } from './LocalAnswers';
 import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
+import { selectTools } from '../tools/ToolSelection';
+import { Needle } from '../llm/Needle';
+import { CURATED_GGUF_CATALOG } from '../native/ModelManager';
 import {
   formatMoney,
   parseAddExpense,
@@ -2732,9 +2736,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       images?: string[];
       /** Cap generated tokens (e.g., short spoken/fact replies). */
       maxTokens?: number;
+      /** Tool calls already picked (by Needle): run these first, no generation. */
+      presetCalls?: ParsedToolCall[];
     } = {},
   ): Promise<void> {
-    const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary);
+    // Only the tools this request can need: a far shorter prompt, so the
+    // model answers sooner and picks the right tool more often.
+    const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
+    const pickedTools = selectTools(prompt, previousUser, {
+      memory: !!ctx.preferences.memoryEnabled && !ctx.temporary,
+      available: name => !!TOOL_SPECS[name],
+    });
+    const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary, undefined, pickedTools);
     const blocked = blockedTools(ctx.preferences, !!ctx.temporary);
     let userContent = extra.extraContext ? `${prompt}\n\n[${extra.extraContext}]` : prompt;
     if (extra.attachmentText) {
@@ -2773,7 +2786,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       estimateTokens(userContent);
     const plan = planContext(history, Math.max(0, budget), ctx.chatSummary);
     let summaryText = plan.summary?.text ?? null;
-    if (plan.toSummarize.length > 0) {
+    if (plan.toSummarize.length > 0 && llm.isLoaded()) {
       const traceId = nextAgentId('tool');
       const started = Date.now();
       const traceArgs = { messages: plan.toSummarize.length };
@@ -2832,7 +2845,14 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
       const replyCap = extra.maxTokens ?? (ctx.fromVoice ? 240 : undefined);
       let streamedRaw = '';
-      const genResult = await llm.generate(
+      const preset = step === 0 && extra.presetCalls?.length ? extra.presetCalls : null;
+      const genResult = preset
+        ? {
+            text: '',
+            content: preset.map(c => `<tool_call>${JSON.stringify(c)}</tool_call>`).join(''),
+            nativeToolCalls: [],
+          }
+        : await llm.generate(
         messages,
         ctx.runtimeConfig,
         tok => {
@@ -2872,6 +2892,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
       // Execute tool calls
       const observations: string[] = [];
+      const doneLines: string[] = [];
       let pausedForConfirmation = false;
 
       for (const call of calls) {
@@ -3001,6 +3022,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           call.arguments,
           callbacks,
         );
+        doneLines.push(
+          exec.ok
+            ? `✓ ${summarizeToolResult(call.name, exec.result)}`
+            : `Couldn't do that: ${exec.error ?? 'unknown error'}.`,
+        );
         const serialized = JSON.stringify(
           exec.ok ? exec.result : { error: exec.error },
         ).slice(0, 1400);
@@ -3073,6 +3099,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
 
       if (pausedForConfirmation) {
+        return;
+      }
+
+      // Needle picked the actions and there's no chat model to write a reply:
+      // say plainly what was done.
+      if (!llm.isLoaded()) {
+        callbacks.onTextDelta(doneLines.length ? doneLines.join('\n') : 'Done.');
         return;
       }
 
@@ -3198,6 +3231,40 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks,
       { attachmentText: attachmentContext(atts, { canSee }), images },
     );
+  }
+
+  /** Needle's tool calls for this request, shown as a step. */
+  async function pickWithNeedle(
+    prompt: string,
+    candidates: string[],
+    callbacks: AgentTurnCallbacks,
+  ): Promise<ParsedToolCall[]> {
+    const traceId = nextAgentId('tool');
+    const started = Date.now();
+    const args = { tools: candidates.length };
+    callbacks.onToolTraceUpsert({ id: traceId, toolName: 'needle_pick', args, status: 'running' });
+    try {
+      const calls = await Needle.pick(prompt, candidates);
+      callbacks.onToolTraceUpsert({
+        id: traceId,
+        toolName: 'needle_pick',
+        args,
+        status: 'success',
+        durationMs: Date.now() - started,
+        resultSummary: calls.length ? calls.map(c => c.name).join(', ') : 'no action',
+      });
+      return calls;
+    } catch (e) {
+      callbacks.onToolTraceUpsert({
+        id: traceId,
+        toolName: 'needle_pick',
+        args,
+        status: 'error',
+        durationMs: Date.now() - started,
+        resultSummary: e instanceof Error ? e.message : String(e),
+      });
+      return [];
+    }
   }
 
   async function runAgentTurn(
@@ -3444,6 +3511,22 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         }
         await runWebRoute(prompt, history, ctx, webSettings, token, callbacks);
         return;
+      }
+      // Needle picks the actions when there's no chat model, or the model is
+      // one that calls tools poorly (Gemma, the tiny ones).
+      if (Needle.isReady() && (!llm.isLoaded() || weakAtTools(llm.getLoadedModelPath()))) {
+        const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
+        const blockedNow = blockedTools(ctx.preferences, !!ctx.temporary);
+        const candidates = selectTools(prompt, previousUser, {
+          memory: !!ctx.preferences.memoryEnabled && !ctx.temporary,
+          available: name => !!TOOL_SPECS[name] && !blockedNow.has(name),
+        });
+        const picked = candidates.length ? await pickWithNeedle(prompt, candidates, callbacks) : [];
+        if (token.cancelled) return;
+        if (picked.length > 0) {
+          await runLocalLlmMode(prompt, history, ctx, token, callbacks, { presetCalls: picked });
+          return;
+        }
       }
       if (llm.isLoaded()) {
         await runLocalLlmMode(prompt, history, ctx, token, callbacks);
@@ -3937,9 +4020,12 @@ export function chatSystemPrompt(
   preferences: UserPreferences,
   temporary = false,
   nowIso?: string,
+  /** Tools picked for this request (see selectTools); all when left out. */
+  only?: string[],
 ): string {
   return buildSystemPrompt(preferences, nowIso, {
     exclude: Array.from(blockedTools(preferences, temporary)),
+    only,
   });
 }
 
@@ -3952,4 +4038,17 @@ function blockedTools(preferences: UserPreferences, temporary: boolean): Set<str
   }
   if (temporary) blocked.add('search_past_chats');
   return blocked;
+}
+
+/**
+ * Chat models that call tools poorly: Gemma (no tool format of its own) and
+ * the tiny ones. Needle picks actions for these.
+ */
+export function weakAtTools(modelPath: string | null): boolean {
+  if (!modelPath) return true;
+  const name = modelPath.split('/').pop()?.toLowerCase() ?? '';
+  // Models in Dex's list say who picks their actions; imported ones go by name.
+  const listed = CURATED_GGUF_CATALOG.find(m => m.fileName.toLowerCase() === name);
+  if (listed?.actions) return listed.actions === 'needle';
+  return /gemma|0\.5b|0\.6b|-1b|_1b|270m|360m|smollm/.test(name);
 }

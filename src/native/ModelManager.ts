@@ -57,11 +57,77 @@ export interface CuratedCatalogModel {
   minRamGb: number;
   recommended?: boolean;
   description: string;
+  /**
+   * Who picks phone actions: the model itself ('self'), or Needle ('needle')
+   * for models that call tools poorly. Needle is downloaded with these.
+   */
+  actions?: 'self' | 'needle';
   /** Vision projector (mmproj): lets this model look at photos. */
   vision?: { fileName: string; url: string; sizeGb: number };
 }
 
 export const CURATED_GGUF_CATALOG: CuratedCatalogModel[] = [
+  // Small models for low-end phones (2–4 GB RAM). Sizes checked on Hugging Face.
+  {
+    id: 'qwen3_17b',
+    name: 'Qwen3-1.7B',
+    fileName: 'Qwen3-1.7B-Q4_K_M.gguf',
+    url: 'https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf',
+    family: 'Qwen 3',
+    quant: 'Q4_K_M',
+    sizeGb: 1.1,
+    minRamGb: 4,
+    actions: 'self',
+    description: 'Best small model: good answers and good at phone actions on its own.',
+  },
+  {
+    id: 'gemma3_1b',
+    name: 'Gemma-3-1B-IT',
+    fileName: 'google_gemma-3-1b-it-Q4_K_M.gguf',
+    url: 'https://huggingface.co/bartowski/google_gemma-3-1b-it-GGUF/resolve/main/google_gemma-3-1b-it-Q4_K_M.gguf',
+    family: 'Gemma 3',
+    quant: 'Q4_K_M',
+    sizeGb: 0.81,
+    minRamGb: 3,
+    actions: 'needle',
+    description: 'Natural chat and Indian languages in a small size. Needle handles the actions.',
+  },
+  {
+    id: 'llama32_1b',
+    name: 'Llama-3.2-1B-Instruct',
+    fileName: 'Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    url: 'https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf',
+    family: 'Llama 3.2',
+    quant: 'Q4_K_M',
+    sizeGb: 0.81,
+    minRamGb: 3,
+    actions: 'needle',
+    description: 'Fast and reliable for English chat. Needle handles the actions.',
+  },
+  {
+    id: 'qwen3_06b',
+    name: 'Qwen3-0.6B',
+    fileName: 'Qwen3-0.6B-Q4_K_M.gguf',
+    url: 'https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf',
+    family: 'Qwen 3',
+    quant: 'Q4_K_M',
+    sizeGb: 0.4,
+    minRamGb: 2,
+    actions: 'needle',
+    description: 'For very low-end phones: quick simple answers. Needle handles the actions.',
+  },
+  {
+    id: 'qwen25_05b',
+    name: 'Qwen2.5-0.5B-Instruct',
+    fileName: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    url: 'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    family: 'Qwen 2.5',
+    quant: 'Q4_K_M',
+    sizeGb: 0.49,
+    minRamGb: 2,
+    actions: 'needle',
+    description: 'The smallest and fastest. Needle handles the actions.',
+  },
   {
     id: 'qwen25_3b',
     name: 'Qwen2.5-3B-Instruct',
@@ -108,6 +174,8 @@ export const CURATED_GGUF_CATALOG: CuratedCatalogModel[] = [
     quant: 'Q4_K_M',
     sizeGb: 2.5,
     minRamGb: 8,
+    // Strong chat and photos, but no tool-calling format: Needle picks actions.
+    actions: 'needle',
     description:
       'Higher reasoning capacity for multi-step cross-app automation. Can also look at photos.',
     vision: {

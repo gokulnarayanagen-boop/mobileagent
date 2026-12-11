@@ -16,6 +16,7 @@ class DeviceAgentPackage : ReactPackage {
             NetSecretsModule(reactContext),
             FilesModule(reactContext),
             ContactPickerModule(reactContext),
+            NeedleModule(reactContext),
             DexMeshModule(reactContext)
         )
 

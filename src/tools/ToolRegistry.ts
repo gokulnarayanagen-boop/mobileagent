@@ -812,9 +812,14 @@ function compactToolLine(t: ToolSpec): string {
 export function buildSystemPrompt(
   preferences: UserPreferences,
   nowIso: string = new Date().toISOString(),
-  opts: { exclude?: string[] } = {},
+  opts: {
+    exclude?: string[];
+    /** Only these tools (picked for the request); [] = plain chat, no tools. */
+    only?: string[];
+  } = {},
 ): string {
   const excluded = new Set(opts.exclude ?? []);
+  const only = opts.only ? new Set(opts.only) : null;
   const activeRoutine = preferences.routines.find(
     r => r.id === preferences.activeRoutineId,
   );
@@ -826,7 +831,7 @@ export function buildSystemPrompt(
         : 'Be warm, clear, and helpful.';
 
   const toolLines = Object.values(TOOL_SPECS)
-    .filter(t => !excluded.has(t.name))
+    .filter(t => !excluded.has(t.name) && (!only || only.has(t.name)))
     .map(compactToolLine)
     .join('\n');
 
@@ -840,9 +845,10 @@ export function buildSystemPrompt(
               .join('\n')}`
           : ''
       }\nCall save_memory only for lasting user facts (never passwords/OTPs).`;
-  const pastChatsLine = excluded.has('search_past_chats')
-    ? ''
-    : 'Call search_past_chats if the user references an earlier chat.';
+  const pastChatsLine =
+    excluded.has('search_past_chats') || (only && !only.has('search_past_chats'))
+      ? ''
+      : 'Call search_past_chats if the user references an earlier chat.';
 
   const routineBlock =
     activeRoutine && activeRoutine.instructions
@@ -853,17 +859,23 @@ export function buildSystemPrompt(
     ? `\nUser instructions: ${preferences.customInstructions.trim()}`
     : '';
 
-  // Order matters for KV-cache reuse: static tool catalog first, user prefs/memories next,
-  // and stable date-only stamp last so the prefix stays warm all day.
+  // Order matters for KV-cache reuse: what never changes first (who Dex is,
+  // style, the user's own instructions and memories), then the tools picked
+  // for this request (they change), then the date. No tools = plain chat.
+  const toolSection = toolLines
+    ? [
+        `\nCall a tool via:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
+        `Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools.\nAvailable tools:\n${toolLines}`,
+        pastChatsLine,
+      ]
+    : ['\nNo phone tools are needed for this: just answer.'];
   return [
     `You are Dex, an on-device Android assistant helping ${preferences.displayName || 'the user'}.`,
-    `Call a tool via:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
-    `Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools.\nAvailable tools:\n${toolLines}`,
-    pastChatsLine,
-    `\n${styleGuide}`,
+    styleGuide,
     customBlock,
     routineBlock,
     memoriesBlock,
+    ...toolSection,
     `\nCurrent date: ${promptTime(nowIso)}`,
   ]
     .filter(Boolean)

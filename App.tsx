@@ -21,6 +21,7 @@ import {
   countFastCores,
   recommendModel,
   recommendSettings,
+  tooSlowAtGb,
   slowerThanTested,
   testIsStale,
   threadOptions,
@@ -30,6 +31,8 @@ import {
 } from './src/llm/DeviceTuning';
 import { runSpeedTest, SpeedTestStore, type SpeedTestStep } from './src/llm/SpeedTest';
 import { DEFAULT_BRIEF_TIME, nextBriefTime } from './src/brief/MorningBrief';
+import { Needle, NEEDLE_MODEL } from './src/llm/Needle';
+import { getModelFile } from './src/native/NativeBridges';
 import { MemoryBank } from './src/memory/MemoryBank';
 import {
   NetSecrets,
@@ -1143,6 +1146,8 @@ function AppShell() {
         ),
       );
       const vision = target.vision;
+      const withNeedle =
+        CURATED_GGUF_CATALOG.find(c => c.id === modelId)?.actions === 'needle';
       ModelManager.downloadModel(target.customUrl, target.fileName)
         .then(() => {
           // The photo add-on comes right after the model itself.
@@ -1152,6 +1157,14 @@ function AppShell() {
             );
           }
           return undefined;
+        })
+        .then(async () => {
+          // Models that are weak at actions come with Needle, which picks them.
+          if (!withNeedle) return;
+          const have = await getModelFile(NEEDLE_MODEL.fileName);
+          if (!have.exists) {
+            await ModelManager.downloadModel(NEEDLE_MODEL.url, NEEDLE_MODEL.fileName);
+          }
         })
         .catch(() => undefined)
         .finally(() => refreshNativeState());
@@ -1212,7 +1225,8 @@ function AppShell() {
         );
         // Read the instructions now, so the first message doesn't wait for it.
         llamaEngine.warmUp?.([
-          { role: 'system', content: chatSystemPrompt(prefsForWarmUp.current) },
+          // The part every request starts with (tools vary per request).
+          { role: 'system', content: chatSystemPrompt(prefsForWarmUp.current, false, undefined, []) },
         ]);
         setLoadedModelId(modelId);
         lastModelRef.current = modelId;
@@ -1282,14 +1296,20 @@ function AppShell() {
     };
   }, [specsInfo, memoryInfo]);
 
-  const bestModelId = useMemo(
-    () =>
-      recommendModel(
-        CURATED_GGUF_CATALOG.map(c => ({ id: c.id, sizeGb: c.sizeGb, minRamGb: c.minRamGb })),
-        deviceSpecs,
-      ),
-    [deviceSpecs],
-  );
+  const bestModelId = useMemo(() => {
+    // Speed tests that showed a model too slow on this phone keep suggestions smaller.
+    const tested = Object.values(speedTests)
+      .map(t => {
+        const cat = CURATED_GGUF_CATALOG.find(c => c.fileName.toLowerCase() === t.modelFile.toLowerCase());
+        return cat ? { sizeGb: cat.sizeGb, writePerSec: t.best.writePerSec } : null;
+      })
+      .filter((x): x is { sizeGb: number; writePerSec: number } => !!x);
+    return recommendModel(
+      CURATED_GGUF_CATALOG.map(c => ({ id: c.id, sizeGb: c.sizeGb, minRamGb: c.minRamGb, actions: c.actions })),
+      deviceSpecs,
+      { tooSlowAtGb: tooSlowAtGb(tested) },
+    );
+  }, [deviceSpecs, speedTests]);
   const modelsForSheet = useMemo(
     () => (bestModelId ? models.map(m => ({ ...m, recommended: m.id === bestModelId })) : models),
     [models, bestModelId],
@@ -1438,6 +1458,58 @@ function AppShell() {
       loadModel(id, effectiveConfig);
     }
   }, [deviceSpecs, hydrated, loadModel, loadedModelId, loadingModelId, models, recommendedConfig, specsLoaded, speedTestStep]);
+
+  // Needle: the small action picker for low-end phones and weak models.
+  const [needle, setNeedle] = useState<{
+    state: 'unsupported' | 'absent' | 'downloading' | 'loading' | 'ready' | 'error';
+    progress?: number;
+    error?: string;
+  }>({ state: 'absent' });
+  const loadNeedle = useCallback(async () => {
+    const file = await getModelFile(NEEDLE_MODEL.fileName);
+    if (!file.exists) {
+      setNeedle({ state: 'absent' });
+      return;
+    }
+    setNeedle({ state: 'loading' });
+    try {
+      await Needle.load(file.path, 4);
+      setNeedle({ state: 'ready' });
+    } catch (e) {
+      setNeedle({ state: 'error', error: e instanceof Error ? e.message : String(e) });
+    }
+  }, []);
+  useEffect(() => {
+    (async () => {
+      if (!(await Needle.isSupported())) {
+        setNeedle({ state: 'unsupported' });
+        return;
+      }
+      await loadNeedle();
+    })();
+  }, [loadNeedle]);
+  useEffect(
+    () =>
+      ModelManager.subscribeDownloadProgress(ev => {
+        if (ev.fileName !== NEEDLE_MODEL.fileName) return;
+        if (ev.status === 'downloading') setNeedle({ state: 'downloading', progress: ev.progress });
+        else if (ev.status === 'completed') loadNeedle();
+        else if (ev.status === 'error') setNeedle({ state: 'error', error: ev.error ?? 'Download failed' });
+        else if (ev.status === 'cancelled') setNeedle({ state: 'absent' });
+      }),
+    [loadNeedle],
+  );
+  const getNeedle = useCallback(() => {
+    setNeedle({ state: 'downloading', progress: 0 });
+    ModelManager.downloadModel(NEEDLE_MODEL.url, NEEDLE_MODEL.fileName).catch(e =>
+      setNeedle({ state: 'error', error: e instanceof Error ? e.message : String(e) }),
+    );
+  }, []);
+  const removeNeedle = useCallback(async () => {
+    Needle.disable();
+    await ModelManager.deleteModel(NEEDLE_MODEL.fileName).catch(() => false);
+    setNeedle({ state: 'absent' });
+  }, []);
 
   const deleteModel = useCallback(
     async (modelId: string) => {
@@ -1808,6 +1880,9 @@ function AppShell() {
         lightReason={lightReason}
         recommendedConfig={recommendedConfig}
         onApplyRecommended={applyRecommendedSettings}
+        needle={needle}
+        onGetNeedle={getNeedle}
+        onRemoveNeedle={removeNeedle}
         onStartDownload={startDownload}
         onCancelDownload={cancelDownload}
         onLoadModel={loadModel}

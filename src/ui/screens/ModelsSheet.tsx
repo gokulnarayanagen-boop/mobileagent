@@ -21,7 +21,7 @@ import {
   Trash2,
   TriangleAlert,
 } from 'lucide-react-native';
-import type { DeviceMemoryInfo } from '../../native/ModelManager';
+import { CURATED_GGUF_CATALOG, type DeviceMemoryInfo } from '../../native/ModelManager';
 import { describeRun, wordsPerSecond, type SpeedTest } from '../../llm/DeviceTuning';
 import type { SpeedTestStep } from '../../llm/SpeedTest';
 import type { CloudSettings, ModelItem, RuntimeConfig } from '../../types/ui';
@@ -76,6 +76,10 @@ interface ModelsSheetProps {
   /** What suits this phone best. */
   recommendedConfig?: Pick<RuntimeConfig, 'contextLength' | 'threads' | 'gpuOffload'>;
   onApplyRecommended?: () => void;
+  /** Needle: the small action picker. */
+  needle?: { state: 'unsupported' | 'absent' | 'downloading' | 'loading' | 'ready' | 'error'; progress?: number; error?: string };
+  onGetNeedle?: () => void;
+  onRemoveNeedle?: () => void;
   onClose: () => void;
 }
 
@@ -173,9 +177,13 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
   lightReason,
   recommendedConfig,
   onApplyRecommended,
+  needle,
+  onGetNeedle,
+  onRemoveNeedle,
   onClose,
 }) => {
   const THREAD_STEPS = ALL_THREAD_STEPS.filter(n => n <= maxThreads);
+  const needleFor = (id: string) => CURATED_GGUF_CATALOG.find(c => c.id === id)?.actions === 'needle';
   const matchesBest =
     !!recommendedConfig &&
     recommendedConfig.contextLength === runtimeConfig.contextLength &&
@@ -584,6 +592,11 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
                     {loadingModelId === m.id ? <Bar value={loadProgress} /> : null}
                     <Text style={styles.modelDesc}>{m.description}</Text>
                     {renderVision(m)}
+                    {needleFor(m.id) ? (
+                      <Text style={styles.needleNote}>
+                        Actions by Needle{needle?.state === 'ready' ? ' · ready' : ' · 35 MB, comes with Get'}
+                      </Text>
+                    ) : null}
                     {slow && m.status === 'available' ? (
                       <View style={styles.warnRow}>
                         <TriangleAlert size={13} color={colors.statusWarn} />
@@ -594,6 +607,58 @@ export const ModelsSheet: React.FC<ModelsSheetProps> = ({
                 </View>
               );
             })}
+          </View>
+        </Section>
+      ) : null}
+
+      {needle && needle.state !== 'unsupported' ? (
+        <Section label="ACTIONS ON SMALL PHONES">
+          <View style={[styles.card, styles.needleCard]}>
+            <View style={styles.modelHead}>
+              <View style={styles.flex}>
+                <Text style={styles.modelName}>Needle · picks phone actions</Text>
+                <Text
+                  style={[
+                    styles.status,
+                    needle.state === 'ready' && { color: tints.green.fg },
+                    needle.state === 'error' && { color: colors.statusWarn },
+                  ]}>
+                  {needle.state === 'ready'
+                    ? 'Ready · on this phone'
+                    : needle.state === 'loading'
+                      ? 'Loading…'
+                      : needle.state === 'downloading'
+                        ? `Downloading · ${Math.round((needle.progress ?? 0) * 100)}%`
+                        : needle.state === 'error'
+                          ? needle.error ?? 'Something went wrong'
+                          : '35 MB · runs on the phone'}
+                </Text>
+              </View>
+              {needle.state === 'absent' || needle.state === 'error' ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Get Needle"
+                  style={styles.btnOutline}
+                  onPress={onGetNeedle}>
+                  <Download size={15} color={colors.accentBright} />
+                  <Text style={styles.btnOutlineText}>Get</Text>
+                </TouchableOpacity>
+              ) : needle.state === 'ready' ? (
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove Needle"
+                  style={styles.iconBtn}
+                  onPress={onRemoveNeedle}>
+                  <Trash2 size={16} color={colors.textMuted} />
+                </TouchableOpacity>
+              ) : null}
+            </View>
+            {needle.state === 'downloading' ? <Bar value={needle.progress ?? 0} /> : null}
+            <Text style={styles.modelDesc}>
+              A tiny helper that turns requests like “turn on the torch” or “set an alarm for 6”
+              into actions. Dex uses it when no model is loaded, or the model is weak at actions
+              (Gemma, the smallest models), so even low-end phones can control things by chat.
+            </Text>
           </View>
         </Section>
       ) : null}
@@ -1187,6 +1252,13 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.accentBright,
+  },
+  needleNote: {
+    fontSize: 12,
+    color: colors.accentBright,
+  },
+  needleCard: {
+    gap: 10,
   },
   bestCard: {
     gap: 10,

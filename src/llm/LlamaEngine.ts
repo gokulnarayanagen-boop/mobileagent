@@ -352,6 +352,9 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     const result = await this.context.completion(
       {
         messages: prepared,
+        // Models that "think" first (Qwen 3) skip it: on a phone it costs
+        // seconds and doesn't help commands or short answers.
+        enable_thinking: false,
         n_predict: opts?.maxTokens ?? 640,
         temperature: opts?.temperature ?? config.temperature,
         top_p: 0.9,

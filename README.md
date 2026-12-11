@@ -12,7 +12,7 @@ Your messages, contacts and voice never leave it.
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-native%20modules-7F52FF?logo=kotlin&logoColor=white)
 ![llama.cpp](https://img.shields.io/badge/AI-llama.cpp%20on%20device-0D9488)
-![Tests](https://img.shields.io/badge/tests-353%20passing-2DD4BF)
+![Tests](https://img.shields.io/badge/tests-375%20passing-2DD4BF)
 
 [Features](#-what-dex-can-do) · [How it works](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
 
@@ -24,7 +24,8 @@ Your messages, contacts and voice never leave it.
 
 | | |
 |---|---|
-| 🧠 **AI on your phone** | Runs open models (Qwen, Llama, Gemma) with `llama.cpp`. Works offline, no account. |
+| 🧠 **AI on your phone** | Runs open models (Qwen, Llama, Gemma) with `llama.cpp`, from 0.4 GB for 2 GB phones up. Works offline, no account. |
+| 🪡 **Needle** | A 35 MB on-phone helper that picks actions, so even tiny models and phones without a model can control the phone. |
 | 🎙️ **Voice mode** | Talk naturally; Dex answers out loud with live captions and keeps listening, like a call. |
 | 📱 **Does things, not just talks** | 53 phone tools: messages, WhatsApp, calls, reminders, calendar, torch, hotspot, IR remote… |
 | 🔎 **Live answers** | News, weather, Sensex/Nifty, share prices and currency rates, from free sources, no keys. |
@@ -38,13 +39,44 @@ Your messages, contacts and voice never leave it.
 
 ### 💬 Chat with an AI that runs on the phone
 
-- **Models you can download in the app:** Qwen 2.5 3B, Qwen 2.5 1.5B, Llama 3.2 3B and Gemma 3 4B (Gemma can also look at photos with its vision add-on). You can also import any `.gguf` file.
-- **Best for your phone:** Dex reads your phone's memory and processor cores, marks the model that fits best, and picks starting settings. **Find best settings** runs a one-minute speed test (4 / 6 / 8 threads and GPU) and keeps the fastest.
-- **Fast replies:** Dex reads its instructions once when the model loads and reuses them on every message, so only your new words need reading. It also lightens the settings while the phone is hot or on battery saver.
+- **Models you can download in the app** (or import any `.gguf` file):
+
+  | Model | Download | Needs | Picks its own actions? |
+  |---|---|---|---|
+  | Qwen 2.5 0.5B | 0.5 GB | 2 GB RAM | Needle does |
+  | Qwen 3 0.6B | 0.4 GB | 2 GB RAM | Needle does |
+  | Gemma 3 1B | 0.8 GB | 3 GB RAM | Needle does |
+  | Llama 3.2 1B | 0.8 GB | 3 GB RAM | Needle does |
+  | Qwen 3 1.7B | 1.1 GB | 4 GB RAM | ✅ |
+  | Qwen 2.5 1.5B | 1.1 GB | 4 GB RAM | ✅ |
+  | Qwen 2.5 3B | 2.0 GB | 6 GB RAM | ✅ |
+  | Llama 3.2 3B | 2.0 GB | 6 GB RAM | ✅ |
+  | Gemma 3 4B (+ photo add-on) | 2.5 GB | 8 GB RAM | Needle does |
+
+- **Best for your phone:** Dex marks the model that suits your phone:
+  - it must fit in memory, and in free storage with 1 GB to spare;
+  - with 4 GB+ it prefers the best model that picks its own actions;
+  - if a speed test showed a model too slow on your phone (under ~5 words a second), it suggests a smaller one.
+
+  It also picks starting settings from the phone's specs, and **Find best settings** runs a one-minute speed test (4 / 6 / 8 threads and GPU) and keeps the fastest.
+- **Fast replies:**
+  - Only the 1–12 tools a request can need are sent to the model, not all 53: "tell me a joke" needs ~120 tokens of instructions instead of ~800.
+  - The parts that never change are read once when the model loads, and reused on every message.
+  - "Thinking" is switched off for models that do it (Qwen 3).
+  - Settings get lighter while the phone is hot or on battery saver.
 - **Remembers your model:** after a restart or update, the model you had loads again by itself.
 - **Memory:** "Remember that my sister is Priya" is saved and used in later chats; "what did we talk about yesterday?" searches your past chats. All of it stays on the phone.
 - **Attachments:** add photos and documents; Dex reads them on the phone.
 - **Smart mode (optional, off by default):** for hard questions you can use Claude with your own API key. Anything that touched your phone's data (messages, contacts, calendar…) is never sent, and phone numbers and emails are blanked out.
+
+### 🪡 Needle: actions for small models and low-end phones
+
+Small models are good at chatting but poor at *tool calling* (turning "set an alarm for 6" into the right action with the right details). **Needle** by [Cactus Compute](https://huggingface.co/Cactus-Compute/needle3) is a tiny model (35 MB) made only for that.
+
+- **Comes with the models that need it:** getting Gemma 3 1B, Llama 3.2 1B or the tiny Qwens also downloads Needle. You can also get it on its own in *Models › Actions on small phones*.
+- **When it's used:** when no chat model is loaded, or the loaded model is weak at tool calling (Gemma, the 0.5–1B models). Models that call tools well keep doing it themselves.
+- **How:** Dex's direct routes go first. Needle then picks from only the relevant tools, and its picks go through the same safety checks and confirm cards as everything else. The chat model, if there is one, writes the reply.
+- **On the phone:** it runs through Cactus's Android engine (Apache-2.0) and a small C++ bridge in `android/needle/`.
 
 ### 🎙️ Voice mode
 
@@ -136,7 +168,8 @@ Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the
 flowchart TD
     A["🗣️ You type or speak"] --> B{"Can the phone answer directly?"}
     B -- "time · reminders · messages · calls · OTP · expenses · prices · weather" --> C["⚡ Direct route<br/>(no model needed, instant)"]
-    B -- "open question" --> D["🧠 On-phone model<br/>(llama.cpp)"]
+    B -- "open question" --> T["🎯 Pick the 1–12 relevant tools"]
+    T --> D["🧠 On-phone model (llama.cpp)<br/>or 🪡 Needle for small models"]
     C --> E["Facts + cards"]
     D -- "tool call" --> F["📱 53 phone tools<br/>(Kotlin modules)"]
     F --> D
@@ -149,9 +182,10 @@ flowchart TD
 ```
 
 1. **Direct routes first.** Common requests are understood straight from your words: messages, calls, OTP, expenses, prices, weather, time, reminders. They're fast, they work without a model, and a small model can't misunderstand them.
-2. **The model for everything else.** The on-phone model reads your question, recent chat and memories, and can call any of the 53 tools (ReAct loop).
-3. **Safety checks.** Sending, calling and tapping in other apps show a card to check first (unless you turn that off). Phone numbers must come from you or your contacts.
-4. **Cards.** Results show as interactive cards (message drafts, prices, weather, spend summary), drawn by Dex's own **A2UI** renderer.
+2. **Only the tools that fit.** For everything else, Dex picks the 1–12 relevant tools out of 53 from the words of your request (and the previous one, for follow-ups).
+3. **The model, or Needle, picks the action.** A capable model reads your question, recent chat and memories, and calls tools itself (ReAct loop). For small models, or with no model, Needle picks the tools instead.
+4. **Safety checks.** Sending, calling and tapping in other apps show a card to check first (unless you turn that off). Phone numbers must come from you or your contacts.
+5. **Cards.** Results show as interactive cards (message drafts, prices, weather, spend summary), drawn by Dex's own **A2UI** renderer.
 
 <details>
 <summary><b>Under the hood: native Android modules</b></summary>
@@ -169,6 +203,7 @@ flowchart TD
 | `NetSecretsModule` | Private HTTP client and keys stored in the Android Keystore |
 | `FilesModule` | Backups and attachments |
 | `DexTileService` | The "Ask Dex" Quick Settings tile |
+| `NeedleModule` + `android/needle/` | Needle through the Cactus engine (JNI bridge) |
 
 </details>
 
@@ -234,10 +269,10 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 App.tsx                     App shell: models, settings, sheets, persistence
 src/
 ├── agent/                  Orchestrator, direct routes, messages & contacts, OTP & expenses
-├── llm/                    llama.cpp engine, device tuning, speed test
+├── llm/                    llama.cpp engine, Needle, device tuning, speed test
 ├── voice/                  Speech in/out, voice-mode confirmations
 ├── web/                    Web search, news, weather, live prices, cards
-├── tools/                  The 53 phone tools and safety rules
+├── tools/                  The 53 phone tools, per-request tool picking, safety rules
 ├── plans/                  Reminders, calendar, scheduled tasks
 ├── brief/                  Morning brief
 ├── mesh/                   Dex Mesh client
@@ -247,7 +282,8 @@ src/
 ├── ui/                     Screens, sheets and components
 └── native/                 Bridges to the Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
-__tests__/                  353 tests across 25 suites
+android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
+__tests__/                  375 tests across 28 suites
 ```
 
 ---
@@ -258,12 +294,22 @@ __tests__/                  353 tests across 25 suites
 npx jest
 ```
 
-The 353 tests cover the parts where mistakes would matter most:
+The 375 tests cover the parts where mistakes would matter most:
 - understanding requests (messages, calls, OTP, expenses, prices, time)
 - contact matching and the made-up-number guard
 - the privacy filters for web and Smart mode
 - speed tuning and the morning brief
 - voice confirmations and the card actions
+- tool picking, Needle's output parsing and the model suggestions
+
+---
+
+## 🙏 Credits
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) via [llama.rn](https://github.com/mybigday/llama.rn), and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) via whisper.rn
+- [Needle](https://huggingface.co/Cactus-Compute/needle3) and the [Cactus](https://github.com/cactus-compute/cactus) engine by Cactus Compute (Apache-2.0)
+- Models by Qwen (Alibaba), Google (Gemma) and Meta (Llama), under their own licences
+- Free data: Open-Meteo, Wikipedia, Wikimedia Commons, DuckDuckGo, Google News, Yahoo Finance
 
 ---
 
