@@ -1,20 +1,36 @@
 <div align="center">
 
-# 🟢 Dex
+<img src="assets/readme/hero-banner.png" alt="Dex — Private On-Device AI Assistant for Android" width="100%" />
+
+<br />
 
 ### A private AI assistant that lives on your Android phone
 
-Chat, talk, send messages, check prices and run your phone, with the AI running **on the phone itself**.
-Your messages, contacts and voice never leave it.
+Chat, talk, send messages, check live prices, and run your phone — with the AI running **on the phone itself**.  
+Your messages, contacts, and voice never leave your device.
 
-![Android](https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white)
-![React Native](https://img.shields.io/badge/React%20Native-0.83-61DAFB?logo=react&logoColor=black)
-![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)
-![Kotlin](https://img.shields.io/badge/Kotlin-native%20modules-7F52FF?logo=kotlin&logoColor=white)
-![llama.cpp](https://img.shields.io/badge/AI-llama.cpp%20on%20device-0D9488)
-![Tests](https://img.shields.io/badge/tests-375%20passing-2DD4BF)
+<p>
+  <img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 7.0+" />
+  <img src="https://img.shields.io/badge/React%20Native-0.83-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Native 0.83" />
+  <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.8" />
+  <img src="https://img.shields.io/badge/Kotlin-Native%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Native Modules" />
+  <img src="https://img.shields.io/badge/AI-llama.cpp%20%2B%20Needle-0D9488?style=for-the-badge" alt="llama.cpp + Needle" />
+  <img src="https://img.shields.io/badge/tests-375%2B%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
+</p>
 
-[Features](#-what-dex-can-do) · [How it works](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
+[Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
+
+</div>
+
+---
+
+## 📱 Showcase
+
+<div align="center">
+
+<img src="assets/readme/ui-showcase.png" alt="Dex UI Showcase — Chat & A2UI Cards, Hands-Free Voice Mode, Morning Brief & Spend Summary" width="100%" />
+
+*Dex's Midnight interface: interactive A2UI market & action cards, hands-free on-device voice mode with live captions, and daily Morning Brief & Spend Summary.*
 
 </div>
 
@@ -28,6 +44,7 @@ Your messages, contacts and voice never leave it.
 | 🪡 **Needle** | A 35 MB on-phone helper that picks actions, so even tiny models and phones without a model can control the phone. |
 | 🎙️ **Voice mode** | Talk naturally; Dex answers out loud with live captions and keeps listening, like a call. |
 | 📱 **Does things, not just talks** | 53 phone tools: messages, WhatsApp, calls, reminders, calendar, torch, hotspot, IR remote… |
+| 🪄 **Assist over any app** | Long-press power or open the overlay panel to read the current screen and ask questions in place. |
 | 🔎 **Live answers** | News, weather, Sensex/Nifty, share prices and currency rates, from free sources, no keys. |
 | 💸 **Money** | Latest OTP in one tap, and a spending summary from your bank SMS. |
 | 🔗 **Dex Mesh** | Pair a tablet with your phone over home Wi-Fi and use the phone's SMS, OTP, IR and hotspot from it. |
@@ -141,10 +158,16 @@ Tap the teal waveform button in chat.
 - **Mobile hotspot:** "Turn on hotspot" uses the Quick Settings tile or the phone maker's own hotspot page (vivo, Samsung, Xiaomi…).
 - **IR remote** (phones with an IR blaster): "turn off the TV", "AC to 24". Pick your TV and AC brands in *Devices*.
 - **Media and maps:** control playback, see what's playing, navigate, search places.
-- **Screen:** "read my screen" and taps in other apps, but only when you ask.
+- **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus an overlay **Assist panel** (long-press power or floating bubble) that reads the current screen via text snapshot or screenshot fallback so you can ask in place.
 - **Shortcuts:** an **Ask Dex** Quick Settings tile, long-press shortcuts on the app icon (Ask, Morning Brief, Expenses, Plans), and Dex as your phone's assistant (long-press power).
 
 ### 🔗 Dex Mesh: phone and tablet together
+
+<div align="center">
+
+<img src="assets/readme/dex-mesh.png" alt="Dex Mesh — Phone and Tablet Connected Over Home Wi-Fi" width="88%" />
+
+</div>
 
 Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the tablet you can then:
 
@@ -158,28 +181,18 @@ Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the
 
 **Offload modes:** *Phone tasks* · *Smart auto* · *Always phone* · *Off*.
 
-> ⚠️ Mesh traffic is not encrypted yet. Use it on your own home Wi-Fi, not on shared networks.
+> [!WARNING]
+> Mesh traffic is not encrypted yet. Use it on your own home Wi-Fi, not on shared networks.
 
 ---
 
 ## ⚙️ How it works
 
-```mermaid
-flowchart TD
-    A["🗣️ You type or speak"] --> B{"Can the phone answer directly?"}
-    B -- "time · reminders · messages · calls · OTP · expenses · prices · weather" --> C["⚡ Direct route<br/>(no model needed, instant)"]
-    B -- "open question" --> T["🎯 Pick the 1–12 relevant tools"]
-    T --> D["🧠 On-phone model (llama.cpp)<br/>or 🪡 Needle for small models"]
-    C --> E["Facts + cards"]
-    D -- "tool call" --> F["📱 53 phone tools<br/>(Kotlin modules)"]
-    F --> D
-    E --> G{"Model loaded?"}
-    G -- yes --> H["Model writes the reply<br/>from the facts only"]
-    G -- no --> I["Plain answer"]
-    H --> J["💬 Chat · 🔊 Voice · 🃏 Cards"]
-    I --> J
-    D --> J
-```
+<div align="center">
+
+<img src="assets/readme/architecture.png" alt="How Dex Works — On-Device Pipeline & Outgoing PII Scrubber" width="100%" />
+
+</div>
 
 1. **Direct routes first.** Common requests are understood straight from your words: messages, calls, OTP, expenses, prices, weather, time, reminders. They're fast, they work without a model, and a small model can't misunderstand them.
 2. **Only the tools that fit.** For everything else, Dex picks the 1–12 relevant tools out of 53 from the words of your request (and the previous one, for follow-ups).
@@ -210,6 +223,12 @@ flowchart TD
 ---
 
 ## 🔒 Privacy by design
+
+<div align="center">
+
+<img src="assets/readme/privacy-vault.png" alt="Privacy by Design — Personal Data Stays on Your Phone" width="88%" />
+
+</div>
 
 Dex is built so your personal data stays on your phone.
 
@@ -259,7 +278,8 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 2. **Grant access:** open **Phone access & safety** and turn on what you want Dex to use: Messages & contacts, Calls, Microphone, Calendar, App notifications, and optionally Screen reader & taps.
 3. **Try it:** "What's the weather in Chennai?", "Send hi to Amma on WhatsApp", "Sensex value", or tap the waveform button for voice mode.
 
-> 💡 Installed from a computer rather than the Play Store? Android may block **Screen reader & taps** as a "Restricted setting". Go to *Settings › Apps › Dex › ⋮ › Allow restricted settings* first.
+> [!TIP]
+> Installed from a computer rather than the Play Store? Android may block **Screen reader & taps** as a "Restricted setting". Go to *Settings › Apps › Dex › ⋮ › Allow restricted settings* first.
 
 ---
 
@@ -267,8 +287,12 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ```text
 App.tsx                     App shell: models, settings, sheets, persistence
+assets/
+├── logos/                  App icon concepts and Midnight Orb vector source
+└── readme/                 README showcase, architecture, Mesh, and privacy visuals
 src/
 ├── agent/                  Orchestrator, direct routes, messages & contacts, OTP & expenses
+├── assist/                 Overlay Assist panel (screen snapshot, ask in place)
 ├── llm/                    llama.cpp engine, Needle, device tuning, speed test
 ├── voice/                  Speech in/out, voice-mode confirmations
 ├── web/                    Web search, news, weather, live prices, cards
@@ -283,7 +307,7 @@ src/
 └── native/                 Bridges to the Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
 android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
-__tests__/                  375 tests across 28 suites
+__tests__/                  Tests across 29 suites
 ```
 
 ---
@@ -294,13 +318,14 @@ __tests__/                  375 tests across 28 suites
 npx jest
 ```
 
-The 375 tests cover the parts where mistakes would matter most:
+The test suite covers the parts where mistakes would matter most:
 - understanding requests (messages, calls, OTP, expenses, prices, time)
 - contact matching and the made-up-number guard
 - the privacy filters for web and Smart mode
 - speed tuning and the morning brief
 - voice confirmations and the card actions
 - tool picking, Needle's output parsing and the model suggestions
+- Assist screen prompt building and overlay routing
 
 ---
 
@@ -314,6 +339,8 @@ The 375 tests cover the parts where mistakes would matter most:
 ---
 
 <div align="center">
+
+<img src="assets/logos/concept-1-midnight-orb.png" alt="Dex" width="44" />
 
 Made with 💚 by **Gokul**
 
