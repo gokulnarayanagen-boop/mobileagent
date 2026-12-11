@@ -2,16 +2,22 @@ package com.mobileagent.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
-import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.mobileagent.MainActivity
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class HotspotToggleOutcome(
@@ -79,6 +85,82 @@ class AgentAccessibilityService : AccessibilityService() {
         fun performAction(action: String, elementIndex: Int, text: String?): Pair<Boolean, String> {
             val svc = instance ?: return Pair(false, "Accessibility service is not enabled.")
             return svc.executeUiAction(action, elementIndex, text)
+        }
+
+        private val screenshotExecutor = Executors.newSingleThreadExecutor()
+
+        /**
+         * Captures a JPEG screenshot (max 1280px on the longest side) on Android 11+
+         * when Accessibility is active. Invokes [done] with the file path or null.
+         */
+        fun captureScreenshot(ctx: Context, done: (String?) -> Unit) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                done(null)
+                return
+            }
+            val svc = instance
+            if (svc == null) {
+                done(null)
+                return
+            }
+            try {
+                svc.takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    svc.mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            screenshotExecutor.execute {
+                                val hb = screenshot.hardwareBuffer
+                                val cs = screenshot.colorSpace
+                                var hw: Bitmap? = null
+                                var soft: Bitmap? = null
+                                var scaled: Bitmap? = null
+                                try {
+                                    hw = Bitmap.wrapHardwareBuffer(hb, cs)
+                                    if (hw == null) {
+                                        done(null)
+                                        return@execute
+                                    }
+                                    soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                    if (soft == null) {
+                                        done(null)
+                                        return@execute
+                                    }
+                                    val maxDim = maxOf(soft.width, soft.height)
+                                    scaled = if (maxDim > 1280) {
+                                        val ratio = 1280f / maxDim.toFloat()
+                                        val w = (soft.width * ratio).toInt().coerceAtLeast(1)
+                                        val h = (soft.height * ratio).toInt().coerceAtLeast(1)
+                                        Bitmap.createScaledBitmap(soft, w, h, true)
+                                    } else {
+                                        soft
+                                    }
+                                    val outFile = File(ctx.cacheDir, "screen_snap.jpg")
+                                    FileOutputStream(outFile).use { fos ->
+                                        scaled.compress(Bitmap.CompressFormat.JPEG, 80, fos)
+                                    }
+                                    done(outFile.absolutePath)
+                                } catch (_: Exception) {
+                                    done(null)
+                                } finally {
+                                    try { hb.close() } catch (_: Exception) {}
+                                    if (scaled != null && scaled !== soft) {
+                                        scaled.recycle()
+                                    }
+                                    soft?.recycle()
+                                    hw?.recycle()
+                                }
+                            }
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            done(null)
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                done(null)
+            }
         }
 
         /** A message Dex opened in a chat app and will press Send on, once. */

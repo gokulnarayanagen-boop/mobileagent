@@ -10,7 +10,10 @@ import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 import com.facebook.react.modules.core.PermissionListener
+import com.mobileagent.agent.AgentAccessibilityService
 import com.mobileagent.agent.FilesModule
+import com.mobileagent.agent.FloatingBubble
+import com.mobileagent.agent.ScreenSnapshot
 
 /**
  * A see-through activity that hosts the compact assist panel (hold home /
@@ -22,6 +25,33 @@ class AssistActivity : ReactActivity() {
   private var awaitingPermission = false
 
   override fun getMainComponentName(): String = "DexAssist"
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    if (intent?.action == Intent.ACTION_ASSIST) {
+      val now = System.currentTimeMillis()
+      val isStaleOrEmpty =
+        (ScreenSnapshot.text == null && ScreenSnapshot.screenshotPath == null) ||
+          (now - ScreenSnapshot.takenAt > 60_000L)
+      if (isStaleOrEmpty) {
+        ScreenSnapshot.clear()
+        val snap = try {
+          AgentAccessibilityService.getScreenText()
+        } catch (_: Exception) {
+          null
+        }
+        if (snap != null) {
+          ScreenSnapshot.text = snap
+          ScreenSnapshot.takenAt = now
+        }
+      }
+    }
+    super.onCreate(savedInstanceState)
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    FloatingBubble.setHidden(false)
+  }
 
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       object : DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled) {

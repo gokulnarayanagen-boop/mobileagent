@@ -12,6 +12,7 @@ import { scheduledTaskHeadless } from './src/plans/scheduledTaskEntry';
 
 AppRegistry.registerComponent(appName, () => App);
 // Hosted by AssistActivity: the "hold home" panel and the share sheet.
+AppRegistry.registerComponent('DexAssist', () => AssistRoot);
 AppRegistry.registerComponent('MobileAgentAssist', () => AssistRoot);
 // Scheduled tasks ("every morning at 8, brief me"), run by ScheduledTaskService.
 AppRegistry.registerHeadlessTask('MobileAgentScheduledTask', () => scheduledTaskHeadless);

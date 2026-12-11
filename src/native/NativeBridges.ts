@@ -182,12 +182,26 @@ export interface LaunchPayload {
   sharedFile?: PickedFile;
 }
 
+export interface ScreenSnapshot {
+  packageName: string;
+  appName: string;
+  text: string;
+  screenshotPath: string | null;
+  screenshotWidth: number;
+  screenshotHeight: number;
+}
+
 export const AppLaunch = {
   isAvailable: () => Boolean(LaunchNative),
   subscribe: (cb: (p: LaunchPayload) => void) => listen('LaunchIntentEvent', cb),
   consumeLaunchIntent(): Promise<LaunchPayload | null> {
     return LaunchNative
       ? LaunchNative.consumeLaunchIntent()
+      : Promise.resolve(null);
+  },
+  consumeScreenSnapshot(): Promise<ScreenSnapshot | null> {
+    return LaunchNative?.consumeScreenSnapshot
+      ? LaunchNative.consumeScreenSnapshot()
       : Promise.resolve(null);
   },
   openMainApp(prompt?: string, openSheet?: string): Promise<boolean> {

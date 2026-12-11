@@ -15,6 +15,25 @@ const SAFE_POLICIES = [
   { name: 'perform_ui_action', label: 'Tapping inside other apps', category: 'Automation', requireApproval: true },
 ];
 
+export const DEFAULT_AGENT_CTX = {
+  preferences: {
+    displayName: '',
+    customInstructions: '',
+    responseStyle: 'natural' as const,
+    memoryEnabled: true,
+    memories: [],
+    activeRoutineId: 'assistant',
+    routines: [],
+  },
+  runtimeConfig: {
+    contextLength: 4096 as const,
+    threads: 4 as const,
+    temperature: 0.2,
+    gpuOffload: false,
+  },
+  toolPolicies: SAFE_POLICIES,
+};
+
 export async function scheduledTaskHeadless(data: TaskRunData): Promise<void> {
   try {
     await runScheduledTask(data, {
@@ -22,19 +41,7 @@ export async function scheduledTaskHeadless(data: TaskRunData): Promise<void> {
         runAgentTurn(prompt, history, ctx, token, callbacks),
       postResult: (id, title, body, sessionId) =>
         PlansNativeApi.postTaskResult(id, title, body, sessionId),
-      defaults: {
-        preferences: {
-          displayName: '',
-          customInstructions: '',
-          responseStyle: 'natural',
-          memoryEnabled: true,
-          memories: [],
-          activeRoutineId: 'assistant',
-          routines: [],
-        },
-        runtimeConfig: { contextLength: 4096, threads: 4, temperature: 0.2, gpuOffload: false },
-        toolPolicies: SAFE_POLICIES,
-      },
+      defaults: DEFAULT_AGENT_CTX,
     });
   } finally {
     // The task may have rolled forward or finished: keep Plans in step.

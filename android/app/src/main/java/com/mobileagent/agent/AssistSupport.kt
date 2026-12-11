@@ -5,10 +5,13 @@ import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -26,6 +29,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.mobileagent.AssistActivity
 import com.mobileagent.MainActivity
 import com.mobileagent.R
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
 object AssistSupport {
@@ -52,6 +56,23 @@ object AssistSupport {
         )
         val pm = ctx.packageManager
         return candidates.firstOrNull { it.resolveActivity(pm) != null } ?: Intent(Settings.ACTION_SETTINGS)
+    }
+}
+
+/** Screen snapshot (text + optional screenshot) captured before AssistActivity opens. */
+object ScreenSnapshot {
+    @Volatile var text: ScreenTextSnapshot? = null
+    @Volatile var screenshotPath: String? = null
+    @Volatile var screenshotWidth: Int = 0
+    @Volatile var screenshotHeight: Int = 0
+    @Volatile var takenAt: Long = 0L
+
+    fun clear() {
+        text = null
+        screenshotPath = null
+        screenshotWidth = 0
+        screenshotHeight = 0
+        takenAt = 0L
     }
 }
 
@@ -121,6 +142,36 @@ class AppLaunchModule(reactContext: ReactApplicationContext) :
         val b = LaunchIntents.pending
         LaunchIntents.pending = null
         promise.resolve(if (b == null) null else Arguments.fromBundle(b))
+    }
+
+    @ReactMethod
+    fun consumeScreenSnapshot(promise: Promise) {
+        val snapText = ScreenSnapshot.text
+        val shotPath = ScreenSnapshot.screenshotPath
+        val shotW = ScreenSnapshot.screenshotWidth
+        val shotH = ScreenSnapshot.screenshotHeight
+        val takenAt = ScreenSnapshot.takenAt
+        ScreenSnapshot.clear()
+
+        val stale = takenAt <= 0L || (System.currentTimeMillis() - takenAt > 60_000L)
+        if (stale || (snapText == null && shotPath == null)) {
+            promise.resolve(null)
+            return
+        }
+
+        val map = Arguments.createMap().apply {
+            putString("packageName", snapText?.packageName ?: "")
+            putString("appName", snapText?.appName ?: "")
+            putString("text", snapText?.text ?: "")
+            if (shotPath != null) {
+                putString("screenshotPath", shotPath)
+            } else {
+                putNull("screenshotPath")
+            }
+            putInt("screenshotWidth", shotW)
+            putInt("screenshotHeight", shotH)
+        }
+        promise.resolve(map)
     }
 
     /** From the assist/share panel: continue in the full app. */
@@ -224,8 +275,15 @@ class AppLaunchModule(reactContext: ReactApplicationContext) :
 /** A small orb that floats over other apps; tap opens the assist panel. */
 object FloatingBubble {
     private var view: View? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun isShowing(): Boolean = view != null
+
+    fun setHidden(hidden: Boolean) {
+        UiThreadUtil.runOnUiThread {
+            view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     fun show(ctx: Context) {
@@ -271,11 +329,51 @@ object FloatingBubble {
                 MotionEvent.ACTION_UP -> {
                     val moved = abs(ev.rawX - downX) > 12 * density || abs(ev.rawY - downY) > 12 * density
                     if (!moved) {
-                        val intent = Intent(ctx, AssistActivity::class.java).apply {
-                            action = Intent.ACTION_ASSIST
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ScreenSnapshot.clear()
+                        val snapText = try {
+                            AgentAccessibilityService.getScreenText()
+                        } catch (_: Exception) {
+                            null
                         }
-                        ctx.startActivity(intent)
+                        ScreenSnapshot.text = snapText
+                        ScreenSnapshot.takenAt = System.currentTimeMillis()
+
+                        v.visibility = View.INVISIBLE
+
+                        val launched = AtomicBoolean(false)
+                        val startAssist = {
+                            if (launched.compareAndSet(false, true)) {
+                                UiThreadUtil.runOnUiThread {
+                                    try {
+                                        val intent = Intent(ctx, AssistActivity::class.java).apply {
+                                            action = Intent.ACTION_ASSIST
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            putExtra("mobileagent.fromBubble", true)
+                                        }
+                                        ctx.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        setHidden(false)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (Build.VERSION.SDK_INT >= 30 && AgentAccessibilityService.instance != null) {
+                            mainHandler.postDelayed({ startAssist() }, 600L)
+                            AgentAccessibilityService.captureScreenshot(ctx) { path ->
+                                if (path != null) {
+                                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                    BitmapFactory.decodeFile(path, opts)
+                                    ScreenSnapshot.screenshotPath = path
+                                    ScreenSnapshot.screenshotWidth = opts.outWidth
+                                    ScreenSnapshot.screenshotHeight = opts.outHeight
+                                    ScreenSnapshot.takenAt = System.currentTimeMillis()
+                                }
+                                startAssist()
+                            }
+                        } else {
+                            startAssist()
+                        }
                     } else {
                         // Snap to the nearest edge.
                         val w = ctx.resources.displayMetrics.widthPixels

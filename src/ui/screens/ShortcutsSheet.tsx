@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Check, CircleDot, Home, Lightbulb, Share2, Sparkles, Type } from 'lucide-react-native';
+import { Check, CircleDot, Home, Lightbulb, ScanEye, Share2, Sparkles, Type } from 'lucide-react-native';
 import { AppLaunch } from '../../native/NativeBridges';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { colors } from '../theme';
@@ -23,10 +23,17 @@ interface ShortcutsSheetProps {
 export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose }) => {
   const [isAssistant, setIsAssistant] = useState(false);
   const [bubbleOn, setBubbleOn] = useState(false);
+  const [hasAccessibility, setHasAccessibility] = useState(true);
 
   const refresh = useCallback(async () => {
-    setIsAssistant(await AppLaunch.isDefaultAssistant().catch(() => false));
-    setBubbleOn(await AppLaunch.isBubbleShowing().catch(() => false));
+    const [assistant, bubble, perms] = await Promise.all([
+      AppLaunch.isDefaultAssistant().catch(() => false),
+      AppLaunch.isBubbleShowing().catch(() => false),
+      DeviceAgent.getPermissionStatus().catch(() => null),
+    ]);
+    setIsAssistant(assistant);
+    setBubbleOn(bubble);
+    setHasAccessibility(!!perms?.accessibility);
   }, []);
 
   useEffect(() => {
@@ -120,7 +127,7 @@ export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose
             icon={CircleDot}
             tint="violet"
             title="Floating bubble"
-            subtitle="A small orb over other apps"
+            subtitle="Tap it in any app and ask about the screen"
             right={
               <ToggleSwitch
                 accessibilityLabel="Floating bubble"
@@ -128,10 +135,29 @@ export const ShortcutsSheet: React.FC<ShortcutsSheetProps> = ({ visible, onClose
                 onValueChange={async v => {
                   const on = await AppLaunch.setBubbleEnabled(v).catch(() => false);
                   setBubbleOn(on);
+                  if (on) {
+                    const perms = await DeviceAgent.getPermissionStatus().catch(() => null);
+                    setHasAccessibility(!!perms?.accessibility);
+                  }
                 }}
               />
             }
           />
+          {bubbleOn && !hasAccessibility ? (
+            <ListRow
+              icon={ScanEye}
+              tint="amber"
+              title="Screen reader is off"
+              subtitle="Allow so Dex can read what's behind the bubble"
+              right={
+                <SmallButton
+                  label="Allow"
+                  tone="warning"
+                  onPress={() => DeviceAgent.openSystemSetting('accessibility').catch(() => {})}
+                />
+              }
+            />
+          ) : null}
         </ListGroup>
       </Section>
 

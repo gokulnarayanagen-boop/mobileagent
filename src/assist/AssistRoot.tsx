@@ -9,11 +9,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StatusBar,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
@@ -40,20 +42,29 @@ import {
   SafeAreaProvider,
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
+import {
+  runAgentTurn,
+  type AgentCancelToken,
+  type AgentContext,
+} from '../agent/AgentOrchestrator';
+import { readAttachment } from '../attachments/Attachments';
 import { DeviceAgent } from '../native/DeviceAgent';
-import type { PickedFile } from '../native/Files';
-import { AppLaunch } from '../native/NativeBridges';
+import { Files, type PickedFile } from '../native/Files';
+import { AppLaunch, type ScreenSnapshot } from '../native/NativeBridges';
 import { PlansStore } from '../plans/PlansStore';
+import { DEFAULT_AGENT_CTX } from '../plans/scheduledTaskEntry';
 import { presetTime, whenLabel } from '../plans/timeParser';
 import { loadPersistedState } from '../storage/localStore';
-import type { VoiceSettings } from '../types/ui';
+import type { Attachment, ChatMessage, VoiceSettings } from '../types/ui';
 import {
   DEFAULT_VOICE_SETTINGS,
   startListening,
   type ListenSession,
 } from '../voice/VoiceService';
 import { BreathingMark } from '../ui/components/BreathingMark';
+import { MarkdownText } from '../ui/components/MarkdownText';
 import { colors, tints, type TintName } from '../ui/theme';
+import { buildScreenPrompt } from './screenPrompt';
 
 interface AssistRootProps {
   mode?: 'assist' | 'share';
@@ -78,12 +89,21 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   sharedFile,
 }) => {
   const insets = useSafeAreaInsets();
+  const { height: windowHeight } = useWindowDimensions();
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
-  const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'transcribing'>('idle');
+  const [phase, setPhase] = useState<
+    'idle' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'done'
+  >('idle');
   const listening = phase === 'listening' || phase === 'starting';
   const [transcript, setTranscript] = useState('');
   const [typed, setTyped] = useState('');
   const [canSee, setCanSee] = useState(false);
+  const [snap, setSnap] = useState<ScreenSnapshot | null>(null);
+  const [activeQuestion, setActiveQuestion] = useState('');
+  const [answer, setAnswer] = useState('');
+  const [followUps, setFollowUps] = useState<string[]>([]);
+  const [hasCards, setHasCards] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [toast, setToast] = useState('');
   const [preview, setPreview] = useState<{ title: string; sub: string; isLink: boolean }>(() => {
     if (sharedFile?.path) {
@@ -103,6 +123,12 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   });
   const sessionRef = useRef<ListenSession | null>(null);
   const listenGenRef = useRef(0);
+  const tokenRef = useRef<AgentCancelToken>({ cancelled: false });
+  const historyRef = useRef<ChatMessage[]>([]);
+  const lastHandoffRef = useRef<{ prompt: string; file: PickedFile | null }>({
+    prompt: '',
+    file: null,
+  });
   const lift = useRef(new Animated.Value(40)).current;
   const fade = useRef(new Animated.Value(0)).current;
   const doneRef = useRef(false);
@@ -128,24 +154,147 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     listenGenRef.current += 1;
     sessionRef.current?.cancel();
     sessionRef.current = null;
+    tokenRef.current.cancelled = true;
     AppLaunch.closeAssist().catch(() => {});
   }, []);
 
   const handOff = useCallback(
-    (prompt: string, openSheet?: string) => {
+    (prompt: string, openSheet?: string, overrideFile?: PickedFile | null) => {
       if (doneRef.current) return;
       doneRef.current = true;
       listenGenRef.current += 1;
       sessionRef.current?.cancel();
       sessionRef.current = null;
-      if (sharedFile?.path && !openSheet) {
-        AppLaunch.openMainAppWithFile(prompt, sharedFile).catch(() => {});
+      tokenRef.current.cancelled = true;
+      const file = overrideFile !== undefined ? overrideFile : sharedFile;
+      if (file?.path && !openSheet) {
+        AppLaunch.openMainAppWithFile(prompt, file).catch(() => {});
       } else {
         AppLaunch.openMainApp(prompt, openSheet).catch(() => {});
       }
     },
     [sharedFile],
   );
+
+  const openInChat = useCallback(() => {
+    const { prompt, file } = lastHandoffRef.current;
+    handOff(prompt, undefined, file);
+  }, [handOff]);
+
+  const askHere = useCallback(
+    async (rawQuestion: string) => {
+      const cleanQuestion = rawQuestion.trim();
+      if (!cleanQuestion || doneRef.current || !aliveRef.current) return;
+
+      listenGenRef.current += 1;
+      sessionRef.current?.cancel();
+      sessionRef.current = null;
+      tokenRef.current.cancelled = true;
+      const token: AgentCancelToken = { cancelled: false };
+      tokenRef.current = token;
+
+      setTyped('');
+      setTranscript('');
+      setActiveQuestion(cleanQuestion);
+      setAnswer('');
+      setFollowUps([]);
+      setHasCards(false);
+      setErrorMsg('');
+      setPhase('thinking');
+
+      const priorHistory = historyRef.current;
+      const isFirstTurn = priorHistory.length === 0;
+      const hasText = Boolean(snap?.text?.trim());
+      const prompt =
+        isFirstTurn && hasText
+          ? buildScreenPrompt(cleanQuestion, snap)
+          : cleanQuestion;
+
+      const screenshotFile: PickedFile | null =
+        isFirstTurn && !hasText && snap?.screenshotPath
+          ? {
+              kind: 'image',
+              path: snap.screenshotPath,
+              name: snap.appName ? `${snap.appName} screenshot` : 'Screen snapshot',
+              width: snap.screenshotWidth || undefined,
+              height: snap.screenshotHeight || undefined,
+            }
+          : null;
+
+      lastHandoffRef.current = {
+        prompt,
+        file: screenshotFile,
+      };
+
+      let attachments: Attachment[] | undefined;
+      if (screenshotFile) {
+        const att = await readAttachment(screenshotFile, Files);
+        if (token.cancelled || !aliveRef.current) return;
+        attachments = [att];
+      }
+
+      const saved = await loadPersistedState().catch(() => null);
+      if (token.cancelled || !aliveRef.current) return;
+      const ctx: AgentContext = {
+        preferences: {
+          ...DEFAULT_AGENT_CTX.preferences,
+          ...(saved?.preferences ?? {}),
+        },
+        runtimeConfig: saved?.runtimeConfig ?? DEFAULT_AGENT_CTX.runtimeConfig,
+        toolPolicies: saved?.toolPolicies ?? DEFAULT_AGENT_CTX.toolPolicies,
+        ...(attachments ? { attachments } : {}),
+      };
+
+      let latestText = '';
+      try {
+        await runAgentTurn(prompt, priorHistory, ctx, token, {
+          onToolTraceUpsert: () => {},
+          onTextDelta: fullText => {
+            if (token.cancelled || !aliveRef.current) return;
+            latestText = fullText;
+            setAnswer(fullText);
+          },
+          onA2UIMessages: msgs => {
+            if (token.cancelled || !aliveRef.current) return;
+            if (msgs.length > 0) setHasCards(true);
+          },
+          onFollowUps: chips => {
+            if (token.cancelled || !aliveRef.current) return;
+            setFollowUps(chips.slice(0, 4));
+          },
+          onComplete: () => {
+            if (token.cancelled || !aliveRef.current) return;
+            setPhase('done');
+          },
+        });
+        if (token.cancelled || !aliveRef.current) return;
+        setPhase('done');
+        const now = Date.now();
+        const userMsg: ChatMessage = {
+          id: `assist_u_${now}`,
+          role: 'user',
+          text: prompt,
+          timestamp: now,
+          ...(attachments ? { attachments } : {}),
+        };
+        const assistantMsg: ChatMessage = {
+          id: `assist_a_${now + 1}`,
+          role: 'assistant',
+          text: latestText,
+          timestamp: now + 1,
+        };
+        historyRef.current = [...priorHistory, userMsg, assistantMsg];
+      } catch (err) {
+        if (token.cancelled || !aliveRef.current) return;
+        setErrorMsg(err instanceof Error ? err.message : 'Something went wrong.');
+        setPhase('done');
+      }
+    },
+    [snap],
+  );
+
+  const askHereRef = useRef(askHere);
+  askHereRef.current = askHere;
 
   const listen = useCallback(
     async (settings: VoiceSettings) => {
@@ -184,7 +333,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
             return;
           }
           if (settings.sendOnPause || finishAskedRef.current) {
-            handOff(text);
+            askHereRef.current(text);
           } else {
             setTyped(text);
           }
@@ -202,7 +351,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       }
       sessionRef.current = s;
     },
-    [handOff],
+    [],
   );
 
   useEffect(() => {
@@ -212,9 +361,15 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       const v = { ...DEFAULT_VOICE_SETTINGS, ...(saved?.voiceSettings ?? {}) };
       if (!alive) return;
       setVoice(v);
-      const perms = await DeviceAgent.getPermissionStatus().catch(() => null);
+      const [perms, capturedSnap] = await Promise.all([
+        DeviceAgent.getPermissionStatus().catch(() => null),
+        mode === 'assist'
+          ? AppLaunch.consumeScreenSnapshot().catch(() => null)
+          : Promise.resolve(null),
+      ]);
       if (!alive) return;
       setCanSee(!!perms?.accessibility);
+      if (capturedSnap) setSnap(capturedSnap);
       if (mode === 'assist') listen(v);
     })();
     return () => {
@@ -226,6 +381,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     () => () => {
       aliveRef.current = false;
       sessionRef.current?.cancel();
+      tokenRef.current.cancelled = true;
     },
     [],
   );
@@ -262,13 +418,13 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       label: 'Key points',
       icon: Sparkles,
       tint: 'teal',
-      run: () => handOff('Summarize what is on my screen as key points'),
+      run: () => askHere('Summarize the key points'),
     },
     {
       label: 'Explain simply',
       icon: BookOpen,
       tint: 'blue',
-      run: () => handOff('Explain what is on my screen in simple words'),
+      run: () => askHere('Explain this in simple words'),
     },
     {
       label: 'Remind me to read',
@@ -280,7 +436,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       label: 'Translate',
       icon: Languages,
       tint: 'violet',
-      run: () => handOff('Translate what is on my screen into English'),
+      run: () => askHere('Translate this into English'),
     },
   ];
 
@@ -360,12 +516,28 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   const submitTyped = () => {
     const q = typed.trim();
     if (!q) return;
-    if (mode === 'share' && !sharedFile?.path) {
-      handOff(`${q}\n\n${target}`);
-    } else {
-      handOff(q);
+    if (mode === 'share') {
+      if (!sharedFile?.path) {
+        handOff(`${q}\n\n${target}`);
+      } else {
+        handOff(q);
+      }
+      return;
     }
+    askHere(q);
   };
+
+  const hasAsked =
+    phase === 'thinking' || phase === 'done' || Boolean(activeQuestion);
+  const canSeePage = Boolean(snap?.text?.trim() || snap?.screenshotPath || canSee);
+  const seeLabel = snap?.text?.trim()
+    ? `Reading ${snap.appName || snap.packageName || 'this app'}`
+    : snap?.screenshotPath
+      ? 'Screenshot ready'
+      : canSee
+        ? 'Can see this page'
+        : 'Can’t see the screen yet';
+  const answerMaxHeight = Math.round(windowHeight * 0.55);
 
   const words = transcript.trim().split(/\s+/).filter(Boolean);
   const head = words.length > 1 ? words.slice(0, -1).join(' ') : words[0] ?? '';
@@ -401,23 +573,33 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                   accessibilityLabel={
                     phase === 'listening'
                       ? 'Finish listening'
-                      : phase === 'idle'
+                      : phase === 'idle' || phase === 'done'
                         ? 'Start listening'
                         : 'Listening status'
                   }
-                  disabled={phase === 'transcribing' || phase === 'starting'}
+                  disabled={
+                    phase === 'transcribing' ||
+                    phase === 'starting' ||
+                    phase === 'thinking'
+                  }
                   style={styles.orbWrap}
                   onPress={() => {
                     if (phase === 'listening') {
                       finishAskedRef.current = true;
                       sessionRef.current?.finish();
-                    } else if (phase === 'idle') {
+                    } else if (phase === 'idle' || phase === 'done') {
                       listen(voice);
                     }
                   }}>
                   <BreathingMark
                     size={40}
-                    state={listening ? 'listening' : phase === 'transcribing' ? 'thinking' : 'idle'}
+                    state={
+                      listening
+                        ? 'listening'
+                        : phase === 'transcribing' || phase === 'thinking'
+                          ? 'thinking'
+                          : 'idle'
+                    }
                   />
                 </TouchableOpacity>
                 <View style={styles.headText}>
@@ -426,23 +608,27 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                       ? 'Listening…'
                       : phase === 'transcribing'
                         ? 'Getting that down…'
-                        : 'Ask Dex'}
+                        : phase === 'thinking'
+                          ? 'Thinking…'
+                          : hasAsked
+                            ? 'Dex'
+                            : 'Ask Dex'}
                   </Text>
                   <View style={styles.seeRow}>
-                    {canSee ? (
+                    {canSeePage ? (
                       <Eye size={13} color={colors.textMuted} />
                     ) : (
                       <EyeOff size={13} color={colors.textMuted} />
                     )}
-                    <Text style={styles.seeText}>
-                      {canSee ? 'Can see this page' : 'Can’t see the screen yet'}
+                    <Text style={styles.seeText} numberOfLines={1}>
+                      {seeLabel}
                     </Text>
                   </View>
                 </View>
                 <TouchableOpacity
-                  accessibilityLabel="Open full app"
+                  accessibilityLabel="Open in chat"
                   style={styles.roundBtn}
-                  onPress={() => handOff('')}>
+                  onPress={openInChat}>
                   <Maximize2 size={17} color={colors.textPrimary} />
                 </TouchableOpacity>
                 <TouchableOpacity accessibilityLabel="Close" style={styles.roundBtn} onPress={close}>
@@ -450,28 +636,77 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                 </TouchableOpacity>
               </View>
 
-              {words.length > 0 ? (
-                <Text style={styles.transcript} numberOfLines={3}>
-                  “{head}
-                  {tail ? <Text style={styles.muted}> {tail}</Text> : null}”
-                </Text>
-              ) : (
-                <Text style={styles.prompt}>
-                  {toast || (listening ? 'Say something like “Summarize this page”' : 'Tap the mic or pick one:')}
-                </Text>
-              )}
-
-              <View style={styles.chips}>
-                {assistChips.map(c => {
-                  const Icon = c.icon;
-                  return (
-                    <TouchableOpacity key={c.label} style={styles.chip} onPress={c.run}>
-                      <Icon size={15} color={tints[c.tint].fg} />
-                      <Text style={styles.chipText}>{c.label}</Text>
+              {hasAsked ? (
+                <ScrollView
+                  style={[styles.answerScroll, { maxHeight: answerMaxHeight }]}
+                  contentContainerStyle={styles.answerBody}
+                  showsVerticalScrollIndicator>
+                  {activeQuestion ? (
+                    <Text style={styles.questionLine} numberOfLines={2}>
+                      {activeQuestion}
+                    </Text>
+                  ) : null}
+                  {phase === 'thinking' && !answer ? (
+                    <View style={styles.thinkingRow}>
+                      <BreathingMark size={24} state="thinking" />
+                      <Text style={styles.prompt}>Thinking…</Text>
+                    </View>
+                  ) : null}
+                  {answer ? (
+                    <MarkdownText text={answer} streaming={phase === 'thinking'} />
+                  ) : null}
+                  {errorMsg ? (
+                    <View style={styles.errorBox}>
+                      <Text style={styles.errorText}>{errorMsg}</Text>
+                      <TouchableOpacity style={styles.inlineBtn} onPress={openInChat}>
+                        <Text style={styles.inlineBtnText}>Open in chat</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null}
+                  {hasCards ? (
+                    <TouchableOpacity style={styles.cardsHint} onPress={openInChat}>
+                      <Text style={styles.cardsHintText}>Open in chat to see cards</Text>
                     </TouchableOpacity>
-                  );
-                })}
-              </View>
+                  ) : null}
+                  {phase === 'done' && followUps.length > 0 ? (
+                    <View style={styles.chips}>
+                      {followUps.map(chip => (
+                        <TouchableOpacity
+                          key={chip}
+                          style={styles.chip}
+                          onPress={() => askHere(chip)}>
+                          <Text style={styles.chipText}>{chip}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  ) : null}
+                </ScrollView>
+              ) : (
+                <>
+                  {words.length > 0 ? (
+                    <Text style={styles.transcript} numberOfLines={3}>
+                      “{head}
+                      {tail ? <Text style={styles.muted}> {tail}</Text> : null}”
+                    </Text>
+                  ) : (
+                    <Text style={styles.prompt}>
+                      {toast || (listening ? 'Say something like “Summarize this page”' : 'Tap the mic or pick one:')}
+                    </Text>
+                  )}
+
+                  <View style={styles.chips}>
+                    {assistChips.map(c => {
+                      const Icon = c.icon;
+                      return (
+                        <TouchableOpacity key={c.label} style={styles.chip} onPress={c.run}>
+                          <Icon size={15} color={tints[c.tint].fg} />
+                          <Text style={styles.chipText}>{c.label}</Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
 
               <View style={styles.composer}>
                 <TextInput
@@ -482,9 +717,9 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                     listenGenRef.current += 1;
                     sessionRef.current?.cancel();
                     sessionRef.current = null;
-                    setPhase('idle');
+                    setPhase(prev => (prev === 'thinking' || prev === 'done' ? prev : 'idle'));
                   }}
-                  placeholder="Or type a question…"
+                  placeholder={hasAsked ? 'Ask a follow-up…' : 'Or type a question…'}
                   placeholderTextColor={colors.textMuted}
                   selectionColor={colors.accentBright}
                   cursorColor={colors.accentBright}
@@ -498,16 +733,23 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                 ) : (
                   <TouchableOpacity
                     accessibilityLabel={listening ? 'Stop listening' : 'Talk'}
-                    disabled={phase === 'transcribing' || phase === 'starting'}
+                    disabled={
+                      phase === 'transcribing' ||
+                      phase === 'starting' ||
+                      phase === 'thinking'
+                    }
                     style={[
                       styles.sendBtn,
-                      (phase === 'transcribing' || phase === 'starting') && styles.sendOff,
+                      (phase === 'transcribing' ||
+                        phase === 'starting' ||
+                        phase === 'thinking') &&
+                        styles.sendOff,
                     ]}
                     onPress={() => {
                       if (phase === 'listening') {
                         finishAskedRef.current = true;
                         sessionRef.current?.finish();
-                      } else if (phase === 'idle') {
+                      } else if (phase === 'idle' || phase === 'done') {
                         listen(voice);
                       }
                     }}>
@@ -715,6 +957,64 @@ const styles = StyleSheet.create({
   chipText: {
     fontSize: 13,
     color: colors.textPrimary,
+  },
+  answerScroll: {
+    flexGrow: 0,
+  },
+  answerBody: {
+    gap: 12,
+    paddingHorizontal: 2,
+    paddingBottom: 4,
+  },
+  questionLine: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  thinkingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+  },
+  errorBox: {
+    gap: 8,
+    padding: 12,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  errorText: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: colors.textSecondary,
+  },
+  inlineBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 16,
+    backgroundColor: colors.accent,
+  },
+  inlineBtnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.onAccent,
+  },
+  cardsHint: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentSofter,
+  },
+  cardsHintText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.accentBright,
   },
   composer: {
     flexDirection: 'row',
