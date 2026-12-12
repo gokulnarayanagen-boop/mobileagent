@@ -18,6 +18,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -34,6 +35,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -55,6 +57,12 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
 
     companion object {
         private const val SAMPLE_RATE = 16000
+
+        /** Words people say to Dex that a recognizer easily mistakes for others. */
+        private val COMMAND_WORDS = listOf(
+            "Dex", "to-do list", "add to my list", "remind me", "reminder", "WhatsApp",
+            "torch", "hotspot", "brightness", "expenses", "unread messages", "OTP",
+        )
         private const val FRAME_MS = 50
         private val INDIAN_LANGS = setOf("hi", "ta", "te", "kn", "ml", "mr", "bn", "gu")
     }
@@ -672,11 +680,33 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1050L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 850L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            if (Build.VERSION.SDK_INT >= 33) {
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(COMMAND_WORDS))
+            }
         }
         r.startListening(intent)
         promise?.resolve(Arguments.createMap().apply { putBoolean("onDevice", true) })
+    }
+
+    /**
+     * The language to listen for when none is chosen. Many phones in India are
+     * set to English (US), which mishears Indian accents: use English (India).
+     */
+    private fun autoSpeechTag(): String {
+        val locale = Locale.getDefault()
+        if (locale.language != "en" || locale.country == "IN") return locale.toLanguageTag()
+        val sim = try {
+            (reactApplicationContext.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)
+                ?.simCountryIso.orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val zone = TimeZone.getDefault().id
+        val inIndia = sim.equals("in", ignoreCase = true) ||
+            (sim.isEmpty() && (zone == "Asia/Kolkata" || zone == "Asia/Calcutta"))
+        return if (inIndia) "en-IN" else locale.toLanguageTag()
     }
 
     @ReactMethod
@@ -689,7 +719,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         stopInternal()
 
         val tag = if (language.isNullOrBlank() || language == "auto") {
-            Locale.getDefault().toLanguageTag()
+            autoSpeechTag()
         } else {
             language
         }

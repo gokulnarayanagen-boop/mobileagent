@@ -15,7 +15,7 @@ Your messages, contacts, and voice never leave your device.
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.8" />
   <img src="https://img.shields.io/badge/Kotlin-Native%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Native Modules" />
   <img src="https://img.shields.io/badge/AI-llama.cpp%20%2B%20Needle-0D9488?style=for-the-badge" alt="llama.cpp + Needle" />
-  <img src="https://img.shields.io/badge/tests-375%2B%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/tests-415%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
 </p>
 
 [Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
@@ -32,6 +32,12 @@ Your messages, contacts, and voice never leave your device.
 
 *Dex's Midnight interface: interactive A2UI market & action cards, hands-free on-device voice mode with live captions, and daily Morning Brief & Spend Summary.*
 
+<br />
+
+<img src="assets/readme/new-features-showcase.png" alt="Dex New Features — Floating Bubble Screen Assist, Voice Notes to To-Dos, and Plans with Smart Model Loading" width="100%" />
+
+*New capabilities: Floating Bubble screen reading & in-place replies over any app, WhatsApp/audio voice notes transcribed locally into to-dos, and live Plans count badge with smart model-loading wait.*
+
 </div>
 
 ---
@@ -44,7 +50,8 @@ Your messages, contacts, and voice never leave your device.
 | 🪡 **Needle** | A 35 MB on-phone helper that picks actions, so even tiny models and phones without a model can control the phone. |
 | 🎙️ **Voice mode** | Talk naturally; Dex answers out loud with live captions and keeps listening, like a call. |
 | 📱 **Does things, not just talks** | 53 phone tools: messages, WhatsApp, calls, reminders, calendar, torch, hotspot, IR remote… |
-| 🪄 **Assist over any app** | Long-press power or open the overlay panel to read the current screen and ask questions in place. |
+| 🪄 **Assist over any app** | Floating bubble or long-press power opens an overlay that reads screen text/screenshot and answers in place. |
+| 🗣️ **Voice notes to to-dos** | Share a voice note or speak your day to get an organized checklist with auto-reminders, transcribed offline. |
 | 🔎 **Live answers** | News, weather, Sensex/Nifty, share prices and currency rates, from free sources, no keys. |
 | 💸 **Money** | Latest OTP in one tap, and a spending summary from your bank SMS. |
 | 🔗 **Dex Mesh** | Pair a tablet with your phone over home Wi-Fi and use the phone's SMS, OTP, IR and hotspot from it. |
@@ -81,7 +88,7 @@ Your messages, contacts, and voice never leave your device.
   - The parts that never change are read once when the model loads, and reused on every message.
   - "Thinking" is switched off for models that do it (Qwen 3).
   - Settings get lighter while the phone is hot or on battery saver.
-- **Remembers your model:** after a restart or update, the model you had loads again by itself.
+- **Remembers your model & waits cleanly:** after a restart or update, the model you had loads again by itself. A live loading card above the composer shows progress, ready state, or load errors — and questions sent while loading automatically wait for the model instead of dropping to a basic reply.
 - **Memory:** "Remember that my sister is Priya" is saved and used in later chats; "what did we talk about yesterday?" searches your past chats. All of it stays on the phone.
 - **Attachments:** add photos and documents; Dex reads them on the phone.
 - **Smart mode (optional, off by default):** for hard questions you can use Claude with your own API key. Anything that touched your phone's data (messages, contacts, calendar…) is never sent, and phone numbers and emails are blanked out.
@@ -145,8 +152,11 @@ Tap the teal waveform button in chat.
 - **Add your own:** "add 30rs for tea", "spent 200 on petrol", "I paid 50 rupees for parking". Dex picks the category for you.
 - **Clear:** "clear the expenses I added today" removes the ones you added.
 
-### 🗓️ Plans, reminders and the morning brief
+### 🗓️ Plans, to-dos, reminders and the morning brief
 
+- **Voice notes to to-dos:** share a voice note (`.opus`, `.m4a`, `.mp3`, `.aac`, `.amr`, `.wav`) from WhatsApp, Telegram, or a recorder app to Dex. Android's `MediaCodec` decodes it locally to 16 kHz WAV, Whisper transcribes it on-device, and Dex turns it into a reviewable checklist (deleting the temporary audio file right after).
+- **Say your day or type it:** *"Make a to-do list: call the bank, buy milk, send the report by 3"*, *"add milk to my to-do list"*, or *"mark milk done"*.
+- **Today, Tomorrow & Upcoming:** unfinished to-dos carry over to today automatically, timed items register exact-time reminders, and a **Plans** button in the chat header shows today's remaining count (also accessible from the `+` menu).
 - **Reminders:** "Remind me to pay rent tomorrow at 9" rings exactly on time, even after a restart, with Done and Snooze buttons.
 - **Calendar:** shows and adds events, and "what's on tomorrow?" lists them.
 - **Scheduled tasks:** "Every morning at 8, brief me" runs by itself and posts the answer as a notification.
@@ -158,7 +168,7 @@ Tap the teal waveform button in chat.
 - **Mobile hotspot:** "Turn on hotspot" uses the Quick Settings tile or the phone maker's own hotspot page (vivo, Samsung, Xiaomi…).
 - **IR remote** (phones with an IR blaster): "turn off the TV", "AC to 24". Pick your TV and AC brands in *Devices*.
 - **Media and maps:** control playback, see what's playing, navigate, search places.
-- **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus an overlay **Assist panel** (long-press power or floating bubble) that reads the current screen via text snapshot or screenshot fallback so you can ask in place.
+- **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus a **Floating bubble** and **Assist overlay** (long-press power or Quick Settings tile) that snapshot screen text — with an Android 11+ screenshot fallback while hiding the orb — stream answers directly over the active app, and hand off to full chat via **⤢**.
 - **Shortcuts:** an **Ask Dex** Quick Settings tile, long-press shortcuts on the app icon (Ask, Morning Brief, Expenses, Plans), and Dex as your phone's assistant (long-press power).
 
 ### 🔗 Dex Mesh: phone and tablet together
@@ -207,10 +217,11 @@ Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the
 |---|---|
 | `DeviceAgentModule` | Permissions, device status, SMS, calls, contacts, clipboard, settings, apps, WhatsApp, hotspot, IR |
 | `ModelManagerModule` | Model downloads (resumable), device specs, phone state (battery, heat) |
-| `VoiceIOModule` | On-device speech recognition and on-phone text-to-speech |
+| `VoiceIOModule` + `VoiceNoteDecoder` | On-device speech recognition, TTS, and native `MediaCodec` audio-to-WAV decoding for shared voice notes |
 | `PlansModule` + `ScheduledTaskService` | Exact-time reminders and background scheduled tasks |
 | `AgentNotificationListenerService` | Reads notifications and keeps their reply handles |
-| `AgentAccessibilityService` | Screen reading and taps, only on request |
+| `AgentAccessibilityService` | Screen reading, Android 11+ screenshot capture, and taps, only on request |
+| `AssistSupport` + `AssistActivity` | Floating bubble, overlay assist panel, and share sheet for text, files, and voice notes |
 | `DexMeshModule` | Home-network host, pairing and requests for Dex Mesh |
 | `ContactPickerModule` | The phone's own contact picker |
 | `NetSecretsModule` | Private HTTP client and keys stored in the Android Keystore |
@@ -292,12 +303,12 @@ assets/
 └── readme/                 README showcase, architecture, Mesh, and privacy visuals
 src/
 ├── agent/                  Orchestrator, direct routes, messages & contacts, OTP & expenses
-├── assist/                 Overlay Assist panel (screen snapshot, ask in place)
+├── assist/                 Overlay Assist panel (screen snapshot, ask in place) and SharedVoiceNote
 ├── llm/                    llama.cpp engine, Needle, device tuning, speed test
 ├── voice/                  Speech in/out, voice-mode confirmations
 ├── web/                    Web search, news, weather, live prices, cards
 ├── tools/                  The 53 phone tools, per-request tool picking, safety rules
-├── plans/                  Reminders, calendar, scheduled tasks
+├── plans/                  Reminders, calendar, scheduled tasks, TodoStore & voice-note parser
 ├── brief/                  Morning brief
 ├── mesh/                   Dex Mesh client
 ├── memory/                 Saved facts and past-chat search
@@ -307,7 +318,7 @@ src/
 └── native/                 Bridges to the Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
 android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
-__tests__/                  Tests across 29 suites
+__tests__/                  Tests across 33 suites
 ```
 
 ---
@@ -326,6 +337,7 @@ The test suite covers the parts where mistakes would matter most:
 - voice confirmations and the card actions
 - tool picking, Needle's output parsing and the model suggestions
 - Assist screen prompt building and overlay routing
+- voice notes to to-dos, carry-over storage, and model-loading wait behavior
 
 ---
 

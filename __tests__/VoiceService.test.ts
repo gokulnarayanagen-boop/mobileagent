@@ -92,6 +92,8 @@ import {
   speechErrorInfo,
   speechErrorText,
   startListening,
+  joinSpoken,
+  retryLanguage,
   whisperLanguage,
 } from '../src/voice/VoiceService';
 
@@ -151,6 +153,21 @@ describe('VoiceService', () => {
       expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: true })).toBe('auto');
       expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: false })).toBe('hi');
     });
+  });
+
+  test('a pause in the middle of a sentence does not split it', () => {
+    expect(joinSpoken(['call mom', 'at 6 pm', 'buy milk'])).toBe('call mom at 6 pm, buy milk');
+    expect(joinSpoken(['I need to', 'call the bank', 'tomorrow'])).toBe('I need to call the bank tomorrow');
+    expect(joinSpoken(['buy milk', 'order dinner'])).toBe('buy milk, order dinner');
+    expect(joinSpoken(['', 'pay rent', ''])).toBe('pay rent');
+  });
+
+  test('an unlikely language guess is read again in English; a chosen one never is', () => {
+    expect(retryLanguage('auto', 'cy')).toBe('en');
+    expect(retryLanguage('auto', 'ur')).toBe('hi');
+    expect(retryLanguage('auto', 'te')).toBeNull();
+    expect(retryLanguage('auto', 'en')).toBeNull();
+    expect(retryLanguage('en', 'cy')).toBeNull();
   });
 
   describe('speechErrorInfo & speechErrorText', () => {
@@ -248,6 +265,26 @@ describe('VoiceService', () => {
       emitVoiceEvent({ type: 'stt_final', text: 'second session' });
       expect(onFinal1b).not.toHaveBeenCalled();
       expect(onFinal2).toHaveBeenCalledWith('second session');
+    });
+
+    test('a long note keeps listening through pauses and joins the pieces', async () => {
+      const onFinal = jest.fn();
+      const session = await startListening(sysSettings, { onFinal }, { longNote: true });
+      await flushMicrotasks();
+      const before = mockVoiceIO.startSystemRecognition.mock.calls.length;
+      emitVoiceEvent({ type: 'stt_final', text: 'call the bank' });
+      expect(onFinal).not.toHaveBeenCalled();
+      jest.advanceTimersByTime(200);
+      await flushMicrotasks();
+      expect(mockVoiceIO.startSystemRecognition.mock.calls.length).toBe(before + 1);
+      emitVoiceEvent({ type: 'stt_error', code: 7 } as VoiceIOEvent);
+      jest.advanceTimersByTime(200);
+      await flushMicrotasks();
+      emitVoiceEvent({ type: 'stt_partial', text: 'buy milk' });
+      session.finish();
+      emitVoiceEvent({ type: 'stt_final', text: 'buy milk' });
+      expect(onFinal).toHaveBeenCalledTimes(1);
+      expect(onFinal).toHaveBeenCalledWith('call the bank, buy milk');
     });
 
     test('STT_PRIVATE_ONLY rejection reports unavailable kind', async () => {

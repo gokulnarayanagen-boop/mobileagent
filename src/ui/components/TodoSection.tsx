@@ -27,8 +27,6 @@ export interface DayNote {
   heard: string;
   level: number;
   elapsedMs: number;
-  /** False with the phone's own recognizer, which stops at the first pause. */
-  longNotes: boolean;
   added: { ids: string[]; transcript: string } | null;
   error: { message: string; needsWhisper: boolean } | null;
   toggle: () => void;
@@ -53,7 +51,6 @@ export function useDayNote(
   const [heard, setHeard] = useState('');
   const [level, setLevel] = useState(0);
   const [elapsedMs, setElapsedMs] = useState(0);
-  const [longNotes, setLongNotes] = useState(true);
   const [added, setAdded] = useState<DayNote['added']>(null);
   const [error, setError] = useState<DayNote['error']>(null);
   const sessionRef = useRef<ListenSession | null>(null);
@@ -80,7 +77,6 @@ export function useDayNote(
     setLevel(0);
     setAdded(null);
     setError(null);
-    setLongNotes(true);
     go('starting');
     const session = await startListening(
       settings,
@@ -90,9 +86,6 @@ export function useDayNote(
           if (st === 'listening' || st === 'transcribing') go(st);
           // Another microphone took over, or it ended without a result.
           else if (st === 'idle' && phaseRef.current !== 'sorting') go('idle');
-        },
-        onEngine: label => {
-          if (live()) setLongNotes(/whisper/i.test(label));
         },
         onLevel: l => {
           if (live()) setLevel(l);
@@ -180,7 +173,7 @@ export function useDayNote(
     setError(null);
   }, []);
 
-  return { phase, heard, level, elapsedMs, longNotes, added, error, toggle, undo, dismiss };
+  return { phase, heard, level, elapsedMs, added, error, toggle, undo, dismiss };
 }
 
 function clock(ms: number): string {
@@ -299,9 +292,7 @@ export const TodoSection: React.FC<TodoSectionProps> = ({
   const sub = listening
     ? note.heard
       ? `“${note.heard}${note.elapsedMs > 14000 ? '…' : ''}”`
-      : note.longNotes
-      ? `Take your time, pauses are fine. Up to ${LONG_NOTE_MS / 60000} minutes.`
-      : 'Say it in one go: it stops when you pause.'
+      : `Take your time, pauses are fine. Up to ${LONG_NOTE_MS / 60000} minutes.`
     : working
     ? 'This happens on your phone'
     : tab === 'upcoming'

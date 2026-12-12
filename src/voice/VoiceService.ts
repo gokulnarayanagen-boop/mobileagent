@@ -137,7 +137,7 @@ interface WhisperCtx {
   transcribe: (
     path: string,
     opts: Record<string, unknown>,
-  ) => { stop: () => Promise<void>; promise: Promise<{ result: string }> };
+  ) => { stop: () => Promise<void>; promise: Promise<{ result: string; language?: string }> };
   release: () => Promise<void>;
 }
 
@@ -240,6 +240,17 @@ export function whisperLanguage(settings: VoiceSettings): string {
   return settings.language.split('-')[0] || 'auto';
 }
 
+/**
+ * Whisper guesses the language from a second or two of speech and is often
+ * wrong with accents ("Welsh", "Malay"). Which language to read it again in,
+ * or null when the guess is one people here can pick.
+ */
+export function retryLanguage(asked: string, detected: string | undefined): string | null {
+  if (asked !== 'auto' || !detected) return null;
+  if (detected === 'ur') return 'hi'; // the same speech, in the wrong script
+  return VOICE_LANGUAGES.some(l => l.tag.split('-')[0] === detected) ? null : 'en';
+}
+
 // ---------------------------------------------------------------- listening
 
 export type ListenState = 'starting' | 'listening' | 'transcribing' | 'idle';
@@ -287,6 +298,23 @@ export interface ListenOptions {
    * it is finished, instead of stopping when the user takes a breath.
    */
   longNote?: boolean;
+}
+
+const CARRIES_ON =
+  /^(?:at|on|by|in|for|to|with|from|of|and|or|but|before|after|around|about|until|till|today|tonight|tomorrow|next|this|every|(?:mon|tues|wednes|thurs|fri|satur|sun)day|morning|afternoon|evening|\d+)\b/i;
+const LEFT_HANGING =
+  /\b(?:at|on|by|in|for|to|with|from|of|and|or|the|a|an|my|your|his|her|their|our|is|then|also|before|after|around|about|need|want|have|call|buy|pay|send|get|remind me)$/i;
+
+/** Joins pieces of speech split by pauses: a new thought gets a comma, half a sentence doesn't. */
+export function joinSpoken(pieces: string[]): string {
+  return pieces
+    .map(p => p.trim())
+    .filter(Boolean)
+    .reduce(
+      (all, p) =>
+        !all ? p : `${all}${CARRIES_ON.test(p) || LEFT_HANGING.test(all) ? ' ' : ', '}${p}`,
+      '',
+    );
 }
 
 /** Longest note taken with the mic, and longest shared voice note read. */
@@ -394,7 +422,7 @@ export async function startListening(
       }, opts)
     : startSystemSession(settings, cb, () => {
         if (activeListenCancel === cancelOuter) activeListenCancel = null;
-      });
+      }, opts);
 
   return innerSession;
 }
@@ -484,9 +512,17 @@ function startWhisperSession(
           await new Promise<void>(r => setTimeout(r, 50));
           if (ended) return;
         }
-        const job = ctx.transcribe(take.path, transcribeOpts);
+        // The one that counts: weigh several readings, not just the first.
+        const careful = { ...transcribeOpts, ...(opts.longNote ? null : { beamSize: 5 }) };
+        let job = ctx.transcribe(take.path, careful);
         finalJob = job;
-        const res = await job.promise;
+        let res = await job.promise;
+        const again = ended ? null : retryLanguage(language, res.language);
+        if (again) {
+          job = ctx.transcribe(take.path, { ...careful, language: again });
+          finalJob = job;
+          res = await job.promise;
+        }
         finalJob = null;
         if (ended) return;
         cleanup();
@@ -572,7 +608,7 @@ function startWhisperSession(
   }, 2000);
 
   startPromise = VoiceIO.startRecording({
-    silenceMs: 950,
+    silenceMs: 1300,
     maxMs: opts.longNote ? LONG_NOTE_MS : 30000,
     autoStop: opts.longNote ? false : settings.sendOnPause,
   });
@@ -596,14 +632,42 @@ function startSystemSession(
   settings: VoiceSettings,
   cb: ListenCallbacks,
   onRelease?: () => void,
+  opts: ListenOptions = {},
 ): ListenSession {
   let ended = false;
   let finishing = false;
   let lastText = '';
+  // The phone's recognizer stops at every pause. A long note starts it again
+  // and joins the pieces until the user taps done.
+  const openedAt = Date.now();
+  const pieces: string[] = [];
+  let quietRuns = 0;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  const heard = () => joinSpoken([...pieces, lastText]);
+  const keepGoing = (text: string): boolean => {
+    if (!opts.longNote || finishing) return false;
+    if (text) pieces.push(text);
+    lastText = '';
+    quietRuns = text ? 0 : quietRuns + 1;
+    if (quietRuns >= 3 || Date.now() - openedAt > LONG_NOTE_MS) return false;
+    if (startTimer) {
+      clearTimeout(startTimer);
+      startTimer = null;
+    }
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (!ended && !finishing) begin();
+    }, 120);
+    return true;
+  };
   let startTimer: ReturnType<typeof setTimeout> | null = null;
   let finishTimer: ReturnType<typeof setTimeout> | null = null;
 
   const clearTimers = () => {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
     if (startTimer) {
       clearTimeout(startTimer);
       startTimer = null;
@@ -642,23 +706,27 @@ function startSystemSession(
         }
         if (ev.text) {
           lastText = ev.text;
-          cb.onPartial?.(ev.text);
+          cb.onPartial?.(heard());
         }
         break;
       case 'stt_final':
+        if (keepGoing(ev.text || lastText)) break;
+        if (ev.text && !(opts.longNote && !finishing)) lastText = ev.text;
         cleanup();
         cb.onState?.('idle');
-        if (ev.text || lastText) {
-          cb.onFinal(ev.text || lastText);
+        if (heard()) {
+          cb.onFinal(heard());
         } else {
           cb.onError?.('I didn’t catch that. Try again.', 'no_speech');
         }
         break;
       case 'stt_error': {
+        // 6 and 7: a pause with nothing said.
+        if ((ev.code === 6 || ev.code === 7) && keepGoing(lastText)) break;
         cleanup();
         cb.onState?.('idle');
-        if (lastText) {
-          cb.onFinal(lastText);
+        if (heard()) {
+          cb.onFinal(heard());
         } else {
           const info = speechErrorInfo(ev.code);
           cb.onError?.(info.message, info.kind);
@@ -670,7 +738,7 @@ function startSystemSession(
     }
   });
 
-  VoiceIO.startSystemRecognition(settings.language, true)
+  const begin = () => VoiceIO.startSystemRecognition(settings.language, true)
     .then(res => {
       if (ended) {
         VoiceIO.cancelSystemRecognition().catch(() => {});
@@ -685,13 +753,19 @@ function startSystemSession(
         if (ended || finishing) return;
         cleanup();
         VoiceIO.cancelSystemRecognition().catch(() => {});
-        cb.onError?.('The speech recognizer did not respond. Try again.', 'audio');
+        if (heard()) cb.onFinal(heard());
+        else cb.onError?.('The speech recognizer did not respond. Try again.', 'audio');
         cb.onState?.('idle');
       }, 10000);
     })
     .catch(err => {
       if (ended) return;
       cleanup();
+      if (heard()) {
+        cb.onFinal(heard());
+        cb.onState?.('idle');
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Speech recognizer unavailable.';
       const kind: ListenErrorKind =
         err?.code === 'STT_PRIVATE_ONLY' || /offline|Whisper/i.test(msg)
@@ -703,13 +777,15 @@ function startSystemSession(
       cb.onState?.('idle');
     });
 
+  begin();
+
   const finalizeFromTimeout = () => {
     if (ended) return;
     cleanup();
     VoiceIO.cancelSystemRecognition().catch(() => {});
     cb.onState?.('idle');
-    if (lastText) {
-      cb.onFinal(lastText);
+    if (heard()) {
+      cb.onFinal(heard());
     } else {
       cb.onError?.('I didn’t hear anything. Try again.', 'no_speech');
     }
@@ -719,10 +795,7 @@ function startSystemSession(
     finish: () => {
       if (ended || finishing) return;
       finishing = true;
-      if (startTimer) {
-        clearTimeout(startTimer);
-        startTimer = null;
-      }
+      clearTimers();
       cb.onState?.('transcribing');
       finishTimer = setTimeout(finalizeFromTimeout, 2500);
       VoiceIO.stopSystemRecognition()
