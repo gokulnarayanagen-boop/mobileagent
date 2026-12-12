@@ -15,7 +15,7 @@ Your messages, contacts, and voice never leave your device.
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.8" />
   <img src="https://img.shields.io/badge/Kotlin-Native%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Native Modules" />
   <img src="https://img.shields.io/badge/AI-llama.cpp%20%2B%20Needle-0D9488?style=for-the-badge" alt="llama.cpp + Needle" />
-  <img src="https://img.shields.io/badge/tests-415%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/tests-448%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
 </p>
 
 [Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
@@ -54,7 +54,8 @@ Your messages, contacts, and voice never leave your device.
 | 🗣️ **Voice notes to to-dos** | Share a voice note or speak your day to get an organized checklist with auto-reminders, transcribed offline. |
 | 🔎 **Live answers** | News, weather, Sensex/Nifty, share prices and currency rates, from free sources, no keys. |
 | 💸 **Money** | Latest OTP in one tap, and a spending summary from your bank SMS. |
-| 🔗 **Dex Mesh** | Pair a tablet with your phone over home Wi-Fi and use the phone's SMS, OTP, IR and hotspot from it. |
+| 🔗 **Dex Mesh** | Link your phone and tablet over Wi-Fi or the phone's hotspot. Use the phone's SMS, OTP and IR from the tablet, and control the tablet from the phone. |
+| 👆 **Uses other apps for you** | "Open Brave and search for cricket scores", "click the Kids profile", "scroll down". |
 | 🔒 **Private by design** | Personal data stays on the phone. Every outgoing request is listed in the Activity log. |
 
 ---
@@ -112,6 +113,7 @@ Tap the teal waveform button in chat.
 4. **Listening again:** after the answer Dex keeps listening for about 30 seconds, so it works like a conversation. Tap the orb to interrupt.
 
 - Say **"yes"**, **"send it"**, **"call"**, **"haan"** or **"sari"** to confirm a card, and **"no"**, **"cancel"** or **"nahi"** to cancel it.
+- Dex gives Android's offline recognizer your installed app names, so it hears them better. They stay on the phone.
 - Speech is recognised **on the phone** (Whisper, or Android's offline recognizer), and replies are spoken with an **on-phone voice**. Dex never falls back to an online recognizer or a server voice.
 - The mic stays off while Dex is thinking, and Dex warns you if media volume is at zero.
 
@@ -168,6 +170,9 @@ Tap the teal waveform button in chat.
 - **Mobile hotspot:** "Turn on hotspot" uses the Quick Settings tile or the phone maker's own hotspot page (vivo, Samsung, Xiaomi…).
 - **IR remote** (phones with an IR blaster): "turn off the TV", "AC to 24". Pick your TV and AC brands in *Devices*.
 - **Media and maps:** control playback, see what's playing, navigate, search places.
+- **Open apps by name, even misheard:** "open brae" still opens Brave. If two apps fit equally well, Dex asks which one.
+- **Open and search:** "open Brave and search for cricket scores", "search for lofi on YouTube". Also works with Chrome, Netflix, Spotify, Play Store and Maps.
+- **Tap and scroll by name** (needs **Screen reader & taps**): "open Netflix", then "click the Kids profile", "scroll down", "go back", "which app is open?". These run straight away because you named the button. Dex refuses buttons labelled Pay, Buy, Send, Delete, Allow and similar; it checks the English label, so icon-only buttons or other languages can be missed. Some video and banking apps hide their screen, so Dex can't tap there.
 - **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus a **Floating bubble** and **Assist overlay** (long-press power or Quick Settings tile) that snapshot screen text — with an Android 11+ screenshot fallback while hiding the orb — stream answers directly over the active app, and hand off to full chat via **⤢**.
 - **Shortcuts:** an **Ask Dex** Quick Settings tile, long-press shortcuts on the app icon (Ask, Morning Brief, Expenses, Plans), and Dex as your phone's assistant (long-press power).
 
@@ -179,20 +184,35 @@ Tap the teal waveform button in chat.
 
 </div>
 
-Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the tablet you can then:
+Link a tablet and a phone over **home Wi-Fi or the phone's own hotspot**, using a 6-digit PIN. It works both ways.
 
-- ring your phone to find it
-- pull or send the clipboard
-- get the latest OTP
-- check the phone's battery
-- switch its hotspot
-- use its IR blaster
-- hand questions to the phone's model
+**To pair**
+1. On the phone, open *Devices* and turn on **Host mode**. It shows an address (with **Copy**) and a PIN.
+2. On the tablet, open *Devices*, tap **Scan Wi-Fi** or type the address, enter the PIN and tap **Pair device**.
+3. To control the tablet from the phone, turn on **Let your phone control this device** on the tablet. It's off until you do.
 
-**Offload modes:** *Phone tasks* · *Smart auto* · *Always phone* · *Off*.
+**From the tablet, use the phone:** ring it, share the clipboard, get the latest OTP, check its battery, switch its hotspot, use its IR blaster, or hand questions to its model.
+
+**From the phone, use the tablet:** the tablet appears under **Connected to this device** with Ring, Battery and Clipboard buttons, and you can say:
+
+| For | Say |
+|---|---|
+| Apps and search | "Open Netflix on my tablet", "Open Brave and search for cricket scores on my tablet" |
+| Getting around | "Go back", "Go to home screen", "Scroll down", "Click the Kids profile" … *on my tablet* |
+| Screen | "What's on my tablet's screen", "Which app is open on my tablet", "Take a screenshot on my tablet" |
+| Media and settings | "Pause music", "Increase volume", "Turn on flashlight", "Set brightness to 40" … *on my tablet* |
+| Time | "Set a timer for 10 minutes on my tablet", "Remind me to study at 6 pm on my tablet" |
+| The tablet itself | "Ring my tablet", "Mute my tablet", "Lock my tablet", "What is the battery percentage in my tab" |
+
+- The phone only sends a command to the tablet when you name the tablet. Its own SMS, calls and OTPs are never passed on.
+- Tapping and reading the screen need **Screen reader & taps** on the tablet. Opening apps while Dex is in the background needs **Open apps from the background**, also in *Devices*.
+- Dex has to be running on both. Removing a device changes the key, so it has to pair again.
+- After the hotspot restarts, the phone's address can change and you may need to pair again.
+
+**Offload modes** (tablet to phone): *Phone tasks* · *Smart auto* · *Always phone* · *Off*.
 
 > [!WARNING]
-> Mesh traffic is not encrypted yet. Use it on your own home Wi-Fi, not on shared networks.
+> Mesh traffic is not encrypted yet. Use it on your own home Wi-Fi or hotspot, not on shared networks.
 
 ---
 
@@ -207,7 +227,7 @@ Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the
 1. **Direct routes first.** Common requests are understood straight from your words: messages, calls, OTP, expenses, prices, weather, time, reminders. They're fast, they work without a model, and a small model can't misunderstand them.
 2. **Only the tools that fit.** For everything else, Dex picks the 1–12 relevant tools out of 53 from the words of your request (and the previous one, for follow-ups).
 3. **The model, or Needle, picks the action.** A capable model reads your question, recent chat and memories, and calls tools itself (ReAct loop). For small models, or with no model, Needle picks the tools instead.
-4. **Safety checks.** Sending, calling and tapping in other apps show a card to check first (unless you turn that off). Phone numbers must come from you or your contacts.
+4. **Safety checks.** Sending, calling and taps the model chooses show a card to check first (unless you turn that off). A button you name yourself is tapped straight away, except ones that pay, send, delete or allow. Phone numbers must come from you or your contacts.
 5. **Cards.** Results show as interactive cards (message drafts, prices, weather, spend summary), drawn by Dex's own **A2UI** renderer.
 
 <details>
@@ -222,7 +242,7 @@ Pair a tablet with your phone over **home Wi-Fi**, using a 6-digit PIN. From the
 | `AgentNotificationListenerService` | Reads notifications and keeps their reply handles |
 | `AgentAccessibilityService` | Screen reading, Android 11+ screenshot capture, and taps, only on request |
 | `AssistSupport` + `AssistActivity` | Floating bubble, overlay assist panel, and share sheet for text, files, and voice notes |
-| `DexMeshModule` | Home-network host, pairing and requests for Dex Mesh |
+| `DexMeshModule` | Local host, pairing and requests for Dex Mesh, over Wi-Fi or hotspot |
 | `ContactPickerModule` | The phone's own contact picker |
 | `NetSecretsModule` | Private HTTP client and keys stored in the Android Keystore |
 | `FilesModule` | Backups and attachments |
@@ -285,9 +305,10 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ### First run
 
-1. **Load a model:** open **Models**, tap **Get** on the model marked *Best for your phone*, then **Load**. Optionally run **Find best settings**.
-2. **Grant access:** open **Phone access & safety** and turn on what you want Dex to use: Messages & contacts, Calls, Microphone, Calendar, App notifications, and optionally Screen reader & taps.
-3. **Try it:** "What's the weather in Chennai?", "Send hi to Amma on WhatsApp", "Sensex value", or tap the waveform button for voice mode.
+1. **Say hello:** Dex asks what to call you and this device. You can skip it and change both later.
+2. **Load a model:** open **Models**, tap **Get** on the model marked *Best for your phone*, then **Load**. Optionally run **Find best settings**.
+3. **Grant access:** open **Phone access & safety** and turn on what you want Dex to use: Messages & contacts, Calls, Microphone, Calendar, App notifications, and optionally Screen reader & taps.
+4. **Try it:** "What's the weather in Chennai?", "Send hi to Amma on WhatsApp", "Sensex value", or tap the waveform button for voice mode.
 
 > [!TIP]
 > Installed from a computer rather than the Play Store? Android may block **Screen reader & taps** as a "Restricted setting". Go to *Settings › Apps › Dex › ⋮ › Allow restricted settings* first.
@@ -302,7 +323,7 @@ assets/
 ├── logos/                  App icon concepts and Midnight Orb vector source
 └── readme/                 README showcase, architecture, Mesh, and privacy visuals
 src/
-├── agent/                  Orchestrator, direct routes, messages & contacts, OTP & expenses
+├── agent/                  Orchestrator, direct routes, app names, search & taps, messages, expenses
 ├── assist/                 Overlay Assist panel (screen snapshot, ask in place) and SharedVoiceNote
 ├── llm/                    llama.cpp engine, Needle, device tuning, speed test
 ├── voice/                  Speech in/out, voice-mode confirmations
@@ -310,7 +331,7 @@ src/
 ├── tools/                  The 53 phone tools, per-request tool picking, safety rules
 ├── plans/                  Reminders, calendar, scheduled tasks, TodoStore & voice-note parser
 ├── brief/                  Morning brief
-├── mesh/                   Dex Mesh client
+├── mesh/                   Dex Mesh: pairing, linked devices, tablet commands
 ├── memory/                 Saved facts and past-chat search
 ├── cloud/                  Optional smart mode (Claude)
 ├── a2ui/                   Interactive card renderer
@@ -318,7 +339,7 @@ src/
 └── native/                 Bridges to the Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
 android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
-__tests__/                  Tests across 33 suites
+__tests__/                  Tests across 39 suites
 ```
 
 ---
@@ -337,6 +358,7 @@ The test suite covers the parts where mistakes would matter most:
 - voice confirmations and the card actions
 - tool picking, Needle's output parsing and the model suggestions
 - Assist screen prompt building and overlay routing
+- tablet commands, misheard app names, and the buttons Dex must never tap
 - voice notes to to-dos, carry-over storage, and model-loading wait behavior
 
 ---

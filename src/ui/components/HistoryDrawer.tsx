@@ -242,7 +242,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
     s => !s.pinned && !isSameDay(s.updatedAt, now),
   );
 
-  const initial = (preferences.displayName.trim()[0] ?? 'M').toUpperCase();
+  const initial = (preferences.displayName.trim()[0] ?? 'D').toUpperCase();
   const accessComplete =
     permissionsTotalCount > 0 && permissionsReadyCount >= permissionsTotalCount;
 

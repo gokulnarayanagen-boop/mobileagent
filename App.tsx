@@ -15,7 +15,14 @@ import {
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
 import { chatSystemPrompt, chatWarmUp, runAgentTurn } from './src/agent/AgentOrchestrator';
-import { DexMesh, generateMeshToken } from './src/mesh/DexMesh';
+import { DexMesh, generateMeshToken, type MeshSettings } from './src/mesh/DexMesh';
+import {
+  ANNOUNCE_EVERY_MS,
+  announceToPeer,
+  applyPeerSeen,
+  ensureHost,
+  rememberPeerSeen,
+} from './src/mesh/LinkedDevices';
 import {
   adjustForState,
   countFastCores,
@@ -38,7 +45,7 @@ import {
   NetSecrets,
   SECRET_BRAVE_KEY,
   SECRET_CLOUD_KEY,
-  SECRET_MESH_HOST_TOKEN,
+  SECRET_MESH_CLIENT_TOKEN,
 } from './src/native/NetSecrets';
 import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
 import { Files, isCancel, type PickedFile } from './src/native/Files';
@@ -96,6 +103,7 @@ import { AccessSheet } from './src/ui/screens/AccessSheet';
 import { ActivitySheet } from './src/ui/screens/ActivitySheet';
 import { AgentScreen } from './src/ui/screens/AgentScreen';
 import { DevicesSheet } from './src/ui/screens/DevicesSheet';
+import { WelcomeScreen } from './src/ui/components/WelcomeScreen';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
 import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
@@ -408,27 +416,28 @@ const BUILT_IN_ROUTINES: RoutineItem[] = [
 
 function createInitialPreferences(): UserPreferences {
   return {
-    displayName: 'Gokul',
-    customInstructions:
-      'Keep replies warm and brief. Always ask before sending messages to family.',
+    displayName: '', // asked on first open
+    customInstructions: '',
     responseStyle: 'natural',
     memoryEnabled: true,
-    memories: [
-      {
-        id: 'mem_1',
-        text: 'Prefer WhatsApp over SMS for family contacts',
-        createdAt: Date.now() - 86400000,
-      },
-      {
-        id: 'mem_2',
-        text: 'Quiet mode means media volume 25% and Do Not Disturb on',
-        createdAt: Date.now() - 43200000,
-      },
-    ],
+    memories: [],
     activeRoutineId: 'assistant',
     routines: BUILT_IN_ROUTINES,
   };
 }
+
+const OPENS_APP_RE = /^\s*(?:please\s+)?(?:open|launch|start|play|navigate|show)\b/i;
+
+const DEFAULT_MESH: MeshSettings = {
+  hostEnabled: false,
+  hostPort: 43127,
+  hostPin: '',
+  pairedPeerName: '',
+  pairedPeerUrl: '',
+  offloadMode: 'phone_only',
+  defaultTvBrand: 'samsung',
+  defaultAcBrand: 'lg',
+};
 
 function createEmptySession(temporary = false): ChatSession {
   return {
@@ -767,9 +776,12 @@ function AppShell() {
     voiceSettings,
   ]);
 
+  // First open: ask what to call the user and this device, before anything else.
+  const askNames = hydrated && !preferences.welcomed && !preferences.displayName.trim();
+
   // Prompt once right after app install for Messages & contacts so existing/previous SMS are readable immediately.
   useEffect(() => {
-    if (!hydrated || smsSetupPromptedRef.current || !DeviceAgent.isAvailable()) return;
+    if (!hydrated || askNames || smsSetupPromptedRef.current || !DeviceAgent.isAvailable()) return;
     let alive = true;
     (async () => {
       try {
@@ -790,7 +802,7 @@ function AppShell() {
     return () => {
       alive = false;
     };
-  }, [hydrated, refreshNativeState]);
+  }, [askNames, hydrated, refreshNativeState]);
 
   // Saved chats are on screen: let the splash (orb) go after this frame.
   useEffect(() => {
@@ -1649,49 +1661,92 @@ function AppShell() {
   const isTablet = width >= 720;
 
   // Restart the host only when these three settings change.
-  const meshHostEnabled = preferences.mesh?.hostEnabled;
-  const meshHostPin = preferences.mesh?.hostPin;
-  const meshHostPort = preferences.mesh?.hostPort;
+  const mesh = preferences.mesh;
+  const meshRef = useRef(mesh);
+  meshRef.current = mesh;
+  const patchMesh = useCallback((patch: (m: MeshSettings) => Partial<MeshSettings>) => {
+    setPreferences(prev => {
+      const current = { ...DEFAULT_MESH, ...(prev.mesh ?? {}) };
+      return { ...prev, mesh: { ...current, ...patch(current) } };
+    });
+  }, []);
+
+  // Host mode: started with the app, and moved when the hotspot or Wi-Fi changes.
   useEffect(() => {
-    let active = true;
-    if (meshHostEnabled && meshHostPin) {
-      (async () => {
-        try {
-          let token = await NetSecrets.getSecret(SECRET_MESH_HOST_TOKEN).catch(() => null);
-          if (!token) {
-            token = generateMeshToken();
-            await NetSecrets.setSecret(SECRET_MESH_HOST_TOKEN, token).catch(() => false);
-          }
-          if (!active) return;
-          const info = await DexMesh.getLocalNetworkInfo().catch(() => ({
-            ip: '',
-            deviceName: 'Phone',
-            hostRunning: false,
-            hostPort: 0,
-          }));
-          if (!active) return;
-          if (!info.hostRunning) {
-            await DexMesh.startHost(
-              meshHostPort || 43127,
-              info.deviceName,
-              meshHostPin,
-              token,
-            );
-          }
-        } catch {
-          // Host auto-start is best-effort
-        }
-      })();
-    }
-    return () => {
-      active = false;
+    const start = () => {
+      if (meshRef.current) ensureHost(meshRef.current).catch(() => false);
     };
-  }, [meshHostEnabled, meshHostPin, meshHostPort]);
+    start();
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') start();
+    });
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active') start();
+    }, ANNOUNCE_EVERY_MS);
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [mesh?.hostEnabled, mesh?.hostPin, mesh?.hostPort]);
+
+  // The phone's side: devices that paired with this one show up in Devices.
+  useEffect(
+    () =>
+      DexMesh.subscribePeerSeen(async ev => {
+        await rememberPeerSeen(ev);
+        const known = meshRef.current?.linkedDevices ?? [];
+        if (applyPeerSeen(known, ev) === known) return;
+        patchMesh(m => ({ linkedDevices: applyPeerSeen(m.linkedDevices ?? [], ev) }));
+      }),
+    [patchMesh],
+  );
+
+  // The tablet's side: tell the paired phone this device is here.
+  useEffect(() => {
+    if (!mesh?.pairedPeerUrl) return;
+    if (!mesh.deviceId) {
+      patchMesh(() => ({ deviceId: generateMeshToken().slice(0, 16) }));
+      return;
+    }
+    const announce = async () => {
+      if (AppState.currentState !== 'active') return;
+      const token = await NetSecrets.getSecret(SECRET_MESH_CLIENT_TOKEN).catch(() => null);
+      if (token && meshRef.current) await announceToPeer(meshRef.current, token).catch(() => false);
+    };
+    announce();
+    const timer = setInterval(announce, ANNOUNCE_EVERY_MS);
+    const sub = AppState.addEventListener('change', announce);
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [
+    mesh?.pairedPeerUrl,
+    mesh?.deviceId,
+    mesh?.deviceName,
+    mesh?.allowPeerControl,
+    mesh?.hostEnabled,
+    patchMesh,
+  ]);
 
   useEffect(() => {
     const unsub = DexMesh.subscribeHostRequests(async ev => {
       let reply = '';
+      let showedCard = false;
       try {
+        // Behind another app, Android silently blocks opening apps: don't
+        // claim it worked.
+        if (AppState.currentState !== 'active' && OPENS_APP_RE.test(ev.prompt)) {
+          const can = await DeviceAgent.getPermissionStatus();
+          if (!can.overlay) {
+            await DexMesh.resolveHostRequest(ev.requestId, {
+              ok: true,
+              reply:
+                'Dex is behind another app there, so Android won\'t let it open apps. Open Dex on it, or in its Devices page allow **Open apps from the background**.',
+            });
+            return;
+          }
+        }
         await runAgentTurn(
           ev.prompt,
           [],
@@ -1707,14 +1762,19 @@ function AppShell() {
             onTextDelta: t => {
               reply = t;
             },
-            onA2UIMessages: () => {},
+            onA2UIMessages: () => {
+              showedCard = true;
+            },
             onComplete: () => {},
           },
         );
-        await DexMesh.resolveHostRequest(ev.requestId, {
-          ok: true,
-          reply: reply || 'Done on your phone.',
-        });
+        // Cards and approvals can't be tapped from the other device: say so.
+        const answer =
+          reply ||
+          (showedCard
+            ? 'That needs a tap on the other device. Open Dex there and ask for it.'
+            : 'Done.');
+        await DexMesh.resolveHostRequest(ev.requestId, { ok: true, reply: answer });
       } catch (e: unknown) {
         await DexMesh.resolveHostRequest(ev.requestId, {
           ok: false,
@@ -1904,6 +1964,20 @@ function AppShell() {
         onClose={() => setActiveSheet('none')}
       />
 
+      <WelcomeScreen
+        visible={askNames}
+        onDone={({ name, deviceName }) =>
+          setPreferences(prev => ({
+            ...prev,
+            welcomed: true,
+            ...(name ? { displayName: name } : null),
+            ...(deviceName
+              ? { mesh: { ...DEFAULT_MESH, ...(prev.mesh ?? {}), deviceName } }
+              : null),
+          }))
+        }
+      />
+
       <ModelsSheet
         visible={activeSheet === 'models'}
         models={modelsForSheet}
@@ -2022,29 +2096,13 @@ function AppShell() {
       <DevicesSheet
         visible={activeSheet === 'devices'}
         mesh={
-          preferences.mesh ?? {
-            hostEnabled: false,
-            hostPort: 43127,
-            hostPin: '',
-            pairedPeerName: '',
-            pairedPeerUrl: '',
-            offloadMode: 'phone_only',
-            defaultTvBrand: 'samsung',
-            defaultAcBrand: 'lg',
-          }
+          preferences.mesh ?? DEFAULT_MESH
         }
         onChangeMesh={next =>
           setPreferences(prev => ({
             ...prev,
             mesh: {
-              hostEnabled: false,
-              hostPort: 43127,
-              hostPin: '',
-              pairedPeerName: '',
-              pairedPeerUrl: '',
-              offloadMode: 'phone_only',
-              defaultTvBrand: 'samsung',
-              defaultAcBrand: 'lg',
+              ...DEFAULT_MESH,
               ...(prev.mesh ?? {}),
               ...next,
             },

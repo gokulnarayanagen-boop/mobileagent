@@ -61,7 +61,7 @@ const STEP_LABELS: Record<string, [string, string]> = {
   get_expense_summary: ['Scanning expense SMS locally', 'Summarized expenses'],
   control_ir_appliance: ['Sending IR remote signal', 'Sent IR remote signal'],
   ring_phone: ['Ringing phone', 'Rang phone'],
-  dex_mesh: ['Asking your paired phone', 'Answered from paired phone'],
+  dex_mesh: ['Asking your other device', 'Answered from your other device'],
   set_volume: ['Changing the volume', 'Changed the volume'],
   set_brightness: ['Changing brightness', 'Changed brightness'],
   set_alarm: ['Setting the alarm', 'Set the alarm'],

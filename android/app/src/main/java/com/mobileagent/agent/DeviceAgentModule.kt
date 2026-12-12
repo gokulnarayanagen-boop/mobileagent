@@ -1022,6 +1022,26 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** Opens a search address in one app; an empty package means the default one. */
+    @ReactMethod
+    fun openUrlInApp(url: String, packageName: String, promise: Promise) {
+        try {
+            val uri = Uri.parse(url)
+            if (uri.scheme !in setOf("https", "market", "geo", "spotify")) {
+                promise.reject("INVALID_URL", "That kind of address can't be opened.")
+                return
+            }
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                if (packageName.isNotEmpty()) setPackage(packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            reactApplicationContext.startActivity(intent)
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("OPEN_URL_ERROR", e.message, e)
+        }
+    }
+
     @ReactMethod
     fun setAlarm(hour: Int, minute: Int, label: String, promise: Promise) {
         try {
@@ -1846,6 +1866,13 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** A wait that still ends when Dex is behind another app, where JS timers stop. */
+    @ReactMethod
+    fun pause(ms: Double, promise: Promise) {
+        android.os.Handler(android.os.Looper.getMainLooper())
+            .postDelayed({ promise.resolve(true) }, ms.toLong().coerceIn(0L, 5_000L))
+    }
+
     @ReactMethod
     fun performUiAction(action: String, elementIndex: Int, text: String?, promise: Promise) {
         try {
@@ -2038,7 +2065,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
     }
 
     // -------------------------------------------------------------------------
-    // Built-in IR Blaster (iQOO 15R) & Find My Phone Ring
+    // Built-in IR Blaster & Find My Phone Ring
     // -------------------------------------------------------------------------
 
     @ReactMethod

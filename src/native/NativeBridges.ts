@@ -23,7 +23,7 @@ export type VoiceIOEvent =
   | { type: 'level'; level: number; speaking: boolean; elapsedMs?: number }
   | { type: 'speech_start' | 'speech_end' | 'ready' }
   | { type: 'autostop'; reason: 'pause' | 'max' | 'no_speech' }
-  | { type: 'stt_partial' | 'stt_final'; text: string }
+  | { type: 'stt_partial' | 'stt_final'; text: string; guesses?: string[] }
   | { type: 'stt_error'; code: number; error: string }
   | { type: 'tts_start' | 'tts_error'; utteranceId: string }
   | { type: 'tts_done'; utteranceId: string; interrupted?: boolean }
@@ -84,6 +84,12 @@ export const VoiceIO = {
     return VoiceIONative
       ? VoiceIONative.isOnDeviceRecognitionAvailable()
       : Promise.resolve({ onDevice: false, any: false });
+  },
+  /** Names to listen out for, such as installed apps. Stays on the phone. */
+  setListenWords(words: string[]): Promise<boolean> {
+    return VoiceIONative?.setListenWords
+      ? VoiceIONative.setListenWords(words)
+      : Promise.resolve(false);
   },
   startSystemRecognition(
     language: string,

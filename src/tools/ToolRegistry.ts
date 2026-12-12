@@ -15,6 +15,7 @@ import {
   summarizeExpenses,
   type ExpensePeriod,
 } from '../agent/OtpAndExpenses';
+import { matchAppName } from '../agent/AppNames';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
 
@@ -80,8 +81,19 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     description: 'Open an installed app by name or package.',
     parametersHint: '{"query": "WhatsApp"}',
     defaultConfirm: false,
-    execute: async (args, device) =>
-      device.openApp(String(args.query ?? args.app ?? '')),
+    execute: async (args, device) => {
+      const query = String(args.query ?? args.app ?? '');
+      try {
+        return await device.openApp(query);
+      } catch (err) {
+        if ((err as { code?: string })?.code !== 'APP_NOT_FOUND') throw err;
+        // Misheard or misspelt: "brae" for Brave.
+        const match = matchAppName(query, await device.listInstalledApps());
+        if (!match) throw new Error(`I couldn't find an app called "${query}" on this device.`);
+        if ('choices' in match) throw new Error(`Did you mean ${match.choices.join(' or ')}?`);
+        return device.openApp(match.app.packageName);
+      }
+    },
   },
   open_url: {
     name: 'open_url',

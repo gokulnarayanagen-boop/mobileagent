@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   StyleSheet,
   Text,
   TextInput,
@@ -11,12 +12,14 @@ import {
   BatteryCharging,
   Check,
   Clipboard,
+  Copy,
   Laptop,
   Radio,
   RefreshCw,
   Search,
   Shield,
   Smartphone,
+  Tablet,
   Tv,
   Volume2,
   Wifi,
@@ -27,10 +30,19 @@ import {
   generateMeshToken,
   generatePairPin,
   isPrivateLanUrl,
+  type LinkedDevice,
   type MeshOffloadMode,
   type MeshPeer,
   type MeshSettings,
 } from '../../mesh/DexMesh';
+import {
+  announceToPeer,
+  checkLinked,
+  getPeerState,
+  isLinkedOnline,
+  revokeHostAccess,
+  subscribeLinkedSeen,
+} from '../../mesh/LinkedDevices';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import {
   NetSecrets,
@@ -82,6 +94,8 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
   const [localIp, setLocalIp] = useState('');
   const [deviceModel, setDeviceModel] = useState('Android');
   const [hasIr, setHasIr] = useState(false);
+  const [canOpenBehind, setCanOpenBehind] = useState(true);
+  const [copied, setCopied] = useState(false);
   const [hostRunning, setHostRunning] = useState(false);
 
   const [scanning, setScanning] = useState(false);
@@ -90,6 +104,43 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
   const [pairPinInput, setPairPinInput] = useState('');
   const [pairing, setPairing] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  const linked = mesh.linkedDevices ?? [];
+  const linkedRef = useRef(linked);
+  linkedRef.current = linked;
+  // Connected devices come and go while this is open.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!visible) return;
+    const bump = () => {
+      setTick(t => t + 1);
+    };
+    const check = () => {
+      bump();
+      checkLinked(linkedRef.current);
+    };
+    check();
+    const unsub = subscribeLinkedSeen(bump);
+    const timer = setInterval(check, 10_000);
+    return () => {
+      unsub();
+      clearInterval(timer);
+    };
+  }, [visible]);
+
+  const myName = mesh.deviceName?.trim() || deviceModel;
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const saveName = async () => {
+    const next = nameDraft?.trim();
+    setNameDraft(null);
+    if (!next || next === myName) return;
+    onChangeMesh({ deviceName: next });
+    // Already visible to others: show the new name there too.
+    const token = await NetSecrets.getSecret(SECRET_MESH_HOST_TOKEN).catch(() => null);
+    if (hostRunning && token && mesh.hostPin) {
+      DexMesh.startHost(mesh.hostPort || DEFAULT_PORT, next, mesh.hostPin, token).catch(() => undefined);
+    }
+  };
 
   const refresh = useCallback(async () => {
     const info = await DexMesh.getLocalNetworkInfo().catch(() => ({
@@ -107,6 +158,8 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
       supportedAcBrands: [],
     }));
     setHasIr(ir.hasEmitter);
+    const can = await DeviceAgent.getPermissionStatus().catch(() => null);
+    setCanOpenBehind(Boolean(can?.overlay));
   }, []);
 
   useEffect(() => {
@@ -114,6 +167,11 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     setStatusMessage(null);
     setManualUrl(mesh.pairedPeerUrl || '');
     refresh();
+    // Back from Android's settings page.
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => sub.remove();
   }, [mesh.pairedPeerUrl, refresh, visible]);
 
   const handleToggleHost = async (enabled: boolean) => {
@@ -132,14 +190,14 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
       await NetSecrets.setSecret(SECRET_MESH_HOST_TOKEN, token).catch(() => false);
     }
     try {
-      const started = await DexMesh.startHost(port, deviceModel, pin, token);
+      const started = await DexMesh.startHost(port, myName, pin, token);
       setLocalIp(started.ip);
       setHostRunning(started.running);
       onChangeMesh({ hostEnabled: true, hostPort: started.port || port, hostPin: pin });
       setStatusMessage(
         started.ip
           ? `Host ready on http://${started.ip}:${started.port}`
-          : 'Host started — connect both devices to the same Wi-Fi.',
+          : 'Host started — connect both devices to the same Wi-Fi, or the tablet to this phone’s hotspot.',
       );
     } catch (e: unknown) {
       setStatusMessage(e instanceof Error ? e.message : 'Could not start host.');
@@ -156,7 +214,7 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
         generateMeshToken();
       await NetSecrets.setSecret(SECRET_MESH_HOST_TOKEN, token).catch(() => false);
       try {
-        const started = await DexMesh.startHost(port, deviceModel, pin, token);
+        const started = await DexMesh.startHost(port, myName, pin, token);
         setHostRunning(started.running);
         setLocalIp(started.ip);
       } catch {
@@ -169,13 +227,18 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     setScanning(true);
     setStatusMessage(null);
     try {
-      const found = await DexMesh.discoverPeers(3500);
+      const [named, hotspot] = await Promise.all([
+        DexMesh.discoverPeers(3500).catch(() => []),
+        DexMesh.findHotspotHost(DEFAULT_PORT).catch(() => null),
+      ]);
+      const found =
+        hotspot && !named.some(p => p.url === hotspot.url) ? [hotspot, ...named] : named;
       setPeers(found);
       if (found.length === 0) {
         setStatusMessage(
-          'No Dex Mesh hosts found on Wi-Fi. Turn on Host mode on your phone or type its http://192.168.x.x:43127 URL.',
+          'Your phone wasn’t found. Open Dex on it, turn on Host mode in Devices, then scan again or type the address shown there.',
         );
-      } else if (!manualUrl && found[0]?.url) {
+      } else if (found[0]?.url) {
         setManualUrl(found[0].url);
       }
     } catch (e: unknown) {
@@ -199,12 +262,13 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     setPairing(true);
     setStatusMessage(null);
     try {
-      const res = await DexMesh.pairWithPeer(url, pin, deviceModel);
+      const res = await DexMesh.pairWithPeer(url, pin, myName);
       await NetSecrets.setSecret(SECRET_MESH_CLIENT_TOKEN, res.token);
       onChangeMesh({
         pairedPeerName: res.deviceName || res.model || 'Phone',
         pairedPeerUrl: url,
         pairedPeerHasIr: res.hasIr,
+        deviceId: mesh.deviceId || generateMeshToken().slice(0, 16),
       });
       setPairPinInput('');
       setStatusMessage(`✓ Paired with ${res.deviceName} (${url}).`);
@@ -215,8 +279,54 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     }
   };
 
+  const handleAllowControl = async (allow: boolean) => {
+    setStatusMessage(null);
+    if (allow) {
+      // The phone reaches this device the same way: through Host mode.
+      onChangeMesh({
+        allowPeerControl: true,
+        hostEnabled: true,
+        hostPin: mesh.hostPin || generatePairPin(),
+      });
+      return;
+    }
+    if (linked.length > 0) {
+      onChangeMesh({ allowPeerControl: false });
+      return;
+    }
+    await revokeHostAccess(mesh);
+    setHostRunning(false);
+    onChangeMesh({ allowPeerControl: false, hostEnabled: false });
+  };
+
+  const handleRemoveLinked = async (device: LinkedDevice) => {
+    await revokeHostAccess(mesh);
+    onChangeMesh({ linkedDevices: [] });
+    if (mesh.hostEnabled && mesh.hostPin) {
+      const token = generateMeshToken();
+      await NetSecrets.setSecret(SECRET_MESH_HOST_TOKEN, token).catch(() => undefined);
+      const started = await DexMesh.startHost(
+        mesh.hostPort || DEFAULT_PORT,
+        myName,
+        mesh.hostPin,
+        token,
+      ).catch(() => null);
+      setHostRunning(Boolean(started?.running));
+    }
+    setStatusMessage(
+      linked.length > 1
+        ? `Removed ${device.name}. Your other devices need to pair again too.`
+        : `Removed ${device.name}. It can't reach this device until it pairs again.`,
+    );
+  };
+
   const handleDisconnect = async () => {
+    const token = await NetSecrets.getSecret(SECRET_MESH_CLIENT_TOKEN).catch(() => null);
+    // Best effort: the phone may be off or away.
+    // Forget the token first, so no later check-in adds this device back.
     await NetSecrets.deleteSecret(SECRET_MESH_CLIENT_TOKEN).catch(() => false);
+    if (token) announceToPeer(mesh, token, true).catch(() => false);
+    if (mesh.allowPeerControl) await handleAllowControl(false);
     onChangeMesh({
       pairedPeerName: '',
       pairedPeerUrl: '',
@@ -224,6 +334,14 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     });
     setStatusMessage('Disconnected from paired phone.');
   };
+
+  const linkedStatus = (d: LinkedDevice) =>
+    !isLinkedOnline(d.id)
+      ? 'Not connected. Open Dex on it.'
+      : d.control
+        ? `Connected. Try “open YouTube on ${linked.length > 1 ? d.name : 'my tablet'}”.`
+        : 'Connected. To control it, allow that in Devices on it.';
+  const peerState = getPeerState();
 
   const triggerPrompt = (prompt: string) => {
     onClose();
@@ -235,21 +353,46 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
       ? `http://${localIp}:${mesh.hostPort || DEFAULT_PORT}`
       : localIp
         ? `Wi-Fi IP: ${localIp}`
-        : 'Connect to Wi-Fi to get a local address';
+        : 'Connect to Wi-Fi or turn on your hotspot';
+
+  const hostOn = !!localIp && (hostRunning || mesh.hostEnabled);
+  const copyAddress = async () => {
+    const ok = await DeviceAgent.setClipboard(hostUrl).catch(() => false);
+    if (!ok) {
+      setStatusMessage('Couldn’t copy. Try again.');
+      return;
+    }
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   return (
     <BottomSheet
       visible={visible}
       onClose={onClose}
       title="Paired devices (Dex Mesh)"
-      subtitle="Private Wi-Fi link between your phone (iQOO 15R) and tablet (Galaxy Tab A9+)">
+      subtitle="A private link between your phone and tablet, over Wi-Fi or your phone’s hotspot">
       <Section label="THIS DEVICE — HOST MODE">
+        <Text style={styles.subHeader}>Name of this device</Text>
+        <TextInput
+          style={styles.input}
+          value={nameDraft ?? myName}
+          onChangeText={setNameDraft}
+          onBlur={saveName}
+          onSubmitEditing={saveName}
+          maxLength={24}
+          returnKeyType="done"
+          autoCapitalize="words"
+          accessibilityLabel="Name of this device"
+          selectionColor={colors.accentBright}
+          cursorColor={colors.accentBright}
+        />
         <ListGroup>
           <ListRow
             icon={Smartphone}
             tint="blue"
             title="Host mode"
-            subtitle={hostUrl}
+            subtitle={hostOn ? 'On. Other devices can connect now.' : hostUrl}
             right={
               <ToggleSwitch
                 accessibilityLabel="Host mode"
@@ -258,13 +401,29 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
               />
             }
           />
+          {hostOn ? (
+            <ListRow
+              icon={Wifi}
+              tint="teal"
+              title="Address"
+              subtitle={hostUrl}
+              right={
+                <SmallButton
+                  label={copied ? 'Copied' : 'Copy'}
+                  icon={copied ? Check : Copy}
+                  accessibilityLabel="Copy this device’s address"
+                  onPress={copyAddress}
+                />
+              }
+            />
+          ) : null}
           <ListRow
             icon={Shield}
             tint="amber"
             title={`Pairing PIN: ${mesh.hostPin || 'Tap New'}`}
             subtitle={
-              hostRunning
-                ? 'Listening on your private Wi-Fi network'
+              hostOn
+                ? 'Enter this on the other device to pair'
                 : 'Turn on Host mode on your phone so your tablet can pair'
             }
             right={
@@ -295,6 +454,51 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
         </ListGroup>
       </Section>
 
+      {linked.length > 0 ? (
+        <Section label="CONNECTED TO THIS DEVICE">
+          {linked.map(d => {
+            const who = linked.length > 1 ? d.name : 'my tablet';
+            return (
+              <React.Fragment key={d.id}>
+                <ListGroup>
+                  <ListRow
+                    icon={Tablet}
+                    tint={isLinkedOnline(d.id) ? 'green' : 'amber'}
+                    title={d.name}
+                    subtitle={linkedStatus(d)}
+                    right={<SmallButton label="Remove" onPress={() => handleRemoveLinked(d)} />}
+                  />
+                </ListGroup>
+                {d.control && onRunPrompt ? (
+                  <View style={styles.quickWrap}>
+                    <SmallButton
+                      label="Ring"
+                      icon={Volume2}
+                      onPress={() => triggerPrompt(`Ring ${who}`)}
+                    />
+                    <SmallButton
+                      label="Battery"
+                      icon={BatteryCharging}
+                      onPress={() => triggerPrompt(`Check ${who}'s battery`)}
+                    />
+                    <SmallButton
+                      label="Send Clipboard"
+                      icon={Clipboard}
+                      onPress={() => triggerPrompt(`Send clipboard to ${who}`)}
+                    />
+                    <SmallButton
+                      label="Get Clipboard"
+                      icon={Clipboard}
+                      onPress={() => triggerPrompt(`Get clipboard from ${who}`)}
+                    />
+                  </View>
+                ) : null}
+              </React.Fragment>
+            );
+          })}
+        </Section>
+      ) : null}
+
       <Section label="PAIRED PHONE — CONNECT FROM TABLET">
         {mesh.pairedPeerUrl ? (
           <ListGroup>
@@ -302,9 +506,42 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
               icon={Laptop}
               tint="green"
               title={mesh.pairedPeerName || 'Paired Phone'}
-              subtitle={`${mesh.pairedPeerUrl}${mesh.pairedPeerHasIr ? ' · Has IR blaster' : ''}`}
+              subtitle={
+                peerState === 'removed'
+                  ? 'This device was removed there. Pair again with the PIN.'
+                  : peerState === 'unreachable'
+                    ? 'Can’t reach it. Check Host mode and Wi-Fi.'
+                    : `${peerState === 'connected' ? 'Connected · ' : ''}${mesh.pairedPeerUrl}`
+              }
               right={<SmallButton label="Unpair" onPress={handleDisconnect} />}
             />
+            <ListRow
+              icon={Shield}
+              tint="teal"
+              title="Let your phone control this device"
+              subtitle="It can open apps, change settings, ring it and use the clipboard."
+              right={
+                <ToggleSwitch
+                  accessibilityLabel="Let your phone control this device"
+                  value={Boolean(mesh.allowPeerControl)}
+                  onValueChange={handleAllowControl}
+                />
+              }
+            />
+            {mesh.allowPeerControl && !canOpenBehind ? (
+              <ListRow
+                icon={Zap}
+                tint="amber"
+                title="Open apps from the background"
+                subtitle="Allow “Display over other apps”, so your phone can open apps here even when Dex isn’t on screen."
+                right={
+                  <SmallButton
+                    label="Allow"
+                    onPress={() => DeviceAgent.openSystemSetting('overlay')}
+                  />
+                }
+              />
+            ) : null}
           </ListGroup>
         ) : null}
 
@@ -477,7 +714,7 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
           <ListRow
             icon={Zap}
             tint="amber"
-            title="OEM Autostart (iQOO / Vivo)"
+            title="Autostart"
             subtitle="Allow Dex to stay alive in the background across restarts"
             onPress={() => DeviceAgent.openSystemSetting('oem_autostart')}
           />

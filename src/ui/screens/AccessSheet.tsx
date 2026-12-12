@@ -79,7 +79,7 @@ const LOOK: Record<string, { icon: LucideIcon; tint: TintName; why: string }> = 
   accessibility: {
     icon: ScanEye,
     tint: 'amber',
-    why: 'Turn on Screen reader & taps so I can tap and read in other apps when you ask.',
+    why: 'Turn on Screen reader & taps so I can tap and read in other apps when you ask. If Android says it was denied: Settings › Apps › Dex › ⋮ › Allow restricted settings, then try again.',
   },
   overlay: {
     icon: Layers,

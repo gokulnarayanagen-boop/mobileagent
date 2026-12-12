@@ -32,7 +32,9 @@ export interface UserPreferences {
   cloud?: CloudSettings;
   /** The daily morning brief. */
   brief?: BriefSettings;
-  /** Cross-device LAN mesh (iQOO 15R host + Galaxy Tab A9+ client). */
+  /** The first-open questions were answered or skipped. */
+  welcomed?: boolean;
+  /** Phone and tablet working together over the local network. */
   mesh?: MeshSettings;
 }
 

@@ -45,6 +45,14 @@ import {
   parseMeshCommand,
 } from '../mesh/DexMesh';
 import {
+  asksConnectedDevices,
+  describeLinked,
+  linkedTokenKey,
+  namesMissingTablet,
+  NO_DEVICES,
+  parseLinkedCommand,
+} from '../mesh/LinkedDevices';
+import {
   buildSystemPrompt,
   toolNote,
   parseToolCalls,
@@ -66,6 +74,10 @@ import {
   DEFAULT_CLOUD,
   looksHard,
 } from '../cloud/CloudEngine';
+import { matchAppName } from './AppNames';
+import { findSearchApp, parseAppSearch, searchUrl, type AppSearch } from './AppSearch';
+import { parseScreenControl } from './ScreenControl';
+import { findOnScreen, isRiskyTap, parseTapCommand, type TapCommand } from './TapCommand';
 import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
 import {
   attachmentContext,
@@ -323,6 +335,247 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   let approvalDepth = 0;
   const { llm, device, maxSteps = 5 } = deps;
 
+  /** The app Dex last opened, so "click the Asha profile" knows where. */
+  let lastApp: { label: string; packageName: string; at: number } | null = null;
+
+  const NEEDS_ACCESSIBILITY =
+    'To see and tap inside other apps, Dex needs **Accessibility** on that device:\n\n1. Open **Settings → Accessibility → Installed apps** (or Downloaded apps) and turn on **Dex**.\n2. If Android says it was denied: **Settings → Apps → Dex → ⋮ → Allow restricted settings**, then try step 1 again.\n\nIt only looks at the screen when you ask.';
+
+  /**
+   * Back, home, volume up, which app is open. `remote`: asked from the paired
+   * phone, where cards can't be shown or tapped, so answers must be in words.
+   */
+  async function runScreenControlRoute(
+    prompt: string,
+    remote: boolean,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    if (remote) {
+      const quick = parseQuickActionIntent(prompt);
+      if (quick?.kind === 'set_timer') {
+        const res = await executeToolWithTrace(
+          'set_timer',
+          { seconds: quick.seconds, label: 'Dex' },
+          callbacks,
+        );
+        callbacks.onTextDelta(
+          res.ok ? `Started a ${quick.durationLabel} timer.` : res.error ?? 'Could not start the timer.',
+        );
+        return true;
+      }
+      if (quick?.kind === 'read_screen') {
+        const res = await executeToolWithTrace('read_screen_text', {}, callbacks);
+        if (token.cancelled) return true;
+        const info = res.result as { appName?: string; text?: string } | null;
+        const lines = info?.text ? summarizeScreenTextToBullets(info.text) : [];
+        callbacks.onTextDelta(
+          !res.ok
+            ? NEEDS_ACCESSIBILITY
+            : lines.length > 0
+              ? `On screen in **${info?.appName || 'the app'}**:\n\n${lines.map(l => `• ${l}`).join('\n')}`
+              : 'There is nothing to read: Dex itself is on screen, or the app hides its text.',
+        );
+        return true;
+      }
+    }
+    const cmd = parseScreenControl(prompt);
+    if (!cmd) return false;
+    // Here, "type …" is more likely a question for the assistant.
+    if (cmd.kind === 'type' && !remote) return false;
+    if (cmd.kind === 'open_site') {
+      const res = await executeToolWithTrace('open_url', { url: cmd.url }, callbacks);
+      callbacks.onTextDelta(res.ok ? `Opened ${cmd.url}.` : res.error ?? 'Could not open that page.');
+      return true;
+    }
+    if (cmd.kind === 'volume_step') {
+      const now = await device.getDeviceStatus().catch(() => null);
+      const percent = Math.max(0, Math.min(100, (now?.mediaVolumePct ?? 50) + (cmd.up ? 15 : -15)));
+      const res = await executeToolWithTrace('set_volume', { stream: 'media', percent }, callbacks);
+      callbacks.onTextDelta(
+        res.ok ? `Media volume is now about ${percent}%.` : res.error ?? 'Could not change the volume.',
+      );
+      return true;
+    }
+    const perms = await device.getPermissionStatus().catch(() => null);
+    if (!perms?.accessibility) {
+      callbacks.onTextDelta(NEEDS_ACCESSIBILITY);
+      return true;
+    }
+    if (cmd.kind === 'front_app') {
+      const screen = await device.getScreenElements().catch(() => null);
+      callbacks.onTextDelta(
+        screen?.appName ? `**${screen.appName}** is open.` : 'Dex or the home screen is open.',
+      );
+      return true;
+    }
+    const res = await executeToolWithTrace(
+      'perform_ui_action',
+      cmd.kind === 'type' ? { action: 'type', text: cmd.text } : { action: cmd.action },
+      callbacks,
+    );
+    const done = {
+      back: 'Went back.',
+      home: 'Went to the home screen.',
+      recents: 'Opened recent apps.',
+      lock: 'Locked the screen.',
+      screenshot: 'Took a screenshot. It is in the gallery.',
+    };
+    callbacks.onTextDelta(
+      res.ok
+        ? cmd.kind === 'type'
+          ? 'Typed it in the text box on screen. I did not press Send or Enter.'
+          : done[cmd.action]
+        : res.error ?? 'That did not work.',
+    );
+    return true;
+  }
+
+  async function runAppSearchRoute(
+    search: AppSearch,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const apps = await device.listInstalledApps().catch(() => []);
+    if (token.cancelled) return;
+    const app = findSearchApp(search.app, apps);
+    if (app === undefined) {
+      callbacks.onTextDelta(`I couldn't find an app called "${search.app}" on this device.`);
+      return;
+    }
+    const url = searchUrl(search.query, app?.packageName ?? null);
+    const opened =
+      url !== null &&
+      (await device.openUrlInApp(url, app?.packageName ?? '').catch(() => false));
+    if (opened) {
+      if (app) lastApp = { ...app, at: Date.now() };
+      callbacks.onTextDelta(
+        `Searching for **${search.query}** in ${app ? `**${app.label}**` : 'your browser'}.`,
+      );
+      return;
+    }
+    if (!app) {
+      callbacks.onTextDelta('Could not open a browser on this device.');
+      return;
+    }
+    const res = await executeToolWithTrace('open_app', { query: app.packageName }, callbacks);
+    callbacks.onTextDelta(
+      res.ok
+        ? `Opened **${app.label}**, but it doesn't let me start a search from outside. Please type "${search.query}" there.`
+        : res.error ?? `Could not open ${app.label}.`,
+    );
+  }
+
+  async function runTapRoute(
+    cmd: TapCommand,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    if (cmd.kind === 'tap' && isRiskyTap(cmd.target)) {
+      callbacks.onTextDelta(
+        `I don't tap "${cmd.target}" for you: it could spend money, send, delete or allow something. Please tap that one yourself.`,
+      );
+      return;
+    }
+    const perms = await device.getPermissionStatus().catch(() => null);
+    if (!perms?.accessibility) {
+      callbacks.onTextDelta(
+        NEEDS_ACCESSIBILITY,
+      );
+      return;
+    }
+
+    const look = () => device.getScreenElements().catch(() => ({ appName: '', elements: [] }));
+    let screen = await look();
+    let where = screen.appName;
+    let app: { label: string; packageName: string } | null = null;
+    if (cmd.app) {
+      const named = matchAppName(cmd.app, await device.listInstalledApps().catch(() => []));
+      if (named && 'app' in named) app = named.app;
+      else {
+        callbacks.onTextDelta(`I couldn't find an app called "${cmd.app}" on this device.`);
+        return;
+      }
+    } else if (screen.elements.length === 0) {
+      if (lastApp && Date.now() - lastApp.at < 30 * 60000) app = lastApp;
+      else {
+        callbacks.onTextDelta(
+          cmd.kind === 'tap'
+            ? `Which app is it in? Say, for example, "click ${cmd.target} in Netflix".`
+            : 'Which app? Say, for example, "scroll down in Netflix".',
+        );
+        return;
+      }
+    }
+    if (app && (screen.elements.length === 0 || screen.appName !== app.label)) {
+      const opened = await executeToolWithTrace('open_app', { query: app.packageName }, callbacks);
+      if (!opened.ok) {
+        callbacks.onTextDelta(opened.error ?? `Could not open ${app.label}.`);
+        return;
+      }
+      where = app.label;
+      screen = { appName: '', elements: [] };
+    }
+
+    // The app may still be opening: look again for a few seconds.
+    let found: ReturnType<typeof findOnScreen> = null;
+    for (let i = 0; i < 14 && !token.cancelled; i += 1) {
+      if (screen.appName === where && screen.elements.length > 0) {
+        if (cmd.kind === 'scroll') break;
+        found = findOnScreen(cmd.target, screen.elements);
+        if (found) break;
+      }
+      await device.pause(600);
+      screen = await look();
+    }
+    if (token.cancelled) return;
+    if (screen.appName !== where || screen.elements.length === 0) {
+      callbacks.onTextDelta(
+        `I couldn't see ${where || 'the app'}'s screen. Some apps, like video and banking ones, hide it from other apps.`,
+      );
+      return;
+    }
+    if (cmd.kind === 'scroll') {
+      const res = await executeToolWithTrace(
+        'perform_ui_action',
+        { action: `scroll_${cmd.direction}` },
+        callbacks,
+      );
+      callbacks.onTextDelta(
+        res.ok ? `Scrolled ${cmd.direction} in **${where}**.` : res.error ?? 'Could not scroll.',
+      );
+      return;
+    }
+    if (!found) {
+      const seen = screen.elements
+        .filter(e => e.label && !e.editable)
+        .slice(0, 6)
+        .map(e => e.label.slice(0, 30));
+      callbacks.onTextDelta(
+        `I couldn't find "${cmd.target}" in **${where}**.${seen.length > 0 ? ` I can see: ${seen.join(', ')}.` : ''}`,
+      );
+      return;
+    }
+    if ('choices' in found) {
+      callbacks.onTextDelta(`Which one in **${where}**: ${found.choices.join(' or ')}?`);
+      return;
+    }
+    if (isRiskyTap(found.item.label)) {
+      callbacks.onTextDelta(
+        `I found "${found.item.label}" in **${where}**, but I don't tap things that could spend money, send, delete or allow something. Please tap it yourself.`,
+      );
+      return;
+    }
+    const res = await executeToolWithTrace(
+      'perform_ui_action',
+      { action: 'click', elementIndex: found.item.index },
+      callbacks,
+    );
+    callbacks.onTextDelta(
+      res.ok ? `Tapped **${found.item.label}** in **${where}**.` : res.error ?? 'Could not tap it.',
+    );
+  }
+
   async function executeToolWithTrace(
     toolName: string,
     args: Record<string, unknown>,
@@ -378,6 +631,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
     try {
       const result = await spec.execute(args, device);
+      if (toolName === 'open_app') {
+        const app = result as { label?: string; packageName?: string } | null;
+        if (app?.label && app.packageName) {
+          lastApp = { label: app.label, packageName: app.packageName, at: Date.now() };
+        }
+      }
       logRun({ ok: true, result });
       const memory = (result as { memory?: MemoryItem } | null)?.memory;
       if (memory && toolName === 'save_memory') {
@@ -808,7 +1067,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           callbacks.onTextDelta(`✓ Sent IR command: **${r.label}**.`);
         } else {
           callbacks.onTextDelta(
-            `Could not send IR signal: ${res.error ?? 'unknown error'}. If you are on a tablet without an IR blaster, pair your iQOO 15R in **Paired devices** to relay IR commands over Wi-Fi.`,
+            `Could not send IR signal: ${res.error ?? 'unknown error'}. If you are on a tablet without an IR blaster, pair a phone that has one in **Paired devices** to send IR commands through it.`,
           );
         }
         return;
@@ -844,9 +1103,32 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   ): Promise<boolean> {
     if (ctx.skipMeshForward) return false;
     const mesh = ctx.preferences.mesh;
-    if (!mesh?.pairedPeerUrl) return false;
+    if (mode === 'early' && asksConnectedDevices(prompt)) {
+      callbacks.onTextDelta(await describeLinked(mesh));
+      return true;
+    }
+    if (
+      mode === 'early' &&
+      !mesh?.pairedPeerUrl &&
+      namesMissingTablet(prompt, mesh?.linkedDevices ?? [])
+    ) {
+      callbacks.onTextDelta(NO_DEVICES);
+      return true;
+    }
+    if (!mesh) return false;
+    // A tablet paired with this phone: only when the user names it.
+    const linked =
+      mode === 'early' ? parseLinkedCommand(prompt, mesh.linkedDevices ?? []) : null;
+    if (linked && !linked.device.control) {
+      callbacks.onTextDelta(
+        `**${linked.device.name}** is connected, but it doesn't let this phone control it yet. On it, open Dex → **Devices** and turn on **Let your phone control this device**.`,
+      );
+      return true;
+    }
+    const peerUrl = linked ? linked.device.url : mesh.pairedPeerUrl;
+    if (!peerUrl) return false;
 
-    const explicitCmd = mode === 'early' ? parseMeshCommand(prompt) : null;
+    const explicitCmd = linked?.command ?? (mode === 'early' ? parseMeshCommand(prompt) : null);
     const offloadMode = mesh.offloadMode ?? 'phone_only';
     const shouldAuto =
       mode === 'early'
@@ -857,12 +1139,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
     if (!explicitCmd && !shouldAuto) return false;
 
-    const peerToken = await NetSecrets.getSecret(SECRET_MESH_CLIENT_TOKEN).catch(() => null);
-    const peerName = mesh.pairedPeerName || 'paired phone';
+    const peerToken = await NetSecrets.getSecret(
+      linked ? linkedTokenKey(linked.device.id) : SECRET_MESH_CLIENT_TOKEN,
+    ).catch(() => null);
+    const peerName = linked?.device.name || mesh.pairedPeerName || 'paired phone';
     if (!peerToken) {
       if (explicitCmd) {
         callbacks.onTextDelta(
-          `Your ${peerName} is saved in Paired devices, but its security token is missing. Pair it again with the 6-digit PIN.`,
+          linked
+            ? `**${peerName}** hasn't checked in yet. Open Dex on it, then try again.`
+            : `Your ${peerName} is saved in Paired devices, but its security token is missing. Pair it again with the 6-digit PIN.`,
         );
         return true;
       }
@@ -879,32 +1165,32 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     });
 
     try {
-      const myName = ctx.preferences.displayName?.trim() || 'Tablet';
+      const myName = mesh.deviceName?.trim() || ctx.preferences.displayName?.trim() || (linked ? 'Phone' : 'Tablet');
       let reply = '';
 
       if (explicitCmd?.kind === 'ring_peer') {
-        await DexMesh.ringPeer(mesh.pairedPeerUrl, peerToken, 8, Boolean(explicitCmd.stop));
+        await DexMesh.ringPeer(peerUrl, peerToken, 8, Boolean(explicitCmd.stop));
         reply = explicitCmd.stop
           ? `✓ Stopped ringing **${peerName}**.`
           : `✓ Ringing **${peerName}** loudly over local Wi-Fi.`;
       } else if (explicitCmd?.kind === 'pull_clipboard') {
-        const clip = await DexMesh.pullClipboard(mesh.pairedPeerUrl, peerToken);
+        const clip = await DexMesh.pullClipboard(peerUrl, peerToken);
         if (clip) {
           await device.setClipboard(clip).catch(() => false);
           reply = `✓ Copied from **${peerName}** to this clipboard:\n\n${clip}`;
         } else {
-          reply = `Clipboard on **${peerName}** is empty.`;
+          reply = `Nothing to copy: the clipboard on **${peerName}** is empty, or Dex isn't open on its screen (Android only shares it then).`;
         }
       } else if (explicitCmd?.kind === 'push_clipboard') {
         const textToPush = explicitCmd.text || (await device.getClipboard().catch(() => ''));
         if (!textToPush) {
           reply = 'Nothing on this device clipboard to send.';
         } else {
-          await DexMesh.pushClipboard(mesh.pairedPeerUrl, peerToken, textToPush);
+          await DexMesh.pushClipboard(peerUrl, peerToken, textToPush);
           reply = `✓ Sent clipboard text to **${peerName}**.`;
         }
       } else if (explicitCmd?.kind === 'peer_status') {
-        const st = await DexMesh.fetchPeerStatus(mesh.pairedPeerUrl, peerToken);
+        const st = await DexMesh.fetchPeerStatus(peerUrl, peerToken);
         reply = `**${st.deviceName}** (${st.model})\n• Battery: ${st.batteryPercent >= 0 ? `${st.batteryPercent}%` : 'Unknown'}\n• Wi-Fi: ${st.wifiConnected ? 'Connected' : 'Disconnected'}\n• IR blaster: ${st.hasIr ? 'Available' : 'None'}`;
       } else {
         const targetPrompt =
@@ -916,7 +1202,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                 ? explicitCmd.prompt
                 : prompt;
         const resp = await DexMesh.sendPromptToPeer(
-          mesh.pairedPeerUrl,
+          peerUrl,
           peerToken,
           targetPrompt,
           myName,
@@ -947,7 +1233,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       });
       if (explicitCmd) {
         callbacks.onTextDelta(
-          `Couldn't reach **${peerName}** (${mesh.pairedPeerUrl}): ${msg}.\n\nMake sure both devices are on the same Wi-Fi and **Host mode** is turned on in **Paired devices**.`,
+          linked
+            ? `Couldn't reach **${peerName}**: ${msg}.\n\nOpen Dex on it and keep both devices on the same Wi-Fi or hotspot.`
+            : `Couldn't reach **${peerName}** (${peerUrl}): ${msg}.\n\nMake sure both devices are on the same Wi-Fi and **Host mode** is turned on in **Paired devices**.`,
         );
         return true;
       }
@@ -3457,6 +3745,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         return;
       }
       if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'early')) {
+        return;
+      }
+      if (await runScreenControlRoute(prompt, Boolean(ctx.skipMeshForward), token, callbacks)) {
+        return;
+      }
+      const appSearch = parseAppSearch(prompt);
+      if (appSearch) {
+        await runAppSearchRoute(appSearch, token, callbacks);
+        return;
+      }
+      const tap = parseTapCommand(prompt);
+      if (tap) {
+        await runTapRoute(tap, token, callbacks);
         return;
       }
       // "What did Amma say?" / "Reply to Amma: …" — straight from notifications.

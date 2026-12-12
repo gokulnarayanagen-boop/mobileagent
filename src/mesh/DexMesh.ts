@@ -21,6 +21,10 @@ export interface MeshNetworkInfo {
   deviceName: string;
   hostRunning: boolean;
   hostPort: number;
+  /** The address the host listens on; it goes stale when the Wi-Fi changes. */
+  hostIp?: string;
+  /** The router's address; on a hotspot, the phone sharing it. */
+  gateway?: string;
 }
 
 export interface MeshRequestResult {
@@ -35,10 +39,32 @@ export interface MeshHostRequestEvent {
   fromDevice: string;
 }
 
+/** A device paired with this one, sent each time it says it is here. */
+export interface MeshPeerSeenEvent {
+  deviceId: string;
+  deviceName: string;
+  address: string;
+  port: number;
+  control: boolean;
+  token: string;
+  gone: boolean;
+}
+
+/** A tablet paired with this phone. Its token is in the keystore. */
+export interface LinkedDevice {
+  id: string;
+  name: string;
+  /** Empty while it doesn't allow control. */
+  url: string;
+  control: boolean;
+}
+
 export type MeshOffloadMode = 'phone_only' | 'smart_auto' | 'always_phone' | 'off';
 
 export interface MeshSettings {
-  /** Phone acts as a Dex Mesh host (e.g. iQOO 15R). */
+  /** What the user calls this device; Android's own name when empty. */
+  deviceName?: string;
+  /** Phone acts as a Dex Mesh host. */
   hostEnabled: boolean;
   hostPort: number;
   hostPin: string;
@@ -47,6 +73,12 @@ export interface MeshSettings {
   pairedPeerUrl: string;
   pairedPeerHasIr?: boolean;
   offloadMode: MeshOffloadMode;
+  /** Random id this device uses with its paired phone. */
+  deviceId?: string;
+  /** This device lets the phone it is paired with control it. */
+  allowPeerControl?: boolean;
+  /** Devices that paired with this one. */
+  linkedDevices?: LinkedDevice[];
   /** Preferred default IR appliance brands saved locally. */
   defaultTvBrand?: string;
   defaultAcBrand?: string;
@@ -104,7 +136,7 @@ export function generateMeshToken(): string {
 }
 
 /**
- * Prompts that strictly need the user's primary phone (iQOO 15R) hardware/SIM/IR:
+ * Prompts that strictly need the user's primary phone hardware/SIM/IR:
  * SMS/OTP, phone calls, cellular hotspot, or IR blaster TV/AC control.
  */
 export function isPhoneOnlyPrompt(rawPrompt: string): boolean {
@@ -129,24 +161,26 @@ export function isPhoneOnlyPrompt(rawPrompt: string): boolean {
 }
 
 /**
- * Recognizes direct cross-device commands typed on the tablet or second device.
+ * Recognizes direct cross-device commands. `noun` is a regex source for what
+ * the other device is called.
  */
-export function parseMeshCommand(rawPrompt: string): MeshIntentKind | null {
-  const lower = rawPrompt.trim().toLowerCase();
-  if (!lower) return null;
+export function parseMeshCommand(rawPrompt: string, noun = 'phone'): MeshIntentKind | null {
+  const text = rawPrompt.trim();
+  if (!text) return null;
+  const re = (source: string) => new RegExp(source.replace(/@/g, () => `(?:my\\s+)?${noun}`), 'i');
 
-  if (/\bstop\s+(?:ringing|ring)\b/.test(lower) && /\bphone\b/.test(lower)) {
+  if (re('\\bstop\\s+(?:ringing|ring)\\b.*@(?!\\w)').test(text)) {
     return { kind: 'ring_peer', stop: true };
   }
-  if (/\b(?:ring|ping|find)\s+(?:my\s+)?phone\b/.test(lower)) {
+  if (re('\\b(?:ring|ping|find)\\s+@(?!\\w)').test(text)) {
     return { kind: 'ring_peer', stop: false };
   }
 
-  if (/\b(?:get|pull|fetch|paste|read)\s+(?:clipboard|copied\s+text)\s+from\s+(?:my\s+)?phone\b/.test(lower)) {
+  if (re('\\b(?:get|pull|fetch|paste|read)\\s+(?:clipboard|copied\\s+text)\\s+from\\s+@(?!\\w)').test(text)) {
     return { kind: 'pull_clipboard' };
   }
-  const pushClipMatch = rawPrompt.match(
-    /(?:send|push|copy)\s+(?:clipboard|["'](.+?)["']|(.+?))\s+to\s+(?:my\s+)?phone/i,
+  const pushClipMatch = text.match(
+    re('(?:send|push|copy)\\s+(?:clipboard|["\'](.+?)["\']|(.+?))\\s+to\\s+@(?!\\w)'),
   );
   if (pushClipMatch) {
     const inline = (pushClipMatch[1] || pushClipMatch[2] || '').trim();
@@ -154,28 +188,27 @@ export function parseMeshCommand(rawPrompt: string): MeshIntentKind | null {
     return { kind: 'push_clipboard', text: isGeneric || !inline ? undefined : inline };
   }
 
-  if (/\b(?:check|get|what(?:'s|\s+is))\s+(?:my\s+)?phone(?:'s)?\s+(?:battery|status)\b/.test(lower)) {
+  if (re("\\b(?:check|get|what(?:'s|\\s+is))\\s+@(?:'s)?\\s+(?:battery|status)\\b").test(text)) {
     return { kind: 'peer_status' };
   }
 
-  const hotspotMatch = lower.match(
-    /\b(?:turn|switch)\s+(on|off)\s+(?:my\s+)?phone(?:'s)?\s+hotspot\b|\b(?:turn|switch)\s+(?:my\s+)?phone(?:'s)?\s+hotspot\s+(on|off)\b|\b(?:turn|switch)\s+(on|off)\s+hotspot\s+on\s+(?:my\s+)?phone\b|\bhotspot\s+(on|off)\s+on\s+(?:my\s+)?phone\b/,
+  const hotspotMatch = text.match(
+    re(
+      "\\b(?:turn|switch)\\s+(on|off)\\s+@(?:'s)?\\s+hotspot\\b|\\b(?:turn|switch)\\s+@(?:'s)?\\s+hotspot\\s+(on|off)\\b|\\b(?:turn|switch)\\s+(on|off)\\s+hotspot\\s+on\\s+@(?!\\w)|\\bhotspot\\s+(on|off)\\s+on\\s+@(?!\\w)",
+    ),
   );
   if (hotspotMatch) {
-    const dir = (hotspotMatch[1] || hotspotMatch[2] || hotspotMatch[3] || hotspotMatch[4] || 'on') === 'on';
-    return { kind: 'peer_hotspot', enabled: dir };
+    const dir = hotspotMatch[1] || hotspotMatch[2] || hotspotMatch[3] || hotspotMatch[4] || 'on';
+    return { kind: 'peer_hotspot', enabled: dir.toLowerCase() === 'on' };
   }
 
-  if (/\b(?:get|pull|fetch|latest|last)\s+(?:the\s+)?otp\s+from\s+(?:my\s+)?phone\b/.test(lower)) {
+  if (re('\\b(?:get|pull|fetch|latest|last)\\s+(?:the\\s+)?otp\\s+from\\s+@(?!\\w)').test(text)) {
     return { kind: 'pull_otp' };
   }
 
-  const explicitPhoneMatch = rawPrompt.match(/^(?:on\s+(?:my\s+)?phone|ask\s+phone|phone)\s*[:,-]\s*(.+)$/i);
-  if (explicitPhoneMatch?.[1]) {
-    return { kind: 'forward_prompt', prompt: explicitPhoneMatch[1].trim() };
-  }
-
-  return null;
+  const explicitMatch = text.match(re(`^(?:on\\s+@|ask\\s+${noun}|${noun})\\s*[:,-]\\s*(.+)$`));
+  const inner = explicitMatch?.[1]?.trim();
+  return inner ? { kind: 'forward_prompt', prompt: inner } : null;
 }
 
 export const DexMesh = {
@@ -208,6 +241,20 @@ export const DexMesh = {
   async discoverPeers(timeoutMs = 3500): Promise<MeshPeer[]> {
     if (!native) return [];
     return native.discoverPeers(timeoutMs);
+  },
+
+  /**
+   * On a phone's hotspot the phone is the router, and searching by name often
+   * finds nothing there: ask that address directly. Null when it isn't Dex.
+   */
+  async findHotspotHost(port: number): Promise<MeshPeer | null> {
+    const { gateway } = await DexMesh.getLocalNetworkInfo();
+    if (!gateway) return null;
+    const url = `http://${gateway}:${port}`;
+    const res = await DexMesh.request(url, 'GET', '/ping').catch(() => null);
+    const found = res?.ok ? safeJson(res.body) : null;
+    if (!found?.ok) return null;
+    return { name: String(found.deviceName || 'Phone'), host: gateway, port, url };
   },
 
   async request(
@@ -311,7 +358,7 @@ export const DexMesh = {
     }
     return {
       ok: parsed?.ok !== false,
-      reply: String(parsed?.reply || res.body || 'Done on paired phone.'),
+      reply: String(parsed?.reply || res.body || 'Done on the other device.'),
     };
   },
 
@@ -326,9 +373,9 @@ export const DexMesh = {
     return () => sub.remove();
   },
 
-  subscribePeerPaired(cb: (ev: { deviceName: string }) => void): () => void {
+  subscribePeerSeen(cb: (ev: MeshPeerSeenEvent) => void): () => void {
     if (!emitter) return () => {};
-    const sub = emitter.addListener('DexMeshPeerPaired', cb);
+    const sub = emitter.addListener('DexMeshPeerSeen', cb);
     return () => sub.remove();
   },
 };

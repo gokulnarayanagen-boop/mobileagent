@@ -4,7 +4,7 @@ import java.util.Locale
 
 /**
  * Built-in Infrared (IR) remote protocol encoders and common consumer device
- * codes for Android's ConsumerIrManager (such as the iQOO 15R built-in IR blaster).
+ * codes for Android's ConsumerIrManager.
  *
  * Protocols produce microsecond alternating mark/space duration arrays passed
  * directly to `ConsumerIrManager.transmit(carrierFrequencyHz, patternUs)`.

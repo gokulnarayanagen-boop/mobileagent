@@ -112,6 +112,7 @@ function makeDeviceMock(
       label: 'WhatsApp',
       packageName: 'com.whatsapp',
     })),
+    openUrlInApp: jest.fn(async () => true),
     openUrl: jest.fn(async (url: string) => url),
     setAlarm: jest.fn(async () => true),
     setTimer: jest.fn(async () => true),
@@ -194,6 +195,7 @@ function makeDeviceMock(
       appName: 'Notes',
       text: 'Meeting at 4 PM\nBring charger',
     })),
+    pause: jest.fn(async () => undefined),
     getScreenElements: jest.fn(async () => ({
       appName: 'Notes',
       elements: [],
@@ -1505,6 +1507,48 @@ describe('AgentOrchestrator', () => {
         readSpy.callbacks,
       );
       expect((generate.mock.calls[0] as unknown[])[3]).toEqual({ maxTokens: 160 });
+    });
+
+    test('goes back to the app it opened and taps what was named', async () => {
+      const el = (index: number, label: string) => ({
+        index, label, className: 'View', centerX: 1, centerY: 1,
+        clickable: true, editable: false, scrollable: false,
+      });
+      let opens = 0;
+      let looks = 0;
+      const device = makeDeviceMock({
+        openApp: jest.fn(async () => {
+          opens += 1;
+          looks = 0;
+          return { label: 'Netflix', packageName: 'com.netflix' };
+        }),
+        // Dex in front: nothing to see. After reopening, it loads for a moment.
+        getScreenElements: jest.fn(async () => {
+          looks += 1;
+          return opens < 2 || looks < 3
+            ? { appName: '', elements: [] }
+            : { appName: 'Netflix', elements: [el(1, 'Amma'), el(2, 'Asha'), el(3, 'Buy a gift card')] };
+        }),
+      });
+      const llm: LlamaEngineInterface = {
+        loadModel: jest.fn(),
+        unloadModel: jest.fn(),
+        isLoaded: () => false,
+        getLoadedModelPath: () => null,
+        generate: jest.fn(),
+        stop: jest.fn(),
+      };
+      const orchestrator = createAgentOrchestrator({ llm, device });
+      const say = async (text: string) => {
+        const spy = makeCallbacks();
+        await orchestrator.runAgentTurn(text, [], makeContext(), { cancelled: false }, spy.callbacks);
+        return spy.deltas[spy.deltas.length - 1];
+      };
+      await say('Open Netflix');
+      expect(await say('click the asha profile')).toBe('Tapped **Asha** in **Netflix**.');
+      expect(device.performUiAction).toHaveBeenCalledWith('click', 2, undefined);
+      expect(await say('click gift card')).toContain("don't tap");
+      expect(device.performUiAction).toHaveBeenCalledTimes(1);
     });
 
     test('answers greetings and quick device actions directly without calling llm.generate even when a model is loaded', async () => {

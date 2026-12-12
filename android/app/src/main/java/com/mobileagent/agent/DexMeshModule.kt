@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Encrypted-token private-LAN mesh ("Dex Mesh") connecting multiple Android
- * devices owned by the user (e.g. iQOO 15R host + Samsung Galaxy Tab A9+ client)
+ * devices owned by the user
  * over local Wi-Fi using Android NsdManager (mDNS) and an embedded HTTP server.
  */
 class DexMeshModule(reactContext: ReactApplicationContext) :
@@ -123,6 +123,9 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
 
     @Volatile
     private var hostPort: Int = 0
+    /** The address the host listens on; empty when it listens on all. */
+    @Volatile
+    private var hostIp: String = ""
     @Volatile
     private var hostDeviceName: String = Build.MODEL
     @Volatile
@@ -169,15 +172,49 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
             .emit(name, payload)
     }
 
+    /** Whoever shares the Wi-Fi this device is on: the phone itself, on a hotspot. */
+    private fun wifiGateway(): String? {
+        return try {
+            val cm = reactApplicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return null
+            @Suppress("DEPRECATION")
+            cm.allNetworks
+                .filter { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
+                .firstNotNullOfOrNull { net ->
+                    cm.getLinkProperties(net)?.routes
+                        ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                        ?.gateway?.hostAddress
+                        ?.takeIf { isPrivateLanHost(it) }
+                }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The name set in Android's About phone, or the model when there is none. */
+    private fun androidDeviceName(): String {
+        val named = try {
+            android.provider.Settings.Global.getString(
+                reactApplicationContext.contentResolver,
+                android.provider.Settings.Global.DEVICE_NAME,
+            )
+        } catch (_: Exception) {
+            null
+        }
+        return named?.trim()?.ifEmpty { null } ?: Build.MODEL ?: "Android"
+    }
+
     @ReactMethod
     fun getLocalNetworkInfo(promise: Promise) {
         try {
             val ip = getLocalIpv4Address()
             promise.resolve(Arguments.createMap().apply {
                 putString("ip", ip ?: "")
-                putString("deviceName", Build.MODEL ?: "Android")
+                putString("deviceName", androidDeviceName())
+                putString("gateway", wifiGateway() ?: "")
                 putBoolean("hostRunning", serverRunning.get())
                 putInt("hostPort", hostPort)
+                putString("hostIp", hostIp)
             })
         } catch (e: Exception) {
             promise.reject("MESH_INFO_ERROR", e.message, e)
@@ -208,6 +245,7 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
             val boundPort = socket.localPort
             serverSocket = socket
             hostPort = boundPort
+            hostIp = lanIp.orEmpty()
             hostDeviceName = cleanName
             hostPin = cleanPin
             hostToken = cleanToken
@@ -360,6 +398,21 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
 
         Thread {
             try {
+                if (normalizedUrl.startsWith("http://", ignoreCase = true)) {
+                    val sends = upperMethod == "POST" || upperMethod == "PUT"
+                    val (status, text) = lanRequest(
+                        URI(fullUrl),
+                        if (sends) upperMethod else "GET",
+                        if (sends) (bodyJson ?: "{}") else null,
+                        token?.trim()?.takeIf { it.isNotEmpty() },
+                    )
+                    promise.resolve(Arguments.createMap().apply {
+                        putInt("status", status)
+                        putBoolean("ok", status in 200..299)
+                        putString("body", text)
+                    })
+                    return@Thread
+                }
                 val builder = Request.Builder().url(fullUrl)
                 if (!token.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer ${token.trim()}")
@@ -384,6 +437,57 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         }.start()
     }
 
+    /**
+     * A request to the paired device. Release builds allow only encrypted web
+     * requests, and that stays so: this talks straight to the device, and only
+     * to an address on the home network or hotspot.
+     */
+    private fun lanRequest(uri: URI, method: String, body: String?, token: String?): Pair<Int, String> {
+        val host = uri.host ?: throw IllegalArgumentException("Bad address")
+        val address = java.net.InetAddress.getByName(host.trim('[', ']'))
+        if (!address.isSiteLocalAddress && !address.isLinkLocalAddress && !address.isLoopbackAddress) {
+            throw SecurityException("Only devices on your own network are allowed.")
+        }
+        val port = if (uri.port > 0) uri.port else 80
+        Socket().use { sock ->
+            sock.connect(java.net.InetSocketAddress(address, port), 5_000)
+            // The other device may be writing an answer with its model.
+            sock.soTimeout = (PROMPT_TIMEOUT_SEC.toInt() + 10) * 1000
+            val payload = body?.toByteArray(StandardCharsets.UTF_8)
+            val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
+            val head = buildString {
+                append("$method $path HTTP/1.1\r\n")
+                append("Host: $host:$port\r\n")
+                if (token != null) append("Authorization: Bearer ${token.filter { it.code in 33..126 }}\r\n")
+                if (payload != null) {
+                    append("Content-Type: application/json; charset=utf-8\r\n")
+                    append("Content-Length: ${payload.size}\r\n")
+                }
+                append("Connection: close\r\n\r\n")
+            }
+            val out = sock.getOutputStream()
+            out.write(head.toByteArray(StandardCharsets.US_ASCII))
+            if (payload != null) out.write(payload)
+            out.flush()
+
+            // Dex's host always closes after one answer.
+            val input = sock.getInputStream()
+            val got = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                got.write(buf, 0, n)
+                if (got.size() > MAX_BODY_BYTES * 4) throw java.io.IOException("Answer too large")
+            }
+            val raw = got.toString("UTF-8")
+            val split = raw.indexOf("\r\n\r\n")
+            val status = raw.lineSequence().firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull()
+            if (split < 0 || status == null) throw java.io.IOException("The other device did not answer properly.")
+            return status to raw.substring(split + 4)
+        }
+    }
+
     @ReactMethod
     fun resolveHostRequest(requestId: String, responseJson: String, promise: Promise) {
         try {
@@ -400,6 +504,7 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         hostPin = ""
         hostToken = ""
         hostPort = 0
+        hostIp = ""
 
         try {
             serverSocket?.close()
@@ -503,7 +608,8 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
                     rawReq.method,
                     rawReq.path,
                     rawReq.headers,
-                    rawReq.body
+                    rawReq.body,
+                    remote?.hostAddress.orEmpty()
                 )
                 val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
                 val header = buildString {
@@ -582,7 +688,8 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         method: String,
         path: String,
         headers: Map<String, String>,
-        body: String
+        body: String,
+        remoteAddress: String
     ): Triple<Int, String, String> {
         val hasIr = try {
             val ir = reactApplicationContext.getSystemService(Context.CONSUMER_IR_SERVICE) as? ConsumerIrManager
@@ -643,6 +750,21 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         }
 
         return when {
+            // A paired device saying it is here, and whether we may control it.
+            // Its address comes from the connection, never from what it claims.
+            method == "POST" && path == "/peer" -> {
+                val req = try { JSONObject(body) } catch (_: Exception) { JSONObject() }
+                emitEvent("DexMeshPeerSeen", Arguments.createMap().apply {
+                    putString("deviceId", req.optString("deviceId", ""))
+                    putString("deviceName", req.optString("deviceName", ""))
+                    putString("address", remoteAddress)
+                    putInt("port", req.optInt("port", 0))
+                    putBoolean("control", req.optBoolean("control", false))
+                    putString("token", req.optString("token", ""))
+                    putBoolean("gone", req.optBoolean("gone", false))
+                })
+                Triple(200, "OK", JSONObject().put("ok", true).toString())
+            }
             method == "GET" && path == "/status" -> {
                 val json = buildHostStatusJson(hasIr).toString()
                 Triple(200, "OK", json)
@@ -792,26 +914,43 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /**
+     * This device's address on the Wi-Fi it joined or the hotspot it shares.
+     * Mobile data also hands out private 10.x addresses: never those, nothing
+     * at home can reach them and the host must not listen there.
+     */
     private fun getLocalIpv4Address(): String? {
         return try {
             val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
-            var fallback: String? = null
+            var best: String? = null
+            var bestRank = Int.MAX_VALUE
             for (intf in interfaces) {
                 if (!intf.isUp || intf.isLoopback) continue
-                val addrs = intf.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        val ip = addr.hostAddress ?: continue
-                        if (!isPrivateLanHost(ip)) continue
-                        if (intf.name.startsWith("wlan", ignoreCase = true)) return ip
-                        if (fallback == null) fallback = ip
+                val rank = lanRank(intf.name) ?: continue
+                for (addr in intf.inetAddresses) {
+                    if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                    val ip = addr.hostAddress ?: continue
+                    if (isPrivateLanHost(ip) && rank < bestRank) {
+                        best = ip
+                        bestRank = rank
                     }
                 }
             }
-            fallback
+            best
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /** Lower is better; null for mobile data, VPN and other non-home links. */
+    private fun lanRank(name: String): Int? {
+        val n = name.lowercase()
+        return when {
+            listOf("rmnet", "r_rmnet", "ccmni", "pdp", "ppp", "wwan", "tun", "tap", "clat", "v4-", "ipsec", "dummy")
+                .any { n.startsWith(it) } -> null
+            n.startsWith("wlan") -> 0
+            listOf("ap", "swlan", "softap", "wifi_br", "br").any { n.startsWith(it) } -> 1
+            else -> 2
         }
     }
 }

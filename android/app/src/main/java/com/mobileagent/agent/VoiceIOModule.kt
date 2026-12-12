@@ -62,6 +62,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         private val COMMAND_WORDS = listOf(
             "Dex", "to-do list", "add to my list", "remind me", "reminder", "WhatsApp",
             "torch", "hotspot", "brightness", "expenses", "unread messages", "OTP",
+            "on my tablet", "my tab", "ring my tablet",
         )
         private const val FRAME_MS = 50
         private val INDIAN_LANGS = setOf("hi", "ta", "te", "kn", "ml", "mr", "bn", "gu")
@@ -567,6 +568,17 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** Installed app names, from JS. Only ever given to the on-device recognizer. */
+    @Volatile
+    private var listenWords: List<String> = emptyList()
+
+    @ReactMethod
+    fun setListenWords(words: com.facebook.react.bridge.ReadableArray, promise: Promise) {
+        listenWords = (0 until words.size()).mapNotNull { words.getString(it)?.trim() }
+            .filter { it.length in 2..40 }
+        promise.resolve(true)
+    }
+
     private fun startOnDeviceRecognizerInternal(
         tag: String,
         myId: Int,
@@ -661,7 +673,12 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                 }
                 recognizer = null
                 abandonAudioFocus()
-                emitType("stt_final") { putString("text", text) }
+                emitType("stt_final") {
+                    putString("text", text)
+                    putArray("guesses", Arguments.createArray().apply {
+                        list?.take(5)?.forEach { pushString(it) }
+                    })
+                }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
@@ -677,13 +694,14 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
             if (Build.VERSION.SDK_INT >= 33) {
-                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(COMMAND_WORDS))
+                putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(COMMAND_WORDS + listenWords))
             }
         }
         r.startListening(intent)

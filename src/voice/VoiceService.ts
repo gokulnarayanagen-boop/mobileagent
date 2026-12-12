@@ -13,6 +13,7 @@ import {
   VoiceIO,
   type VoiceIOEvent,
 } from '../native/NativeBridges';
+import { chooseHeard } from '../agent/AppNames';
 import type { VoiceEngineId, VoiceSettings } from '../types/ui';
 import { markdownToSpeech, splitThinking } from '../ui/markdown/parse';
 
@@ -628,6 +629,23 @@ function startWhisperSession(
   return { finish, cancel };
 }
 
+let appLabels: string[] = [];
+let appLabelsAt = 0;
+/** Teaches the recognizer the names of the apps here, so "Brave" isn't "brae". */
+function learnAppNames(): void {
+  if (Date.now() - appLabelsAt < 10 * 60000) return;
+  appLabelsAt = Date.now();
+  Promise.resolve()
+    .then(() => DeviceAgent.listInstalledApps())
+    .then(apps => {
+      appLabels = apps.map(a => a.label);
+      return VoiceIO.setListenWords(appLabels.slice(0, 150));
+    })
+    .catch(() => {
+      appLabelsAt = 0;
+    });
+}
+
 function startSystemSession(
   settings: VoiceSettings,
   cb: ListenCallbacks,
@@ -637,6 +655,7 @@ function startSystemSession(
   let ended = false;
   let finishing = false;
   let lastText = '';
+  learnAppNames();
   // The phone's recognizer stops at every pause. A long note starts it again
   // and joins the pieces until the user taps done.
   const openedAt = Date.now();
@@ -711,7 +730,9 @@ function startSystemSession(
         break;
       case 'stt_final':
         if (keepGoing(ev.text || lastText)) break;
-        if (ev.text && !(opts.longNote && !finishing)) lastText = ev.text;
+        if (ev.text && !(opts.longNote && !finishing)) {
+          lastText = chooseHeard(ev.guesses?.length ? ev.guesses : [ev.text], appLabels);
+        }
         cleanup();
         cb.onState?.('idle');
         if (heard()) {

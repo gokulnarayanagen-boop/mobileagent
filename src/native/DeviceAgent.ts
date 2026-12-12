@@ -368,6 +368,10 @@ export const DeviceAgent = {
     return requireNative().openApp(query);
   },
 
+  async openUrlInApp(url: string, packageName: string): Promise<boolean> {
+    return requireNative().openUrlInApp(url, packageName);
+  },
+
   async openUrl(url: string): Promise<string> {
     return requireNative().openUrl(url);
   },
@@ -515,6 +519,11 @@ export const DeviceAgent = {
     elements: UiElementInfo[];
   }> {
     return requireNative().getScreenElements();
+  },
+
+  /** Works behind another app too, where setTimeout stops. */
+  async pause(ms: number): Promise<void> {
+    if (native?.pause) await native.pause(ms);
   },
 
   async performUiAction(

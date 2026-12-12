@@ -122,7 +122,7 @@ export const PersonalizationSheet: React.FC<PersonalizationSheetProps> = ({
       ],
     );
 
-  const initial = (preferences.displayName.trim()[0] ?? 'M').toUpperCase();
+  const initial = (preferences.displayName.trim()[0] ?? 'D').toUpperCase();
 
   return (
     <BottomSheet

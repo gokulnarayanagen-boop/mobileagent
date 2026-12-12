@@ -1164,10 +1164,15 @@ class AgentAccessibilityService : AccessibilityService() {
             val isInteresting =
                 node.isVisibleToUser && (node.isClickable || node.isEditable || node.isScrollable)
             if (isInteresting) {
-                val label = node.text?.toString()?.trim()
-                    ?.ifEmpty { node.contentDescription?.toString()?.trim() }
+                val label = node.text?.toString()?.trim().orEmpty()
+                    .ifEmpty { node.contentDescription?.toString()?.trim() }
                     ?.ifEmpty { node.hintText?.toString()?.trim() }
                     .orEmpty()
+                    // A picture or row whose name is written inside it, such
+                    // as a profile tile.
+                    .ifEmpty {
+                        if (node.isClickable) collectTextLeaves(node, 3).joinToString(", ").take(80) else ""
+                    }
                 if (label.isNotEmpty() || node.isEditable) {
                     val rect = Rect()
                     node.getBoundsInScreen(rect)
@@ -1204,6 +1209,14 @@ class AgentAccessibilityService : AccessibilityService() {
             "back" -> Pair(performGlobalAction(GLOBAL_ACTION_BACK), "Pressed Back")
             "home" -> Pair(performGlobalAction(GLOBAL_ACTION_HOME), "Went Home")
             "recents" -> Pair(performGlobalAction(GLOBAL_ACTION_RECENTS), "Opened Recents")
+            "lock" -> Pair(
+                android.os.Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN),
+                "Locked the screen"
+            )
+            "screenshot" -> Pair(
+                android.os.Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT),
+                "Took a screenshot"
+            )
             "scroll_down" -> performScroll(forward = true)
             "scroll_up" -> performScroll(forward = false)
             "click" -> performClickByIndex(elementIndex)
