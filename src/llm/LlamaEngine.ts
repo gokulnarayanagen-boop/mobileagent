@@ -58,6 +58,8 @@ export interface LlamaEngineInterface {
   ): Promise<void>;
   unloadModel(): Promise<void>;
   isLoaded(): boolean;
+  /** True when this model is already loaded (or finishes loading now). */
+  reuse?(modelPath: string, config: RuntimeConfig, opts?: LoadOptions): Promise<boolean>;
   /** True when the loaded model can look at photos. */
   supportsImages?(): boolean;
   getLoadedModelPath(): string | null;
@@ -143,6 +145,25 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   private speedListeners = new Set<(s: SpeedSample) => void>();
   private busy = false;
   private warming: Promise<void> | null = null;
+  private loadedKey: string | null = null;
+  private stops = 0;
+  private loading: { key: string; promise: Promise<void> } | null = null;
+
+  /** What can't change without loading again (threads are left out on purpose). */
+  private keyFor(modelPath: string, config: RuntimeConfig, opts?: LoadOptions): string {
+    return [modelPath, config.contextLength, !!config.gpuOffload, opts?.mmprojPath ?? ''].join('|');
+  }
+
+  /**
+   * Closing Dex with Back keeps its process and this model alive, but the
+   * screen starts over and asks for the model again. True when it is already
+   * here (or on its way), so nothing needs loading.
+   */
+  async reuse(modelPath: string, config: RuntimeConfig, opts?: LoadOptions): Promise<boolean> {
+    const key = this.keyFor(modelPath, config, opts);
+    if (this.loading?.key === key) await this.loading.promise.catch(() => undefined);
+    return this.context !== null && this.loadedKey === key;
+  }
 
   warmUp(messages: LlamaMessage[]): Promise<void> {
     const ctx = this.context;
@@ -174,6 +195,24 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   }
 
   async loadModel(
+    modelPath: string,
+    config: RuntimeConfig,
+    onProgress?: (progress: number) => void,
+    opts?: LoadOptions,
+  ): Promise<void> {
+    const key = this.keyFor(modelPath, config, opts);
+    const promise = this.loadFresh(modelPath, config, onProgress, opts);
+    const mine = { key, promise };
+    this.loading = mine;
+    try {
+      await promise;
+      this.loadedKey = key;
+    } finally {
+      if (this.loading === mine) this.loading = null;
+    }
+  }
+
+  private async loadFresh(
     modelPath: string,
     config: RuntimeConfig,
     onProgress?: (progress: number) => void,
@@ -296,6 +335,7 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     const ctx = this.context;
     this.context = null;
     this.loadedPath = null;
+    this.loadedKey = null;
     this.vision = false;
     if (ctx) {
       try {
@@ -327,7 +367,12 @@ class LocalLlamaEngine implements LlamaEngineInterface {
       throw new Error('The model is being tested; try again in a minute.');
     }
     // Still reading the instructions from load: let it finish, it's the head start.
-    if (this.warming) await this.warming;
+    if (this.warming) {
+      const stops = this.stops;
+      await this.warming;
+      // Stop was tapped while waiting: don't start a reply nobody wants.
+      if (stops !== this.stops) return { text: '', content: '', nativeToolCalls: [] };
+    }
     if (!this.context) {
       throw new Error('No local model loaded.');
     }
@@ -394,6 +439,7 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   }
 
   async stop(): Promise<void> {
+    this.stops += 1;
     if (!this.context) return;
     try {
       await this.context.stopCompletion();

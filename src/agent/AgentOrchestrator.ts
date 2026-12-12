@@ -46,6 +46,7 @@ import {
 } from '../mesh/DexMesh';
 import {
   buildSystemPrompt,
+  toolNote,
   parseToolCalls,
   requiresApproval,
   TOOL_SPECS,
@@ -263,6 +264,11 @@ export function nextAgentId(prefix: string): string {
 }
 
 function stripRawTagsForStreaming(text: string): string {
+  // An action written without its tags: never show (or read out) the code.
+  const start = text.trimStart();
+  if (/^\{\s*(?:"|$)/.test(start)) return '';
+  const call = start.match(/^([a-z]+(?:_[a-z]+)+)\s*[({]/);
+  if (call && TOOL_SPECS[call[1]]) return '';
   return text
     .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, '')
     .replace(/<a2ui>[\s\S]*?(?:<\/a2ui>|$)/gi, '')
@@ -2824,11 +2830,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // Only the tools this request can need: a far shorter prompt, so the
     // model answers sooner and picks the right tool more often.
     const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
-    const pickedTools = selectTools(prompt, previousUser, {
-      memory: !!ctx.preferences.memoryEnabled && !ctx.temporary,
-      available: name => !!TOOL_SPECS[name],
-    });
-    const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary, undefined, pickedTools);
+    const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary);
     const blocked = blockedTools(ctx.preferences, !!ctx.temporary);
     let userContent = extra.extraContext ? `${prompt}\n\n[${extra.extraContext}]` : prompt;
     if (extra.attachmentText) {
@@ -2906,14 +2908,14 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       });
     }
 
+    const start = chatStart(ctx.preferences, !!ctx.temporary, plan.window, summaryText);
+    // Facts already gathered: the model only has to word the answer.
+    if (!extra.extraContext) {
+      userContent = start.withTools(userContent, prompt, previousUser);
+    }
+
     const messages: LlamaMessage[] = mergeSameRole([
-      {
-        role: 'system',
-        content: summaryText
-          ? `${systemPrompt}\n\nEarlier in this chat (summary):\n${summaryText}`
-          : systemPrompt,
-      },
-      ...plan.window,
+      ...start.messages,
       {
         role: 'user',
         content: userContent,
@@ -4131,13 +4133,74 @@ export function chatSystemPrompt(
   preferences: UserPreferences,
   temporary = false,
   nowIso?: string,
-  /** Tools picked for this request (see selectTools); all when left out. */
-  only?: string[],
 ): string {
   return buildSystemPrompt(preferences, nowIso, {
     exclude: Array.from(blockedTools(preferences, temporary)),
-    only,
+    toolsInMessages: true,
   });
+}
+
+/**
+ * Everything before the new question: the instructions and the chat so far.
+ * Each question carries only the tools not listed earlier. Built from the chat
+ * alone, so it comes out the same every time and the model keeps it in memory.
+ */
+function chatStart(
+  preferences: UserPreferences,
+  temporary: boolean,
+  window: LlamaMessage[],
+  summaryText: string | null,
+): {
+  messages: LlamaMessage[];
+  withTools: (content: string, question: string, previous: string | null) => string;
+} {
+  const blocked = blockedTools(preferences, temporary);
+  const listed = new Set<string>();
+  const withTools = (content: string, question: string, previous: string | null) => {
+    const fresh = selectTools(question, previous, {
+      memory: !!preferences.memoryEnabled && !temporary,
+      available: name => !!TOOL_SPECS[name] && !blocked.has(name),
+    }).filter(t => !listed.has(t));
+    fresh.forEach(t => listed.add(t));
+    return toolNote(fresh) + content;
+  };
+  const system = chatSystemPrompt(preferences, temporary);
+  const messages: LlamaMessage[] = [
+    {
+      role: 'system',
+      content: summaryText
+        ? `${system}\n\nEarlier in this chat (summary):\n${summaryText}`
+        : system,
+    },
+    ...window.map(m =>
+      m.role === 'user' ? { ...m, content: withTools(m.content, m.content, null) } : m,
+    ),
+  ];
+  return { messages, withTools };
+}
+
+/**
+ * What the model can read before the user has finished asking (see warmUp).
+ * Null when the chat is about to be summarized, as it will change anyway.
+ */
+export function chatWarmUp(
+  preferences: UserPreferences,
+  temporary: boolean,
+  history: ChatMessage[],
+  summary: ChatSummary | null | undefined,
+  contextLength: number,
+): LlamaMessage[] | null {
+  const room =
+    contextLength -
+    REPLY_TOKENS -
+    Math.min(700, Math.round(contextLength * 0.12)) -
+    estimateTokens(chatSystemPrompt(preferences, temporary)) -
+    60;
+  const plan = planContext(history, Math.max(0, room), summary);
+  if (plan.toSummarize.length > 0) return null;
+  return mergeSameRole(
+    chatStart(preferences, temporary, plan.window, plan.summary?.text ?? null).messages,
+  );
 }
 
 /** Memory tools only when memory is on; nothing about other chats in a temporary one. */

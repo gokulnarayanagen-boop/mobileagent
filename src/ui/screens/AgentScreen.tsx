@@ -53,6 +53,7 @@ import { applyA2UIMessages, setByPointer } from '../../a2ui/engine';
 import type { A2UISurface, A2UIUserAction } from '../../a2ui/types';
 import {
   type AgentCancelToken,
+  chatWarmUp,
   handleAgentA2UIAction,
   nextAgentId,
   runAgentTurn,
@@ -1272,6 +1273,19 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       }
     : null;
 
+  /** The user is about to ask: let the model read this chat meanwhile. */
+  const readChatEarly = () => {
+    if (isBusy || isEmpty || !llamaEngine.isLoaded()) return;
+    const start = chatWarmUp(
+      session.temporary ? { ...preferences, memoryEnabled: false } : preferences,
+      !!session.temporary,
+      session.messages,
+      session.contextSummary,
+      runtimeConfig.contextLength,
+    );
+    if (start) llamaEngine.warmUp?.(start);
+  };
+
   /** Voice mode: "yes" / "no" answers the last card; anything else is a question. */
   const handleVoicePrompt = (prompt: string): boolean => {
     if (isBusy || readingLabel) return false;
@@ -2010,7 +2024,10 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               style={styles.input}
               value={inputText}
               onChangeText={setInputText}
-              onFocus={() => setInputFocused(true)}
+              onFocus={() => {
+                setInputFocused(true);
+                readChatEarly();
+              }}
               onBlur={() => setInputFocused(false)}
               placeholder={
                 isEmpty ? 'Ask Dex anything…' : 'Reply or ask a follow-up…'
@@ -2066,6 +2083,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                   setIsDictating(false);
                   setVoiceTurnId(null);
                   setVoiceOpen(true);
+                  readChatEarly();
                 }}>
                 <AudioLines
                   size={19}

@@ -872,10 +872,55 @@ export function speechErrorText(code: number | undefined): string {
   return speechErrorInfo(code).message;
 }
 
+/** "9876543210" → "9 8 7 6 5, 4 3 2 1 0": one digit at a time, with a short pause between groups. */
+function digitsAloud(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  const plus = raw.trim().startsWith('+');
+  const groups: string[] = [];
+  let rest = digits;
+  if (digits.length > 10) {
+    // The country code (or leading 0) first, then the ten digits.
+    groups.push(digits.slice(0, digits.length - 10));
+    rest = digits.slice(-10);
+  }
+  if (rest.length === 10) groups.push(rest.slice(0, 5), rest.slice(5));
+  else groups.push(rest);
+  return (plus ? 'plus ' : '') + groups.map(g => g.split('').join(' ')).join(', ');
+}
+
+const PHONE_NUMBER_RE = new RegExp(
+  [
+    '\\+\\d(?:[ -]?\\d){7,14}', // +91 98765 43210
+    '\\d{10,15}', // 9876543210
+    '\\d{5}[ -]\\d{5}', // 98765 43210
+    '1[89]00[ -]\\d{3}[ -]\\d{3,4}', // 1800 425 3800
+    '\\d{3}[ -]\\d{3}[ -]\\d{4}', // 987-654-3210
+    '0\\d{2,4}[ -]\\d{6,8}', // 040 23456789
+  ].join('|'),
+  'g',
+);
+const CODE_RE = /\b(OTP|code|PIN|passcode|pincode)\b([^\d\n.]{0,25})(\d{4,8})\b(?![.,]\d)/gi;
+
+/** Phone numbers and codes are read digit by digit, never as "nine billion…". Amounts are left alone. */
+export function numbersAloud(text: string): string {
+  return text
+    .replace(PHONE_NUMBER_RE, (match: string, offset: number, all: string) => {
+      const before = all.slice(Math.max(0, offset - 6), offset);
+      const after = all.slice(offset + match.length, offset + match.length + 2);
+      const partOfNumber = /[\d.,]$/.test(before) && /\d[.,]?$/.test(before);
+      if (partOfNumber || /^(?:\d|[.,]\d)/.test(after)) return match;
+      if (/(?:[₹$€£]|\bRs\.?|\bINR|\bUSD)\s*$/i.test(before)) return match;
+      return digitsAloud(match);
+    })
+    .replace(CODE_RE, (match: string, word: string, gap: string, code: string) =>
+      /[₹$€£]|\bRs\b|\bINR\b/i.test(gap) ? match : `${word}${gap}${code.split('').join(' ')}`,
+    );
+}
+
 /** Removes markdown, emoji and symbols that sound bad when read aloud. */
 export function speakableText(text: string): string {
   // Drops thinking notes, code, links and Markdown symbols first.
-  return markdownToSpeech(text)
+  const clean = markdownToSpeech(text)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/[*_`#>|~]/g, '')
     .replace(/\[(.*?)\]\((.*?)\)/g, '$1')
@@ -883,6 +928,7 @@ export function speakableText(text: string): string {
     .replace(/\s*[•·]\s*/g, ', ')
     .replace(/\s+/g, ' ')
     .trim();
+  return numbersAloud(clean);
 }
 
 const STREAM_ABBREV_RE =

@@ -570,7 +570,10 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
   const statusLabel = listening
     ? 'Listening…'
     : phase === 'transcribing'
-      ? 'Writing it down…'
+      ? // One step to the user: turning speech into text is part of thinking.
+        voiceSettings.sendOnPause
+        ? 'Thinking…'
+        : 'One moment…'
       : phase === 'thinking'
         ? 'Thinking…'
         : phase === 'review'

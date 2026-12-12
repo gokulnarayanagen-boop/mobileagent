@@ -176,6 +176,20 @@ describe('ToolRegistry', () => {
     expect(cleanText).toBe('');
   });
 
+  test('a call without its tags is run, not shown', () => {
+    const calls = (t: string) => parseToolCalls(t).calls;
+    expect(calls('{"name":"set_brightness","arguments":{"percent":30}}')).toEqual([
+      { name: 'set_brightness', arguments: { percent: 30 } },
+    ]);
+    expect(calls('<tool_call>{"name":"get_device_status"}')).toEqual([{ name: 'get_device_status', arguments: {} }]);
+    expect(calls('get_clipboard()')).toEqual([{ name: 'get_clipboard', arguments: {} }]);
+    expect(calls('search_contacts(Ravi, 5)')).toEqual([
+      { name: 'search_contacts', arguments: { query: 'Ravi', limit: 5 } },
+    ]);
+    expect(calls('print(hello)')).toEqual([]);
+    expect(parseToolCalls('{"city": "Paris"}')).toEqual({ cleanText: '{"city": "Paris"}', calls: [] });
+  });
+
   test('ordinary text with braces is left alone', () => {
     const { cleanText, calls } = parseToolCalls('Use settings{"a": 1} in config.');
     expect(calls).toEqual([]);

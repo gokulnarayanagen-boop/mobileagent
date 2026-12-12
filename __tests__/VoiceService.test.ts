@@ -93,6 +93,7 @@ import {
   speechErrorText,
   startListening,
   joinSpoken,
+  speakableText,
   retryLanguage,
   whisperLanguage,
 } from '../src/voice/VoiceService';
@@ -153,6 +154,18 @@ describe('VoiceService', () => {
       expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: true })).toBe('auto');
       expect(whisperLanguage({ ...base, language: 'hi-IN', mixedLanguages: false })).toBe('hi');
     });
+  });
+
+  test('phone numbers and codes are read digit by digit, amounts are not', () => {
+    const num = '9 8 7 6 5, 4 3 2 1 0';
+    expect(speakableText('📞 Calling Amma (9876543210).')).toBe(`Calling Amma (${num}).`);
+    expect(speakableText('Call **98765 43210**?')).toBe(`Call ${num}?`);
+    expect(speakableText('Call +91 98765 43210? Tap Call Now.')).toBe(`Call plus 9 1, ${num}? Tap Call Now.`);
+    expect(speakableText('Call +919876543210?')).toBe(`Call plus 9 1, ${num}?`);
+    expect(speakableText('Your OTP is 482913.')).toBe('Your OTP is 4 8 2 9 1 3.');
+    expect(speakableText('You spent ₹12,34,567 this month.')).toBe('You spent ₹12,34,567 this month.');
+    expect(speakableText('Revenue was Rs 98765432100.')).toBe('Revenue was Rs 98765432100.');
+    expect(speakableText('Sensex is at 81234.56 on 2026-12-12.')).toBe('Sensex is at 81234.56 on 2026-12-12.');
   });
 
   test('a pause in the middle of a sentence does not split it', () => {

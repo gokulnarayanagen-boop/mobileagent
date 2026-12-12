@@ -809,6 +809,16 @@ function compactToolLine(t: ToolSpec): string {
   return `- ${t.name}(${keys}): ${desc}`;
 }
 
+/**
+ * The tools a message may use, put with that message instead of in the
+ * instructions, so the instructions and the chat so far stay exactly the same
+ * from turn to turn and the model doesn't have to read them again.
+ */
+export function toolNote(names: string[]): string {
+  const lines = names.filter(n => TOOL_SPECS[n]).map(n => compactToolLine(TOOL_SPECS[n]));
+  return lines.length ? `[Tools you can call now:\n${lines.join('\n')}]\n\n` : '';
+}
+
 export function buildSystemPrompt(
   preferences: UserPreferences,
   nowIso: string = new Date().toISOString(),
@@ -816,6 +826,8 @@ export function buildSystemPrompt(
     exclude?: string[];
     /** Only these tools (picked for the request); [] = plain chat, no tools. */
     only?: string[];
+    /** Tools are listed in the messages (see toolNote): only say how to call one. */
+    toolsInMessages?: boolean;
   } = {},
 ): string {
   const excluded = new Set(opts.exclude ?? []);
@@ -862,7 +874,13 @@ export function buildSystemPrompt(
   // Order matters for KV-cache reuse: what never changes first (who Dex is,
   // style, the user's own instructions and memories), then the tools picked
   // for this request (they change), then the date. No tools = plain chat.
-  const toolSection = toolLines
+  const toolSection = opts.toolsInMessages
+    ? [
+        `\nMessages may list phone tools. To use one, reply only with:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
+        'Tools listed earlier in the chat still work. Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools. If no listed tool fits, just answer.',
+        excluded.has('search_past_chats') ? '' : 'Call search_past_chats if the user references an earlier chat.',
+      ]
+    : toolLines
     ? [
         `\nCall a tool via:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
         `Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools.\nAvailable tools:\n${toolLines}`,
@@ -977,8 +995,58 @@ export function parseToolCalls(
     }
   }
 
+  // …or with no tags at all, or only the opening one.
+  if (calls.length === 0) {
+    const whole = untaggedCall(cleanText);
+    if (whole) {
+      calls.push(whole);
+      cleanText = '';
+    }
+  }
+
   return {
     cleanText: cleanText.replace(/\n{3,}/g, '\n\n').trim(),
     calls,
   };
+}
+
+/** A reply that is nothing but a call: {"name": …} or get_clipboard() or search_contacts(Ravi, 5). */
+function untaggedCall(text: string): ParsedToolCall | null {
+  const t = text.replace(/<\/?tool_call>/gi, '').trim();
+  if (t.startsWith('{')) {
+    const end = t.lastIndexOf('}');
+    // Small models drop the last brace now and then.
+    for (const json of [t.slice(0, end + 1), `${t}}`]) {
+      try {
+        const parsed = JSON.parse(json) as { name?: string; arguments?: Record<string, unknown> };
+        if (parsed.name && TOOL_SPECS[parsed.name]) {
+          return { name: parsed.name, arguments: parsed.arguments ?? {} };
+        }
+      } catch {
+        // Try the next reading.
+      }
+    }
+    return null;
+  }
+  const m = t.match(/^([a-z_]{3,40})\(([^()\n]*)\)[.;]?$/);
+  const spec = m ? TOOL_SPECS[m[1]] : undefined;
+  if (!m || !spec) return null;
+  let keys: string[] = [];
+  try {
+    keys = Object.keys(JSON.parse(spec.parametersHint) as Record<string, unknown>);
+  } catch {
+    keys = [];
+  }
+  const parts = m[2].trim() ? m[2].split(',').map(x => x.trim()) : [];
+  if (parts.length > keys.length) return null;
+  const args: Record<string, unknown> = {};
+  for (let i = 0; i < parts.length; i += 1) {
+    const named = parts[i].match(/^(\w+)\s*[=:]\s*(.+)$/);
+    const key = named && keys.includes(named[1]) ? named[1] : keys[i];
+    const raw = named && keys.includes(named[1]) ? named[2] : parts[i];
+    if (/^(?:true|false)$/i.test(raw)) args[key] = /^true$/i.test(raw);
+    else if (/^-?\d{1,9}(?:\.\d+)?$/.test(raw)) args[key] = Number(raw);
+    else args[key] = raw.replace(/^["']|["']$/g, '');
+  }
+  return { name: m[1], arguments: args };
 }

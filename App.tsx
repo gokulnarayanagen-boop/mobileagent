@@ -14,7 +14,7 @@ import {
 } from 'react-native-safe-area-context';
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
-import { chatSystemPrompt, runAgentTurn } from './src/agent/AgentOrchestrator';
+import { chatSystemPrompt, chatWarmUp, runAgentTurn } from './src/agent/AgentOrchestrator';
 import { DexMesh, generateMeshToken } from './src/mesh/DexMesh';
 import {
   adjustForState,
@@ -497,6 +497,7 @@ function AppShell() {
   const [smsSetupPrompted, setSmsSetupPrompted] = useState(false);
   const prefsForWarmUp = useRef(preferences);
   prefsForWarmUp.current = preferences;
+  const chatForWarmUp = useRef<ChatSession | null>(null);
   const runtimeRef = useRef(runtimeConfig);
   runtimeRef.current = runtimeConfig;
   const [permissions, setPermissions] = useState<PermissionItem[]>(() =>
@@ -805,6 +806,7 @@ function AppShell() {
     () => sessions.find(s => s.id === activeSessionId) ?? sessions[0],
     [activeSessionId, sessions],
   );
+  chatForWarmUp.current = activeSession;
 
   const handleUpdateSession = useCallback(
     (sessionId: string, updater: (prev: ChatSession) => ChatSession) => {
@@ -1217,7 +1219,7 @@ function AppShell() {
   );
 
   const loadModel = useCallback(
-    async (modelId: string, configOverride?: RuntimeConfig) => {
+    async (modelId: string, configOverride?: RuntimeConfig, keepIfLoaded = false) => {
       const target = models.find(m => m.id === modelId);
       if (!target?.localPath) return;
       setLoadingModelId(modelId);
@@ -1229,17 +1231,31 @@ function AppShell() {
         setLightReason(reason);
         speedSamples.current = [];
         setSlowReplies(false);
-        await llamaEngine.loadModel(
-          target.localPath,
-          config,
-          progress => setLoadProgress(progress / 100),
-          { mmprojPath: target.vision?.path },
+        const loadOpts = { mmprojPath: target.vision?.path };
+        const ready =
+          keepIfLoaded && (await llamaEngine.reuse?.(target.localPath, config, loadOpts));
+        if (!ready) {
+          await llamaEngine.loadModel(
+            target.localPath,
+            config,
+            progress => setLoadProgress(progress / 100),
+            loadOpts,
+          );
+        }
+        // Read the instructions and the open chat now, so the first message
+        // doesn't wait for it.
+        const chat = chatForWarmUp.current;
+        llamaEngine.warmUp?.(
+          chatWarmUp(
+            chat?.temporary
+              ? { ...prefsForWarmUp.current, memoryEnabled: false }
+              : prefsForWarmUp.current,
+            !!chat?.temporary,
+            chat?.messages ?? [],
+            chat?.contextSummary,
+            config.contextLength,
+          ) ?? [{ role: 'system', content: chatSystemPrompt(prefsForWarmUp.current) }],
         );
-        // Read the instructions now, so the first message doesn't wait for it.
-        llamaEngine.warmUp?.([
-          // The part every request starts with (tools vary per request).
-          { role: 'system', content: chatSystemPrompt(prefsForWarmUp.current, false, undefined, []) },
-        ]);
         setLoadedModelId(modelId);
         lastModelRef.current = modelId;
         setModels(prev =>
@@ -1468,7 +1484,7 @@ function AppShell() {
         !configChosen.current && deviceSpecs
           ? { ...runtimeRef.current, ...recommendedConfig }
           : runtimeRef.current;
-      loadModel(id, effectiveConfig);
+      loadModel(id, effectiveConfig, true);
     }
   }, [deviceSpecs, hydrated, loadModel, loadedModelId, loadingModelId, models, recommendedConfig, specsLoaded, speedTestStep]);
 
