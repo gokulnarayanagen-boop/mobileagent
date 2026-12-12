@@ -37,6 +37,7 @@ import {
   type RingDeviceResult,
   type RingerModeResult,
   type SmsMessageInfo,
+  type UiElementInfo,
   type WifiPanelResult,
 } from '../native/DeviceAgent';
 import {
@@ -55,6 +56,7 @@ import {
 import {
   buildSystemPrompt,
   toolNote,
+  dropToolNames,
   parseToolCalls,
   requiresApproval,
   TOOL_SPECS,
@@ -75,9 +77,10 @@ import {
   looksHard,
 } from '../cloud/CloudEngine';
 import { matchAppName } from './AppNames';
-import { findSearchApp, parseAppSearch, searchUrl, type AppSearch } from './AppSearch';
+import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, type FoundVideo, searchUrl, type AppSearch } from './AppSearch';
 import { parseScreenControl } from './ScreenControl';
-import { findOnScreen, isRiskyTap, parseTapCommand, type TapCommand } from './TapCommand';
+import { answersList, isFollowOn, startsHere } from './FollowOn';
+import { findOnScreen, isRiskyTap, listedChoices, parseScreenQuestion, parseTapCommand, tapChoices, type TapCommand } from './TapCommand';
 import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
 import {
   attachmentContext,
@@ -388,6 +391,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onTextDelta(res.ok ? `Opened ${cmd.url}.` : res.error ?? 'Could not open that page.');
       return true;
     }
+    if (cmd.kind === 'media') {
+      const res = await executeToolWithTrace(
+        'control_media',
+        { action: cmd.action === 'resume' ? 'play' : 'pause' },
+        callbacks,
+      );
+      callbacks.onTextDelta(
+        res.ok ? (cmd.action === 'pause' ? 'Paused.' : 'Playing again.') : res.error ?? 'Nothing is playing.',
+      );
+      return true;
+    }
     if (cmd.kind === 'volume_step') {
       const now = await device.getDeviceStatus().catch(() => null);
       const percent = Math.max(0, Math.min(100, (now?.mediaVolumePct ?? 50) + (cmd.up ? 15 : -15)));
@@ -431,11 +445,422 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     return true;
   }
 
+  /** Videos last offered to the paired phone, to pick from by number. */
+  let offered: { videos: FoundVideo[]; query: string; appLabel: string; at: number } | null = null;
+  /** The paired device that last sent a list here. */
+  let pickFrom: { id: string; at: number } | null = null;
+  const PICK_MS = 30 * 60000;
+  /** The paired device last controlled from here, so "click …" carries on there. */
+  let controlling: { id: string; at: number } | null = null;
+  const CONTROL_MS = 15 * 60000;
+
+  async function listVideos(
+    query: string,
+    appLabel: string,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    /** Videos already listed, to carry on after. */
+    known: FoundVideo[] = [],
+  ): Promise<boolean> {
+    const perms = await device.getPermissionStatus().catch(() => null);
+    if (!perms?.accessibility) return false;
+    const videos: FoundVideo[] = [];
+    const seen = (title: string) => [...known, ...videos].some(v => v.title === title);
+    const maxScrolls = known.length > 0 ? 14 : 5;
+    await device.pause(known.length > 0 ? 300 : 1500);
+    let scrolls = 0;
+    let looks = 0;
+    for (let i = 0; i < maxScrolls + 11 && videos.length < 5 && scrolls < maxScrolls && !token.cancelled; i += 1) {
+      const screen = await device.getScreenElements().catch(() => ({ appName: '', elements: [] }));
+      // Scrolling can hide the search box, so once seen the page is trusted.
+      if (screen.appName === appLabel && (looks > 0 || showsSearch(screen.elements, query))) {
+        for (const el of screen.elements) {
+          const video = readVideo(el.label);
+          if (video && videos.length < 5 && !seen(video.title)) {
+            videos.push(video);
+          }
+        }
+        // The top can be all channel and Shorts: scroll on once it has loaded.
+        if (screen.elements.length > 0) looks += 1;
+        if (videos.length < 5 && (videos.length > 0 || known.length > 0 || looks >= 3)) {
+          scrolls += 1;
+          await device.performUiAction('scroll_down').catch(() => null);
+        }
+      }
+      if (i === RESEND_AFTER && looks === 0 && !token.cancelled) await openYouTubeSearch(query);
+      // Passing videos already listed needs no long wait.
+      const passing = known.length > 0 && looks > 1 && videos.length === 0;
+      if (videos.length < 5) await device.pause(passing ? 400 : 900);
+    }
+    if (videos.length === 0) return false;
+    offered = { videos: [...known, ...videos], query, appLabel, at: Date.now() };
+    offeredInApp = null;
+    callbacks.onTextDelta(
+      `${known.length > 0 ? 'More videos' : 'Videos'} for **${query}**:\n\n${videos
+        .map((v, i) => `${known.length + i + 1}. ${v.title} (${v.length})`)
+        .join('\n')}\n\nSay "play ${known.length + 2}", "show more", or tap one below.`,
+    );
+    return true;
+  }
+
+  /** "Show more", after a list: carries on down the same results. */
+  async function moreOffered(prompt: string, token: AgentCancelToken, callbacks: AgentTurnCallbacks): Promise<boolean> {
+    const none = (query: string) =>
+      callbacks.onTextDelta(`I couldn't find more for **${query}**. You can still pick from the list above.`);
+    if (offered && Date.now() - offered.at < PICK_MS) {
+      const { videos, query, appLabel } = offered;
+      const screen = await look();
+      if (screen.appName !== appLabel || !showsSearch(screen.elements, query)) {
+        await openYouTubeSearch(query);
+        await device.pause(1200);
+      }
+      const found = await listVideos(query, appLabel, token, callbacks, videos);
+      if (!found && !token.cancelled) none(query);
+      return true;
+    }
+    if (offeredInApp && Date.now() - offeredInApp.at < PICK_MS) {
+      const { labels, before, query, app, where } = offeredInApp;
+      // The list was left: "scroll some more" then means the page in front.
+      if (parseTapCommand(prompt)?.kind === 'scroll' && (await look()).appName !== where) return false;
+      let fresh: string[] = [];
+      for (let i = 0; i < 4 && fresh.length === 0 && !token.cancelled; i += 1) {
+        if ((await look()).appName !== where) break;
+        await device.performUiAction('scroll_down').catch(() => null);
+        await device.pause(900);
+        const now = (await look()).elements.filter(e => e.clickable && !e.editable).map(e => e.label);
+        fresh = searchResults([...before, ...labels], now, query).filter(l => !isRiskyTap(l));
+      }
+      if (token.cancelled) return true;
+      if (fresh.length === 0) {
+        none(query);
+        return true;
+      }
+      offeredInApp = { ...offeredInApp, labels: [...labels, ...fresh], at: Date.now() };
+      callbacks.onTextDelta(
+        `More results for **${query}** in **${app.label}**:\n\n${fresh
+          .map((l, i) => `${labels.length + i + 1}. ${l.replace(/\s+/g, ' ').slice(0, 90)}`)
+          .join('\n')}\n\nSay "play ${labels.length + 1}", "show more", or tap one below.`,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /** Results last offered from an app without a search address, by screen label. */
+  let offeredInApp: { labels: string[]; before: string[]; query: string; app: { label: string; packageName: string }; where: string; at: number } | null = null;
+
+  const look = () =>
+    device.getScreenElements().catch(() => ({ appName: '', elements: [] as UiElementInfo[] }));
+
+  const YOUTUBE = 'com.google.android.youtube';
+  /** Looks to wait for the results page before sending the search again. */
+  const RESEND_AFTER = 5;
+  const openYouTubeSearch = (query: string) =>
+    device.openUrlInApp(searchUrl(query, YOUTUBE) ?? '', YOUTUBE).catch(() => false);
+
+  /** The results page for this search, not a page still showing from before. */
+  const showsSearch = (elements: UiElementInfo[], query: string) => {
+    const plain = (t: string) => t.toLowerCase().replace(/\s+/g, ' ').trim();
+    return elements.some(e => plain(e.label) === plain(query));
+  };
+
+  /** Looks again every moment until `ready` finds something in that app. */
+  async function waitOnScreen<T>(
+    appLabel: string | null,
+    token: AgentCancelToken,
+    tries: number,
+    ready: (elements: UiElementInfo[]) => T | null | undefined,
+  ): Promise<T | null> {
+    for (let i = 0; i < tries && !token.cancelled; i += 1) {
+      const screen = await look();
+      if (appLabel === null ? screen.appName : screen.appName.includes(appLabel)) {
+        const hit = ready(screen.elements);
+        if (hit) return hit;
+      }
+      await device.pause(700);
+    }
+    return null;
+  }
+
+  /** Opens an app, taps its own Search, types, and lists or starts what it finds. */
+  async function searchInsideApp(
+    search: AppSearch,
+    app: { label: string; packageName: string },
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const opened = await executeToolWithTrace('open_app', { query: app.packageName }, callbacks);
+    if (!opened.ok) {
+      callbacks.onTextDelta(opened.error ?? `Could not open ${app.label}.`);
+      return;
+    }
+    const tap = (index: number) => device.performUiAction('click', index).catch(() => null);
+    const stuck = `Opened **${app.label}**, but I couldn't find its search box. If it's asking for a profile or sign-in, finish that first, then ask again.`;
+
+    const findEntry = (els: UiElementInfo[]) =>
+      els.find(e => e.editable && isSearchLabel(e.label)) ??
+      els.find(e => e.clickable && isSearchLabel(e.label));
+    let entry = await waitOnScreen(app.label, token, 7, findEntry);
+    // It may have come back on a page with no Search, such as a video or a
+    // help page from another app. Go back, and reopen it if that closed it.
+    for (let i = 0; i < 3 && !entry && !token.cancelled; i += 1) {
+      await device.performUiAction('back').catch(() => null);
+      await device.pause(800);
+      if (!(await look()).appName.includes(app.label)) {
+        await device.openApp(app.packageName).catch(() => null);
+        await device.pause(800);
+      }
+      entry = await waitOnScreen(app.label, token, 3, findEntry);
+    }
+    if (token.cancelled) return;
+    if (!entry) {
+      callbacks.onTextDelta(stuck);
+      return;
+    }
+    let box: UiElementInfo | null = entry.editable ? entry : null;
+    if (!box) {
+      await tap(entry.index);
+      await device.pause(800);
+      box = await waitOnScreen(null, token, 4, findSearchBox);
+      if (!box) {
+        // Some apps show a Search page first, with the box to tap on it.
+        const again = await waitOnScreen(null, token, 2, els =>
+          els.find(e => e.clickable && isSearchLabel(e.label) && e.centerY < entry.centerY) ??
+          els.find(e => e.clickable && isSearchLabel(e.label)),
+        );
+        if (again) {
+          await tap(again.index);
+          await device.pause(800);
+          box = await waitOnScreen(null, token, 5, findSearchBox);
+        }
+      }
+    }
+    if (token.cancelled) return;
+    if (!box) {
+      callbacks.onTextDelta(stuck);
+      return;
+    }
+    const before = (await look()).elements.map(e => e.label);
+    const type = (index: number) =>
+      executeToolWithTrace(
+        'perform_ui_action',
+        { action: 'type', elementIndex: index, text: search.query },
+        callbacks,
+      );
+    let typed = await type(box.index);
+    if (!typed.ok && !token.cancelled) {
+      // The page was still opening and swapped the box: find the new one.
+      await device.pause(900);
+      const fresh = await waitOnScreen(null, token, 3, findSearchBox);
+      if (fresh) typed = await type(fresh.index);
+    }
+    if (!typed.ok) {
+      callbacks.onTextDelta(`I opened search in **${app.label}**, but couldn't type there.`);
+      return;
+    }
+    await device.pause(600);
+    await device.performUiAction('enter').catch(() => null);
+    await device.pause(2000);
+
+    const read = (els: UiElementInfo[]) => {
+      const labels = els.filter(e => e.clickable && !e.editable).map(e => e.label);
+      const found = searchResults(before, labels, search.query).filter(l => !isRiskyTap(l));
+      return found.length > 0 ? found : null;
+    };
+    const labels = await waitOnScreen(null, token, 8, read);
+    if (token.cancelled) return;
+    if (!labels) {
+      callbacks.onTextDelta(
+        `Searched for **${search.query}** in **${app.label}**. I couldn't read the results there, so please look on that screen.`,
+      );
+      return;
+    }
+    const where = (await look()).appName || app.label;
+    offeredInApp = { labels, before, query: search.query, app, where, at: Date.now() };
+    offered = null;
+    if (search.play) {
+      await openOffered(labels[0], true, token, callbacks);
+      return;
+    }
+    callbacks.onTextDelta(
+      `Results for **${search.query}** in **${app.label}**:\n\n${labels
+        .map((l, i) => `${i + 1}. ${l.replace(/\s+/g, ' ').slice(0, 90)}`)
+        .join('\n')}\n\nSay "play 2", "show more", or tap one below.`,
+    );
+  }
+
+  /** Opens a listed result and, when asked to play, presses its Play button. */
+  async function openOffered(
+    label: string,
+    play: boolean,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    if (!offeredInApp) return;
+    const { app, where } = offeredInApp;
+    const name = label.replace(/\s+/g, ' ').slice(0, 90);
+    if ((await look()).appName !== where) {
+      await device.openApp(app.packageName).catch(() => null);
+    }
+    const hit = await waitOnScreen(where, token, 5, els =>
+      els.find(e => e.clickable && e.label.trim() === label),
+    );
+    if (token.cancelled) return;
+    if (!hit) {
+      callbacks.onTextDelta(`**${name}** isn't on the screen in **${app.label}** any more. Please search again.`);
+      return;
+    }
+    const res = await executeToolWithTrace(
+      'perform_ui_action',
+      { action: 'click', elementIndex: hit.index },
+      callbacks,
+    );
+    if (!res.ok) {
+      callbacks.onTextDelta(res.error ?? 'Could not open it.');
+      return;
+    }
+    if (play) {
+      await device.pause(1500);
+      const start = await waitOnScreen(app.label, token, 6, els =>
+        els.find(e => e.clickable && START_RE.test(e.label.trim()) && !isRiskyTap(e.label)),
+      );
+      if (token.cancelled) return;
+      if (start) {
+        await tapAndForget(start.index);
+        callbacks.onTextDelta(`Playing **${name}** in **${app.label}**.`);
+        return;
+      }
+    }
+    callbacks.onTextDelta(
+      `Opened **${name}** in **${app.label}**.${play ? " I didn't see a Play button there." : ''}`,
+    );
+  }
+  const tapAndForget = (index: number) => device.performUiAction('click', index).catch(() => null);
+
+  /** "Play 2", after a list was sent: finds that video again and starts it. */
+  async function playOffered(
+    pick: NonNullable<ReturnType<typeof parsePick>>,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    if (offeredInApp && Date.now() - offeredInApp.at < PICK_MS) {
+      const { labels } = offeredInApp;
+      let label: string | undefined;
+      if ('index' in pick) {
+        label = labels[pick.index];
+        if (!label) {
+          callbacks.onTextDelta(`There are ${labels.length} results in the list. Which number?`);
+          return true;
+        }
+      } else {
+        const hit = findOnScreen(pick.words, labels.map((l, index) => ({ index, label: l })));
+        if (!hit || !('item' in hit)) return false;
+        label = hit.item.label;
+      }
+      await openOffered(label, true, token, callbacks);
+      return true;
+    }
+    if (!offered || Date.now() - offered.at > PICK_MS) return false;
+    const { videos, appLabel } = offered;
+    let video: FoundVideo | undefined;
+    if ('index' in pick) {
+      video = videos[pick.index];
+      if (!video) {
+        callbacks.onTextDelta(`There are ${videos.length} videos in the list. Which number?`);
+        return true;
+      }
+    } else {
+      const hit = findOnScreen(pick.words, videos.map((v, index) => ({ index, label: v.title })));
+      if (!hit || !('item' in hit)) return false;
+      video = videos[hit.item.index];
+    }
+    const wanted = video.title;
+    // The same search can come back in another order: look for this exact title.
+    const opened = await openYouTubeSearch(wanted);
+    if (opened) await device.pause(1500);
+    let looks = 0;
+    for (let i = 0; opened && i < 18 && !token.cancelled; i += 1) {
+      const screen = await device.getScreenElements().catch(() => ({ appName: '', elements: [] }));
+      if (screen.appName === appLabel && showsSearch(screen.elements, wanted)) {
+        const el = screen.elements.find(e => readVideo(e.label)?.title === wanted);
+        if (el) {
+          const res = await executeToolWithTrace(
+            'perform_ui_action',
+            { action: 'click', elementIndex: el.index },
+            callbacks,
+          );
+          if (res.ok) {
+            callbacks.onTextDelta(`Playing **${wanted}** on YouTube.`);
+            return true;
+          }
+          break;
+        }
+        if (screen.elements.length > 0) looks += 1;
+        if (looks >= 3 || screen.elements.some(e => readVideo(e.label))) {
+          await device.performUiAction('scroll_down').catch(() => null);
+        }
+      }
+      if (i === RESEND_AFTER && looks === 0 && !token.cancelled) await openYouTubeSearch(wanted);
+      await device.pause(900);
+    }
+    callbacks.onTextDelta(`I couldn't find **${wanted}** in the results any more. Please search again.`);
+    return true;
+  }
+
+  /** After a YouTube search opens, starts the first result. */
+  async function playFirstVideo(
+    query: string,
+    appLabel: string,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const opened = `Opened YouTube results for **${query}**.`;
+    const perms = await device.getPermissionStatus().catch(() => null);
+    if (!perms?.accessibility) {
+      callbacks.onTextDelta(
+        `${opened} Tap a video to play it. To let Dex start it for you, turn on **Accessibility** for Dex on that device.`,
+      );
+      return;
+    }
+    // Let the old page go before reading the new one.
+    await device.pause(1500);
+    let looks = 0;
+    for (let i = 0; i < 12 && !token.cancelled; i += 1) {
+      const screen = await device.getScreenElements().catch(() => ({ appName: '', elements: [] }));
+      const ready = screen.appName === appLabel && showsSearch(screen.elements, query);
+      const video = ready ? firstVideo(screen.elements) : null;
+      if (video) {
+        const res = await executeToolWithTrace(
+          'perform_ui_action',
+          { action: 'click', elementIndex: video.index },
+          callbacks,
+        );
+        callbacks.onTextDelta(
+          res.ok
+            ? `Playing **${readVideo(video.label)?.title ?? query}** on YouTube.`
+            : `${opened} I couldn't start the video, so please tap one.`,
+        );
+        return;
+      }
+      if (ready) looks += 1;
+      if (ready && looks >= 3) await device.performUiAction('scroll_down').catch(() => null);
+      if (i === RESEND_AFTER && looks === 0 && !token.cancelled) await openYouTubeSearch(query);
+      await device.pause(900);
+    }
+    if (!token.cancelled) {
+      callbacks.onTextDelta(`${opened} I couldn't pick out a video there, so please tap one.`);
+    }
+  }
+
   async function runAppSearchRoute(
     search: AppSearch,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
+    remote: boolean,
   ): Promise<void> {
+    // An older list must not answer "play 2" for this new search.
+    offered = null;
+    offeredInApp = null;
     const apps = await device.listInstalledApps().catch(() => []);
     if (token.cancelled) return;
     const app = findSearchApp(search.app, apps);
@@ -444,11 +869,27 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     const url = searchUrl(search.query, app?.packageName ?? null);
+    if (app && url === null) {
+      const perms = await device.getPermissionStatus().catch(() => null);
+      if (token.cancelled) return;
+      if (perms?.accessibility) {
+        await searchInsideApp(search, app, token, callbacks);
+        return;
+      }
+    }
     const opened =
       url !== null &&
       (await device.openUrlInApp(url, app?.packageName ?? '').catch(() => false));
     if (opened) {
       if (app) lastApp = { ...app, at: Date.now() };
+      if (search.play && app?.packageName === 'com.google.android.youtube') {
+        await playFirstVideo(search.query, app.label, token, callbacks);
+        return;
+      }
+      // Asked from the phone: it can't see this screen, so send the choices.
+      if (remote && app?.packageName === 'com.google.android.youtube') {
+        if (await listVideos(search.query, app.label, token, callbacks)) return;
+      }
       callbacks.onTextDelta(
         `Searching for **${search.query}** in ${app ? `**${app.label}**` : 'your browser'}.`,
       );
@@ -463,6 +904,47 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       res.ok
         ? `Opened **${app.label}**, but it doesn't let me start a search from outside. Please type "${search.query}" there.`
         : res.error ?? `Could not open ${app.label}.`,
+    );
+  }
+
+  /** "What profiles are available?": names what can be tapped on this screen. */
+  async function runChoicesRoute(
+    appName: string | undefined,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    const perms = await device.getPermissionStatus().catch(() => null);
+    if (!perms?.accessibility) {
+      callbacks.onTextDelta(NEEDS_ACCESSIBILITY);
+      return;
+    }
+    let where = '';
+    let names: string[] = [];
+    let want: string | null = null;
+    if (appName) {
+      const named = matchAppName(appName, await device.listInstalledApps().catch(() => []));
+      if (named && 'app' in named) {
+        want = named.app.label;
+        if ((await look()).appName !== want) {
+          await executeToolWithTrace('open_app', { query: named.app.packageName }, callbacks);
+          await device.pause(1500);
+        }
+      }
+    }
+    for (let i = 0; i < 10 && names.length === 0 && !token.cancelled; i += 1) {
+      if (i > 0) await device.pause(600);
+      const screen = await look();
+      if (want && screen.appName !== want) continue;
+      where = screen.appName || where;
+      names = tapChoices(screen.elements);
+    }
+    if (token.cancelled) return;
+    callbacks.onTextDelta(
+      names.length > 0
+        ? `You can tap these in **${where}**:\n\n${names.map(n => `• ${n}`).join('\n')}\n\nSay "click" and the name.`
+        : !where
+          ? 'Dex itself is on that screen. Open an app first, for example "open Netflix".'
+          : `I couldn't see anything to tap in **${where}**. Some apps, like video and banking ones, hide their screen from other apps.`,
     );
   }
 
@@ -485,7 +967,6 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
 
-    const look = () => device.getScreenElements().catch(() => ({ appName: '', elements: [] }));
     let screen = await look();
     let where = screen.appName;
     let app: { label: string; packageName: string } | null = null;
@@ -524,6 +1005,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         if (cmd.kind === 'scroll') break;
         found = findOnScreen(cmd.target, screen.elements);
         if (found) break;
+        // Loaded, and not in view: it may be further down.
+        if (i >= 5 && i % 2 === 1) await device.performUiAction('scroll_down').catch(() => null);
       }
       await device.pause(600);
       screen = await look();
@@ -1117,8 +1600,28 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
     if (!mesh) return false;
     // A tablet paired with this phone: only when the user names it.
-    const linked =
+    let linked =
       mode === 'early' ? parseLinkedCommand(prompt, mesh.linkedDevices ?? []) : null;
+    let assumed = false;
+    if (!linked && mode === 'early') {
+      if (startsHere(prompt)) {
+        controlling = null;
+        pickFrom = null;
+      }
+      const now = Date.now();
+      // "Play 2" after a tablet sent a list; "click …" after opening an app there.
+      const id =
+        pickFrom && now - pickFrom.at < PICK_MS && answersList(prompt)
+          ? pickFrom.id
+          : controlling && now - controlling.at < CONTROL_MS && isFollowOn(prompt)
+            ? controlling.id
+            : null;
+      const chosen = id !== null && mesh.linkedDevices?.find(d => d.id === id);
+      if (chosen) {
+        linked = { device: chosen, command: { kind: 'forward_prompt', prompt } };
+        assumed = true;
+      }
+    }
     if (linked && !linked.device.control) {
       callbacks.onTextDelta(
         `**${linked.device.name}** is connected, but it doesn't let this phone control it yet. On it, open Dex → **Devices** and turn on **Let your phone control this device**.`,
@@ -1208,6 +1711,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           myName,
         );
         reply = resp.reply;
+        if (linked) controlling = { id: linked.device.id, at: Date.now() };
+        // No device was named, so say where it happened.
+        const choices = linked ? listedChoices(reply) : [];
+        if (choices.length > 0) callbacks.onFollowUps?.(choices.slice(0, 6).map(c => `Click ${c}`));
+        if (assumed && !answersList(prompt)) reply = `On **${peerName}**: ${reply}`;
+        const listed = linked ? listedVideos(reply) : [];
+        if (linked && listed.length > 0) {
+          pickFrom = { id: linked.device.id, at: Date.now() };
+          callbacks.onFollowUps?.([...listed.map(n => `Play ${n}`), 'Show more']);
+        }
       }
 
       if (token.cancelled) return true;
@@ -1234,7 +1747,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (explicitCmd) {
         callbacks.onTextDelta(
           linked
-            ? `Couldn't reach **${peerName}**: ${msg}.\n\nOpen Dex on it and keep both devices on the same Wi-Fi or hotspot.`
+            ? `Couldn't reach **${peerName}**${/connect|timed? ?out|refused|unreachable/i.test(msg) ? '' : `: ${msg}`}.\n\nOpen Dex on it and keep both devices on the same Wi-Fi or hotspot.`
             : `Couldn't reach **${peerName}** (${peerUrl}): ${msg}.\n\nMake sure both devices are on the same Wi-Fi and **Host mode** is turned on in **Paired devices**.`,
         );
         return true;
@@ -3257,7 +3770,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
 
       if (calls.length === 0) {
-        callbacks.onTextDelta(finalProse || 'Done.');
+        const said = dropToolNames(finalProse);
+        callbacks.onTextDelta(
+          said || (finalProse ? "I didn't get that. Could you say it another way?" : 'Done.'),
+        );
         return;
       }
 
@@ -3750,9 +4266,22 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (await runScreenControlRoute(prompt, Boolean(ctx.skipMeshForward), token, callbacks)) {
         return;
       }
+      if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
+        return;
+      }
+      // Asked from the phone, about the app open here.
+      const asked = ctx.skipMeshForward ? parseScreenQuestion(prompt, true) : null;
+      if (asked) {
+        await runChoicesRoute(asked.app, token, callbacks);
+        return;
+      }
+      const pick = parsePick(prompt);
+      if (pick && (await playOffered(pick, token, callbacks))) {
+        return;
+      }
       const appSearch = parseAppSearch(prompt);
       if (appSearch) {
-        await runAppSearchRoute(appSearch, token, callbacks);
+        await runAppSearchRoute(appSearch, token, callbacks, Boolean(ctx.skipMeshForward));
         return;
       }
       const tap = parseTapCommand(prompt);

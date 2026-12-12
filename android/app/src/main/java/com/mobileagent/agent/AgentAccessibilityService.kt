@@ -463,6 +463,29 @@ class AgentAccessibilityService : AccessibilityService() {
      */
     private fun appRootForReading(): AccessibilityNodeInfo? {
         val own = applicationContext.packageName
+        // With a floating video open, that small window can count as the
+        // active one: read the app behind it instead.
+        val full = try {
+            windows
+                ?.filter {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        !(android.os.Build.VERSION.SDK_INT >= 26 && it.isInPictureInPictureMode)
+                }
+                .orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val floating = full.size < (try {
+            windows?.count { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION } ?: 0
+        } catch (_: Exception) {
+            0
+        })
+        if (floating) {
+            return full.mapNotNull { it.root }.firstOrNull {
+                val p = it.packageName?.toString().orEmpty()
+                p.isNotEmpty() && p != own && p != "com.android.systemui"
+            }
+        }
         val active = rootInActiveWindow
         val activePkg = active?.packageName?.toString().orEmpty()
         if (active != null && activePkg.isNotEmpty() && activePkg != own && activePkg != "com.android.systemui") {
@@ -1209,6 +1232,16 @@ class AgentAccessibilityService : AccessibilityService() {
             "back" -> Pair(performGlobalAction(GLOBAL_ACTION_BACK), "Pressed Back")
             "home" -> Pair(performGlobalAction(GLOBAL_ACTION_HOME), "Went Home")
             "recents" -> Pair(performGlobalAction(GLOBAL_ACTION_RECENTS), "Opened Recents")
+            // The keyboard's Search or Enter key, for the box being typed in.
+            "enter" -> {
+                val box = rootInActiveWindow?.let { root ->
+                    findFirstNode(root) { it.isEditable && it.isFocused }
+                        ?: findFirstNode(root) { it.isVisibleToUser && it.isEditable }
+                }
+                val ok = android.os.Build.VERSION.SDK_INT >= 30 && box != null &&
+                    box.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                Pair(ok, if (ok) "Pressed Enter" else "Could not press Enter")
+            }
             "lock" -> Pair(
                 android.os.Build.VERSION.SDK_INT >= 28 && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN),
                 "Locked the screen"

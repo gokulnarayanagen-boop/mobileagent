@@ -1,3 +1,4 @@
+import { parseScreenQuestion } from '../agent/TapCommand';
 import { parseAppSearch } from '../agent/AppSearch';
 import { parseDeviceCommand } from '../agent/DeviceControl';
 import { parseScreenControl } from '../agent/ScreenControl';
@@ -229,7 +230,20 @@ export function parseLinkedCommand(
     const before = prompt.match(
       new RegExp(`^(?:on|in)\\s+(?:my\\s+|the\\s+)?${noun}\\s+(${ACTION_START}.*)$`, 'i'),
     );
-    const inner = (after?.[1] || before?.[1])?.trim();
+    // "Open Netflix in my tab and click the Asha profile": named in the middle.
+    const middle = prompt.match(
+      new RegExp(
+        `^(${ACTION_START}.*?)\\s+(?:on|in)\\s+(?:my\\s+|the\\s+)?${noun}\\s*,?\\s+(?:and\\s+)?(?:then\\s+)?(${ACTION_START}.*)$`,
+        'i',
+      ),
+    );
+    // "What profiles are there in my tab": a question, not an action.
+    const asks = prompt.match(new RegExp(`^(.+?)\\s+(?:on|in)\\s+(?:my\\s+|the\\s+)?${noun}$`, 'i'));
+    if (asks && parseScreenQuestion(asks[1])) {
+      return { device, command: { kind: 'forward_prompt', prompt: asks[1] } };
+    }
+    const joined = middle ? `${middle[1]} and ${middle[2]}` : undefined;
+    const inner = (after?.[1] || before?.[1] || joined)?.trim();
     // "Turn on the tablet" is not "turn", on the tablet.
     if (inner && !/\b(?:open|launch|start|turn|switch|set|increase|decrease|raise|lower|show|click|tap|press|select|choose|scroll|read|remind|type|go|take|close|add|find|look|search|lock)$/i.test(inner)) return { device, command: { kind: 'forward_prompt', prompt: plainRequest(inner) } };
   }

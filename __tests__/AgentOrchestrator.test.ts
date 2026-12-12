@@ -1242,6 +1242,52 @@ describe('AgentOrchestrator', () => {
         ringPeerSpy.mockRestore();
       }
     });
+
+    test('after opening an app on the tablet, "click …" carries on there', async () => {
+      const llm: LlamaEngineInterface = {
+        loadModel: jest.fn(),
+        unloadModel: jest.fn(),
+        isLoaded: () => false,
+        getLoadedModelPath: () => null,
+        generate: jest.fn(),
+        stop: jest.fn(),
+      };
+      const orchestrator = createAgentOrchestrator({ llm, device: makeDeviceMock() });
+      const secretSpy = jest.spyOn(NetSecrets, 'getSecret').mockResolvedValue('tok');
+      const sent = jest.spyOn(DexMesh, 'sendPromptToPeer').mockResolvedValue({ ok: true, reply: 'Done.' });
+      const ctx = makeContext();
+      ctx.preferences.mesh = {
+        hostEnabled: true,
+        hostPort: 43127,
+        hostPin: '',
+        pairedPeerName: '',
+        pairedPeerUrl: '',
+        offloadMode: 'phone_only',
+        defaultTvBrand: 'samsung',
+        defaultAcBrand: 'lg',
+        linkedDevices: [{ id: 't1', name: 'My Tab A9', url: 'http://192.168.1.50:43127', control: true }],
+      };
+      const say = async (p: string) => {
+        sent.mockClear();
+        const spy = makeCallbacks();
+        await orchestrator.runAgentTurn(p, [], ctx, { cancelled: false }, spy.callbacks);
+        return { forwarded: sent.mock.calls.map(c => c[2]), reply: spy.deltas[spy.deltas.length - 1] };
+      };
+      try {
+        expect((await say('Click asha profile')).forwarded).toEqual([]);
+        expect((await say('Open Netflix in tab')).forwarded).toHaveLength(1);
+        const click = await say('Click asha profile');
+        expect(click.forwarded).toEqual(['Click asha profile']);
+        expect(click.reply).toContain('On **My Tab A9**');
+        expect((await say('scroll down')).forwarded).toEqual(['scroll down']);
+        // Opening something here moves back to this phone.
+        expect((await say('Open Netflix')).forwarded).toEqual([]);
+        expect((await say('Click asha profile')).forwarded).toEqual([]);
+      } finally {
+        secretSpy.mockRestore();
+        sent.mockRestore();
+      }
+    });
   });
 
   describe('SMS history, permission retry & latency optimizations', () => {

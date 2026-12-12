@@ -1,6 +1,7 @@
 import { estimateTokens } from '../src/agent/ContextWindow';
 import {
   buildSystemPrompt,
+  dropToolNames,
   parseToolCalls,
   requiresApproval,
   TOOL_SPECS,
@@ -221,4 +222,17 @@ describe('ToolRegistry', () => {
     expect(setHotspot).toHaveBeenNthCalledWith(2, false);
     expect(setHotspot).toHaveBeenNthCalledWith(3, true);
   });
+});
+
+test('a written tool call is never shown', () => {
+  const leaked = '{"name":"perform_ui_action","arguments":\n{"action":"click","elementIndex":2,"text":"Your List"}}}\nWould you like to view profiles?';
+  expect(parseToolCalls(leaked)).toEqual({ cleanText: 'Would you like to view profiles?', calls: [] });
+  expect(parseToolCalls('{"name":"get_clipboard","arguments":{}}}').calls).toHaveLength(1);
+  expect(parseToolCalls('Here is JSON: {"name":"Asha","age":3}').cleanText).toContain('Asha');
+});
+
+test('tool names are left out of replies', () => {
+  expect(dropToolNames('Call search_past_chats to find details about user profiles in Netflix.')).toBe('');
+  expect(dropToolNames('Sure. I will use open_app now. Anything else?')).toBe('Sure. Anything else?');
+  expect(dropToolNames('Your snake_case name is fine.')).toBe('Your snake_case name is fine.');
 });

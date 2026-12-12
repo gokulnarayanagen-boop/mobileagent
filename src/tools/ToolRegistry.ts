@@ -1016,10 +1016,59 @@ export function parseToolCalls(
     }
   }
 
+  // A call written in the middle of a sentence is never shown. It isn't run
+  // either: the words around it say the model was not sure.
+  cleanText = dropWrittenCalls(cleanText);
+
   return {
     cleanText: cleanText.replace(/\n{3,}/g, '\n\n').trim(),
     calls,
   };
+}
+
+const CALL_START = /\{\s*"name"\s*:\s*"([a-z_]{3,40})"/;
+
+/** Where the {…} starting at `from` closes; -1 when it never does. */
+function closingBrace(text: string, from: number): number {
+  let depth = 0;
+  let quoted = false;
+  for (let i = from; i < text.length; i += 1) {
+    const c = text[i];
+    if (quoted) {
+      if (c === '\\') i += 1;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === '{') depth += 1;
+    else if (c === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** Takes {"name":"some_tool",…} out of a reply, with any stray braces after it. */
+export function dropWrittenCalls(text: string): string {
+  let out = text;
+  for (let i = 0; i < 5; i += 1) {
+    const m = out.match(CALL_START);
+    if (!m || m.index === undefined || !TOOL_SPECS[m[1]]) return out;
+    const end = closingBrace(out, m.index);
+    const rest = end < 0 ? '' : out.slice(end + 1).replace(/^[\s}]+/, '');
+    out = `${out.slice(0, m.index).replace(/<\/?tool_call>\s*$/i, '')}${rest.replace(/^<\/tool_call>\s*/i, '')}`;
+  }
+  return out;
+}
+
+/** Leaves out sentences that name a tool, such as "Call search_past_chats to…". */
+export function dropToolNames(text: string): string {
+  const names = (t: string) => (t.match(/\b[a-z]+(?:_[a-z0-9]+)+\b/g) ?? []).some(n => TOOL_SPECS[n]);
+  if (!names(text) || text.includes('```')) return text;
+  return text
+    .split('\n')
+    .map(line => (names(line) ? line.split(/(?<=[.!?])\s+/).filter(x => !names(x)).join(' ') : line))
+    .join('\n')
+    .trim();
 }
 
 /** A reply that is nothing but a call: {"name": …} or get_clipboard() or search_contacts(Ravi, 5). */
@@ -1027,8 +1076,10 @@ function untaggedCall(text: string): ParsedToolCall | null {
   const t = text.replace(/<\/?tool_call>/gi, '').trim();
   if (t.startsWith('{')) {
     const end = t.lastIndexOf('}');
-    // Small models drop the last brace now and then.
-    for (const json of [t.slice(0, end + 1), `${t}}`]) {
+    // Small models drop the last brace now and then, or add one too many.
+    const closed = closingBrace(t, 0);
+    const extra = closed >= 0 && /^[\s}]*$/.test(t.slice(closed + 1)) ? [t.slice(0, closed + 1)] : [];
+    for (const json of [...extra, t.slice(0, end + 1), `${t}}`]) {
       try {
         const parsed = JSON.parse(json) as { name?: string; arguments?: Record<string, unknown> };
         if (parsed.name && TOOL_SPECS[parsed.name]) {

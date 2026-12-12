@@ -15,7 +15,7 @@ Your messages, contacts, and voice never leave your device.
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.8" />
   <img src="https://img.shields.io/badge/Kotlin-Native%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Native Modules" />
   <img src="https://img.shields.io/badge/AI-llama.cpp%20%2B%20Needle-0D9488?style=for-the-badge" alt="llama.cpp + Needle" />
-  <img src="https://img.shields.io/badge/tests-448%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/tests-464%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
 </p>
 
 [Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
@@ -171,8 +171,9 @@ Tap the teal waveform button in chat.
 - **IR remote** (phones with an IR blaster): "turn off the TV", "AC to 24". Pick your TV and AC brands in *Devices*.
 - **Media and maps:** control playback, see what's playing, navigate, search places.
 - **Open apps by name, even misheard:** "open brae" still opens Brave. If two apps fit equally well, Dex asks which one.
-- **Open and search:** "open Brave and search for cricket scores", "search for lofi on YouTube". Also works with Chrome, Netflix, Spotify, Play Store and Maps.
-- **Tap and scroll by name** (needs **Screen reader & taps**): "open Netflix", then "click the Kids profile", "scroll down", "go back", "which app is open?". These run straight away because you named the button. Dex refuses buttons labelled Pay, Buy, Send, Delete, Allow and similar; it checks the English label, so icon-only buttons or other languages can be missed. Some video and banking apps hide their screen, so Dex can't tap there.
+- **Open and search:** "open Brave and search for cricket scores", "search for lofi on YouTube". Also works with Chrome, Netflix, Spotify, Play Store and Maps. In apps with no search link, Dex taps the app's own Search box and types (needs **Screen reader & taps**).
+- **Play on YouTube:** "search for lofi on YouTube and play it" starts the first video, skipping ads.
+- **Tap and scroll by name** (needs **Screen reader & taps**): "open Netflix and click the Kids profile", or one step at a time: "open Netflix", "click the Kids profile", "scroll down", "go back", "which app is open?". These run straight away because you named the button. Dex refuses buttons labelled Pay, Buy, Send, Delete, Allow and similar; it checks the English label, so icon-only buttons or other languages can be missed. Some video and banking apps hide their screen, so Dex can't tap there.
 - **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus a **Floating bubble** and **Assist overlay** (long-press power or Quick Settings tile) that snapshot screen text — with an Android 11+ screenshot fallback while hiding the orb — stream answers directly over the active app, and hand off to full chat via **⤢**.
 - **Shortcuts:** an **Ask Dex** Quick Settings tile, long-press shortcuts on the app icon (Ask, Morning Brief, Expenses, Plans), and Dex as your phone's assistant (long-press power).
 
@@ -199,12 +200,15 @@ Link a tablet and a phone over **home Wi-Fi or the phone's own hotspot**, using 
 |---|---|
 | Apps and search | "Open Netflix on my tablet", "Open Brave and search for cricket scores on my tablet" |
 | Getting around | "Go back", "Go to home screen", "Scroll down", "Click the Kids profile" … *on my tablet* |
+| Find and play | "Search for lofi in YouTube on my tablet" lists up to 5 videos on the phone. Then "play 2", "show more", or tap a button |
+| What can be tapped | "What profiles are available?" lists what's on the tablet's screen, with **Click …** buttons |
 | Screen | "What's on my tablet's screen", "Which app is open on my tablet", "Take a screenshot on my tablet" |
 | Media and settings | "Pause music", "Increase volume", "Turn on flashlight", "Set brightness to 40" … *on my tablet* |
 | Time | "Set a timer for 10 minutes on my tablet", "Remind me to study at 6 pm on my tablet" |
 | The tablet itself | "Ring my tablet", "Mute my tablet", "Lock my tablet", "What is the battery percentage in my tab" |
 
-- The phone only sends a command to the tablet when you name the tablet. Its own SMS, calls and OTPs are never passed on.
+- Name the tablet to start. For the next 15 minutes, short follow-ups such as "click …", "scroll down", "go back", "pause" or "volume up" carry on there, and the reply names the device. Answers to a list ("play 2", "show more") work for 30 minutes. Opening an app without naming the tablet moves back to the phone.
+- The phone's own SMS, calls and OTPs are never passed on.
 - Tapping and reading the screen need **Screen reader & taps** on the tablet. Opening apps while Dex is in the background needs **Open apps from the background**, also in *Devices*.
 - Dex has to be running on both. Removing a device changes the key, so it has to pair again.
 - After the hotspot restarts, the phone's address can change and you may need to pair again.
@@ -339,7 +343,7 @@ src/
 └── native/                 Bridges to the Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
 android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
-__tests__/                  Tests across 39 suites
+__tests__/                  Tests across 40 suites
 ```
 
 ---

@@ -1,6 +1,7 @@
 /** Short commands for the device itself: back, home, volume up, which app is open. */
 export type ScreenControl =
   | { kind: 'press'; action: 'back' | 'home' | 'recents' | 'lock' | 'screenshot' }
+  | { kind: 'media'; action: 'pause' | 'resume' }
   | { kind: 'front_app' }
   | { kind: 'volume_step'; up: boolean }
   | { kind: 'open_site'; url: string }
@@ -17,6 +18,7 @@ export function parseScreenControl(raw: string): ScreenControl | null {
     return { kind: 'press', action: 'home' };
   }
   if (/^(?:show|open)\s+(?:the\s+)?recent\s+apps$/i.test(p)) return { kind: 'press', action: 'recents' };
+  if (/^(?:pause|resume)$/i.test(p)) return { kind: 'media', action: p.toLowerCase() as 'pause' | 'resume' };
   if (/^lock(?:\s+the)?\s+(?:screen|device)$/i.test(p)) return { kind: 'press', action: 'lock' };
   if (/^take\s+(?:a\s+)?screen\s?shot$/i.test(p)) return { kind: 'press', action: 'screenshot' };
   if (/^(?:which|what)\s+app\s+is\s+(?:currently\s+)?(?:open(?:ed)?|running|on(?:\s+the)?\s+screen)(?:\s+currently)?$/i.test(p)) {
