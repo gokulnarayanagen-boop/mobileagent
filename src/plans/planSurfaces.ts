@@ -2,7 +2,8 @@
 import type { A2UIComponentNode, A2UIMessage } from '../a2ui/types';
 import type { ReminderItem } from '../types/ui';
 import type { AgendaItem } from './PlansStore';
-import { repeatLabel, whenLabel } from './timeParser';
+import { isTodoDone, type TodoItem } from './TodoStore';
+import { dayLabel, formatTime, repeatLabel, startOfDay, whenLabel } from './timeParser';
 
 export type ReminderCardMode = 'set' | 'pick_time' | 'removed' | 'done';
 
@@ -274,6 +275,64 @@ export function buildAgendaSurface(
 
   nodes.unshift({ id: 'root', component: 'Card', children: childIds });
 
+  return [
+    { createSurface: { surfaceId, rootId: 'root' } },
+    { updateDataModel: { surfaceId, path: '/', value: {} } },
+    { updateComponents: { surfaceId, rootId: 'root', components: nodes } },
+  ];
+}
+
+/** "Today, 3:00 PM", "From yesterday": the small line under a to-do. */
+export function todoSub(t: TodoItem, now = new Date()): string {
+  const today = startOfDay(now).getTime();
+  if (isTodoDone(t)) return 'Done';
+  if (t.day < today) {
+    const days = Math.round((today - t.day) / 86400000);
+    return days === 1 ? 'Left from yesterday' : `Left from ${days} days ago`;
+  }
+  const day = t.day > today ? dayLabel(t.day, now) : '';
+  if (t.dueAt) return `${day ? `${day} · r` : 'R'}eminds you at ${formatTime(t.dueAt)}`;
+  return day;
+}
+
+export function buildTodoSurface(surfaceId: string, label: string, todos: TodoItem[]): A2UIMessage[] {
+  const open = todos.filter(t => !isTodoDone(t)).length;
+  const shown = todos.slice(0, 10);
+  const nodes: A2UIComponentNode[] = [
+    {
+      id: 'root',
+      component: 'Card',
+      children: ['top', ...shown.flatMap((_, i) => (i ? [`div_${i}`, `t_${i}`] : [`t_${i}`])), 'open_btn'],
+    },
+    { id: 'top', component: 'Row', justify: 'between', children: ['label', 'count'] },
+    { id: 'label', component: 'Text', variant: 'eyebrow', tone: 'muted', text: label },
+    {
+      id: 'count',
+      component: 'Text',
+      variant: 'caption',
+      tone: 'accent',
+      text: open ? `${open} left` : 'All done',
+    },
+    {
+      id: 'open_btn',
+      component: 'Button',
+      label: todos.length > shown.length ? `See all ${todos.length} in Plans` : 'Open Plans',
+      variant: 'secondary',
+      action: { name: 'open_sheet', payload: { sheet: 'plans' } },
+    },
+  ];
+  shown.forEach((t, i) => {
+    if (i) nodes.push({ id: `div_${i}`, component: 'Divider' });
+    nodes.push({
+      id: `t_${i}`,
+      component: 'ListItem',
+      icon: t.dueAt ? 'REMINDER' : 'TODO',
+      title: t.text,
+      subtitle: todoSub(t) || 'To-do',
+      subtitleTone: 'muted',
+      done: isTodoDone(t),
+    });
+  });
   return [
     { createSurface: { surfaceId, rootId: 'root' } },
     { updateDataModel: { surfaceId, path: '/', value: {} } },

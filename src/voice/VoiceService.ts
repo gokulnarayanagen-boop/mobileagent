@@ -281,9 +281,61 @@ async function ensureMic(): Promise<boolean> {
 let activeListenToken = 0;
 let activeListenCancel: (() => void) | null = null;
 
+export interface ListenOptions {
+  /**
+   * A spoken note: keeps listening through pauses (up to 3 minutes) until
+   * it is finished, instead of stopping when the user takes a breath.
+   */
+  longNote?: boolean;
+}
+
+/** Longest note taken with the mic, and longest shared voice note read. */
+export const LONG_NOTE_MS = 3 * 60000;
+export const SHARED_NOTE_MS = 10 * 60000;
+
+/**
+ * Turns a voice note shared from another app into text, on the phone, and
+ * deletes the decoded copy afterwards.
+ */
+export async function transcribeVoiceNote(
+  path: string,
+  settings: VoiceSettings,
+): Promise<{ text: string; cut: boolean }> {
+  const preferred = settings.engine === 'whisper_small' ? 'whisper_small' : 'whisper_base';
+  const other = preferred === 'whisper_small' ? 'whisper_base' : 'whisper_small';
+  let model = await getWhisperModelState(preferred);
+  if (!model.downloaded) model = await getWhisperModelState(other);
+  if (!model.downloaded) throw new NoWhisperError();
+  try {
+    const wav = await VoiceIO.decodeVoiceNote(path, SHARED_NOTE_MS);
+    const ctx = await getWhisper(model.path);
+    const res = await ctx.transcribe(wav.path, {
+      language: whisperLanguage(settings),
+      maxThreads: 4,
+      translate: false,
+      beamSize: 1,
+      bestOf: 1,
+      temperature: 0,
+      maxContext: 0,
+    }).promise;
+    return { text: cleanTranscript(res.result ?? ''), cut: wav.cut };
+  } finally {
+    VoiceIO.clearRecordings().catch(() => {});
+  }
+}
+
+/** No Whisper model on the phone yet, so audio files can't be read. */
+export class NoWhisperError extends Error {
+  constructor() {
+    super('Get a Whisper voice model in Voice settings to read voice notes.');
+    this.name = 'NoWhisperError';
+  }
+}
+
 export async function startListening(
   settings: VoiceSettings,
   cb: ListenCallbacks,
+  opts: ListenOptions = {},
 ): Promise<ListenSession> {
   const token = ++activeListenToken;
   activeListenCancel?.();
@@ -339,7 +391,7 @@ export async function startListening(
   innerSession = whisperState?.downloaded
     ? startWhisperSession(whisperState.path, settings, cb, () => {
         if (activeListenCancel === cancelOuter) activeListenCancel = null;
-      })
+      }, opts)
     : startSystemSession(settings, cb, () => {
         if (activeListenCancel === cancelOuter) activeListenCancel = null;
       });
@@ -352,10 +404,12 @@ function startWhisperSession(
   settings: VoiceSettings,
   cb: ListenCallbacks,
   onRelease?: () => void,
+  opts: ListenOptions = {},
 ): ListenSession {
   let ended = false;
   let finishing = false;
   let heardSpeech = false;
+  const openedAt = Date.now();
   let partialBusy = false;
   let partialJob: { stop: () => Promise<void> } | null = null;
   let partialPromise: Promise<void> | null = null;
@@ -491,6 +545,8 @@ function startWhisperSession(
 
   const partialTimer = setInterval(() => {
     if (ended || finishing || partialBusy || !heardSpeech) return;
+    // Previews only cover the first seconds; don't keep copying a long note.
+    if (opts.longNote && Date.now() - openedAt > 14000) return;
     partialBusy = true;
     const run = (async () => {
       try {
@@ -517,8 +573,8 @@ function startWhisperSession(
 
   startPromise = VoiceIO.startRecording({
     silenceMs: 950,
-    maxMs: 30000,
-    autoStop: settings.sendOnPause,
+    maxMs: opts.longNote ? LONG_NOTE_MS : 30000,
+    autoStop: opts.longNote ? false : settings.sendOnPause,
   });
   startPromise
     .then(() => {

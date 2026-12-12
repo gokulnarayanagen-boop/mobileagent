@@ -20,6 +20,7 @@ import {
   Code2,
   FileText,
   Link2,
+  ListChecks,
   type LucideIcon,
   Mail,
   MessageCircle,
@@ -173,6 +174,9 @@ function listIconLook(iconToken: string): {
   }
   if (upper === 'CALENDAR') {
     return { icon: CalendarDays, tint: 'blue' };
+  }
+  if (upper === 'TODO') {
+    return { icon: ListChecks, tint: 'teal' };
   }
   if (upper === 'TIMER') {
     return { icon: Clock, tint: 'pink' };

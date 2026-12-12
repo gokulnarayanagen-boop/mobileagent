@@ -501,6 +501,40 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         promise.resolve(true)
     }
 
+    // ------------------------------------------------------- shared voice notes
+
+    private val decodeExecutor by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
+    /** A voice note from another app becomes the 16 kHz mono WAV Whisper reads. */
+    @ReactMethod
+    fun decodeVoiceNote(path: String, maxMs: Double, promise: Promise) {
+        decodeExecutor.execute {
+            val target = File(voiceDir(), "note.wav")
+            try {
+                voiceDir().mkdirs()
+                val res = VoiceNoteDecoder.toWav(File(path), target, maxMs.toLong())
+                promise.resolve(Arguments.createMap().apply {
+                    putString("path", target.absolutePath)
+                    putDouble("durationMs", res.durationMs.toDouble())
+                    putBoolean("cut", res.cut)
+                })
+            } catch (e: Exception) {
+                target.delete()
+                promise.reject("DECODE_ERROR", "That audio file couldn’t be opened.", e)
+            }
+        }
+    }
+
+    /** Removes the recordings once they've been turned into text. */
+    @ReactMethod
+    fun clearRecordings(promise: Promise) {
+        if (!recording) {
+            synchronized(pcmLock) { pcm.reset() }
+            voiceDir().listFiles()?.forEach { it.delete() }
+        }
+        promise.resolve(true)
+    }
+
     // ------------------------------------------------- phone's recognizer
 
     private var recognizer: SpeechRecognizer? = null

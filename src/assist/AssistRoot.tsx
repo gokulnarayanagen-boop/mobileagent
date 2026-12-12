@@ -49,7 +49,7 @@ import {
 } from '../agent/AgentOrchestrator';
 import { readAttachment } from '../attachments/Attachments';
 import { DeviceAgent } from '../native/DeviceAgent';
-import { Files, type PickedFile } from '../native/Files';
+import { Files, type PickedFile, type SharedAudio } from '../native/Files';
 import { AppLaunch, type ScreenSnapshot } from '../native/NativeBridges';
 import { PlansStore } from '../plans/PlansStore';
 import { DEFAULT_AGENT_CTX } from '../plans/scheduledTaskEntry';
@@ -65,12 +65,13 @@ import { BreathingMark } from '../ui/components/BreathingMark';
 import { MarkdownText } from '../ui/components/MarkdownText';
 import { colors, tints, type TintName } from '../ui/theme';
 import { buildScreenPrompt } from './screenPrompt';
+import { SharedVoiceNote } from './SharedVoiceNote';
 
 interface AssistRootProps {
   mode?: 'assist' | 'share';
   sharedText?: string;
   sharedSubject?: string;
-  sharedFile?: PickedFile;
+  sharedFile?: PickedFile | SharedAudio;
 }
 
 function firstUrl(text: string): string | null {
@@ -86,8 +87,10 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   mode = 'assist',
   sharedText = '',
   sharedSubject = '',
-  sharedFile,
+  sharedFile: shared,
 }) => {
+  const sharedAudio = shared?.kind === 'audio' ? shared : undefined;
+  const sharedFile = shared?.kind === 'audio' ? undefined : shared;
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
@@ -762,6 +765,8 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                 )}
               </View>
             </>
+          ) : sharedAudio ? (
+            <SharedVoiceNote path={sharedAudio.path} onClose={close} />
           ) : (
             <>
               <View style={styles.handleRow}>

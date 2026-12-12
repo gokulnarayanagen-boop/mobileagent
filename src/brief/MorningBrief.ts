@@ -37,6 +37,8 @@ export interface BriefDeps {
   topNews: () => Promise<Headline[]>;
   /** Events and reminders left today, already labelled ("Dentist at 4:30 PM"). */
   agenda: () => Promise<string[]>;
+  /** Open to-dos without a time (timed ones are in the agenda). */
+  todos?: () => Promise<Array<{ text: string; leftOver: boolean }>>;
   notifications: () => Promise<Notice[]>;
   /** Recent/previous SMS messages (fallback/addition alongside notifications). */
   sms?: () => Promise<Array<{ sender: string }>>;
@@ -94,13 +96,14 @@ export async function buildMorningBrief(
   };
   const safe = <T,>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
 
-  const [weather, gold, top, plans, notices, smsSenders] = await Promise.all([
+  const [weather, gold, top, plans, notices, smsSenders, todos] = await Promise.all([
     opts.city ? safe(deps.weather(opts.city), null) : Promise.resolve(null),
     safe(deps.news(`gold rate today${opts.city ? ` ${opts.city}` : ''}`), [] as Headline[]),
     safe(deps.topNews(), [] as Headline[]),
     safe(deps.agenda(), [] as string[]),
     safe(deps.notifications(), [] as Notice[]),
     deps.sms ? safe(deps.sms(), [] as Array<{ sender: string }>) : Promise.resolve([] as Array<{ sender: string }>),
+    deps.todos ? safe(deps.todos(), []) : Promise.resolve([] as Array<{ text: string; leftOver: boolean }>),
   ]);
 
   const first = opts.name?.split(/\s+/)[0];
@@ -123,6 +126,14 @@ export async function buildMorningBrief(
       ? `📅 **Today:** ${plans.slice(0, 4).join(', ')}${plans.length > 4 ? ` and ${plans.length - 4} more` : ''}.`
       : '📅 **Today:** nothing planned.',
   );
+
+  if (todos.length) {
+    const left = todos.filter(t => t.leftOver).length;
+    const note = left ? ` (${left} left from before)` : '';
+    lines.push(
+      `✅ **To-do${note}:** ${todos.slice(0, 4).map(t => t.text).join(', ')}${todos.length > 4 ? ` and ${todos.length - 4} more` : ''}.`,
+    );
+  }
 
   const combinedNotices: Notice[] = [
     ...notices,

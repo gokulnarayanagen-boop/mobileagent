@@ -33,7 +33,9 @@ import {
   whenLabel,
 } from '../../plans/timeParser';
 import type { BriefSettings, CalendarEventItem, VoiceSettings } from '../../types/ui';
+import { isTodoDone, todosForRange, TodoStore, useTodos, type TodoItem } from '../../plans/TodoStore';
 import { MorningBriefCard } from '../components/MorningBriefCard';
+import { TodoSection, useDayNote } from '../components/TodoSection';
 import { startListening, type ListenSession } from '../../voice/VoiceService';
 import { colors, tints } from '../theme';
 import { BottomSheet, SegmentedControl, SmallButton } from '../components/Sheet';
@@ -48,6 +50,8 @@ interface PlansSheetProps {
   /** Morning brief settings. */
   brief?: BriefSettings;
   onChangeBrief?: (next: Partial<BriefSettings>) => void;
+  /** To get a Whisper model, when the phone can't hear offline without one. */
+  onOpenVoiceSettings?: () => void;
   onClose: () => void;
 }
 
@@ -102,16 +106,31 @@ function rangeFor(tab: Tab): { start: number; end: number; label: string } {
   };
 }
 
+function tabOf(day: number): Tab {
+  if (day < rangeFor('today').end) return 'today';
+  return day < rangeFor('tomorrow').end ? 'tomorrow' : 'upcoming';
+}
+
 export const PlansSheet: React.FC<PlansSheetProps> = ({
   visible,
   voiceSettings,
   focusAdd,
   brief,
   onChangeBrief,
+  onOpenVoiceSettings,
   onClose,
 }) => {
   const reminders = useReminders();
+  const todos = useTodos();
   const [tab, setTab] = useState<Tab>('today');
+  // On Upcoming there's no one day to assume, so a task without a day is for today.
+  const todoDay = rangeFor(tab === 'tomorrow' ? 'tomorrow' : 'today').start;
+  // Go where the new to-dos are, if none of them is on this tab.
+  const showAdded = useCallback((items: TodoItem[]) => {
+    const tabs = items.map(i => tabOf(i.day));
+    if (tabs.length) setTab(t => (tabs.includes(t) ? t : tabs[0]));
+  }, []);
+  const note = useDayNote(visible, voiceSettings, todoDay, showAdded);
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [calendarOn, setCalendarOn] = useState(false);
   const [calendarNames, setCalendarNames] = useState<string[]>([]);
@@ -152,6 +171,7 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
       return;
     }
     PlansStore.refresh();
+    TodoStore.load();
     loadEvents();
     PlansNativeApi.canScheduleExactAlarms().then(setExactOk).catch(() => {});
     if (focusAdd) {
@@ -165,9 +185,18 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
     return () => clearTimeout(t);
   }, [toast]);
 
+  // `reminders` is a dependency because ticking a reminder also ticks its to-do.
+  const dayTodos = useMemo(
+    () => todosForRange(todos, range.start, range.end),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [todos, range, reminders],
+  );
+
   const rows: Row[] = useMemo(() => {
     const now = Date.now();
     const multi = tab === 'upcoming';
+    // A to-do with a time is shown once, in the to-do list.
+    const inTodos = new Set(dayTodos.map(t => t.reminderId).filter(Boolean));
     const list: Row[] = [];
     for (const e of events) {
       if (e.startAt >= range.end || e.endAt <= range.start) continue;
@@ -190,7 +219,7 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
       });
     }
     for (const r of reminders) {
-      if (r.dueAt < range.start || r.dueAt >= range.end) continue;
+      if (r.dueAt < range.start || r.dueAt >= range.end || inTodos.has(r.id)) continue;
       const d = new Date(r.dueAt);
       list.push({
         key: `r_${r.id}`,
@@ -225,9 +254,11 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
       else list.splice(idx, 0, marker);
     }
     return list;
-  }, [events, range, reminders, tab]);
+  }, [dayTodos, events, range, reminders, tab]);
 
-  const leftCount = rows.filter(r => r.kind !== 'now' && !r.done && !r.past).length;
+  const leftCount =
+    rows.filter(r => r.kind !== 'now' && !r.done && !r.past).length +
+    dayTodos.filter(t => !isTodoDone(t)).length;
 
   const addFromText = async (text: string) => {
     const clean = text.trim();
@@ -266,6 +297,8 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
           if (!visibleRef.current || gen !== listenGenRef.current) return;
           if (st === 'transcribing') setListenPhase('transcribing');
           else if (st === 'listening') setListenPhase('listening');
+          // "Say your day" took the microphone.
+          else if (st === 'idle') setListenPhase('idle');
         },
         onPartial: t => {
           if (visibleRef.current && gen === listenGenRef.current) setDraft(t);
@@ -313,7 +346,7 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
     <BottomSheet
       visible={visible}
       title="Plans"
-      subtitle="Reminders and calendar together"
+      subtitle="To-dos, reminders and calendar together"
       onClose={onClose}
       tall
       contentGap={14}
@@ -434,6 +467,15 @@ export const PlansSheet: React.FC<PlansSheetProps> = ({
           {leftCount === 0 ? 'All clear' : `${leftCount} left`}
         </Text>
       </View>
+      <TodoSection
+        items={dayTodos}
+        note={note}
+        day={todoDay}
+        tab={tab}
+        onAdded={showAdded}
+        onOpenVoiceSettings={onOpenVoiceSettings}
+      />
+      <Text style={styles.scheduleLabel}>Reminders and calendar</Text>
       <View style={styles.list}>
         {rows.filter(r => r.kind !== 'now').length === 0 ? (
           <View style={styles.empty}>
@@ -528,6 +570,13 @@ const styles = StyleSheet.create({
     paddingHorizontal: 4,
   },
   dayLabel: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.textPrimary,
+  },
+  scheduleLabel: {
+    marginTop: 4,
+    paddingHorizontal: 4,
     fontSize: 15,
     fontWeight: '600',
     color: colors.textPrimary,

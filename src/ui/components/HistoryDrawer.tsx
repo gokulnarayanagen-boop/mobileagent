@@ -50,6 +50,8 @@ interface HistoryDrawerProps {
   activeSessionId: string;
   preferences: UserPreferences;
   loadedModelName: string | null;
+  /** The model being loaded now, 0–1. */
+  modelLoading?: { name: string; progress: number } | null;
   permissionsReadyCount: number;
   permissionsTotalCount: number;
   /** Reminders still to come today, shown on the Plans tile. */
@@ -148,6 +150,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
   activeSessionId,
   preferences,
   loadedModelName,
+  modelLoading,
   permissionsReadyCount,
   permissionsTotalCount,
   plansLeftToday = 0,
@@ -526,7 +529,9 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
                 <Text
                   style={[styles.footerSub, loadedModelName ? styles.subGood : null]}
                   numberOfLines={1}>
-                  {loadedModelName
+                  {modelLoading
+                    ? `Loading ${modelLoading.name}…`
+                    : loadedModelName
                     ? `${loadedModelName} · running`
                     : 'Basic mode · tap to load one'}
                 </Text>

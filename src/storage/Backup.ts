@@ -9,6 +9,7 @@
  */
 import { markdownToPlain } from '../ui/markdown/parse';
 import { normalizeMemoryText } from '../memory/MemoryBank';
+import type { TodoItem } from '../plans/TodoStore';
 import type {
   ChatSession,
   MemoryItem,
@@ -30,6 +31,8 @@ export interface BackupData {
   toolPolicies?: ToolPolicyItem[];
   voiceSettings?: Partial<VoiceSettings>;
   reminders?: ReminderItem[];
+  /** Open to-dos. */
+  todos?: TodoItem[];
 }
 
 export interface BackupFile {
@@ -69,6 +72,7 @@ export function buildBackup(input: BackupData, now = Date.now()): BackupFile {
       toolPolicies: input.toolPolicies,
       voiceSettings: input.voiceSettings,
       reminders: (input.reminders ?? []).filter(r => !r.done),
+      todos: (input.todos ?? []).filter(t => !t.doneAt),
     },
   };
 }

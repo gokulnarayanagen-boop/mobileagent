@@ -10,6 +10,7 @@ import {
   Globe,
   Image as ImageIcon,
   LayoutGrid,
+  ListTodo,
   MessageSquareText,
   Plus,
   ScanEye,
@@ -38,6 +39,8 @@ interface ComposerPlusSheetProps {
   onOpenGallery: () => void;
   /** Opens Plans with the "Remind me to…" box ready. */
   onAddReminder?: () => void;
+  /** Opens Plans: to-dos and reminders. */
+  onOpenPlans?: () => void;
   routines?: RoutineItem[];
   activeRoutineId?: string;
   onPickRoutine?: (routine: RoutineItem) => void;
@@ -130,6 +133,7 @@ export const ComposerPlusSheet: React.FC<ComposerPlusSheetProps> = ({
   onRunPrompt,
   onOpenGallery,
   onAddReminder,
+  onOpenPlans,
   routines = [],
   activeRoutineId,
   onPickRoutine,
@@ -296,6 +300,16 @@ export const ComposerPlusSheet: React.FC<ComposerPlusSheetProps> = ({
 
       <Section label="DO IT FOR ME">
         <ListGroup>
+          {onOpenPlans ? (
+            <ListRow
+              title="Plans and to-dos"
+              subtitle="See your day, or say it and get a list"
+              icon={ListTodo}
+              tint="teal"
+              chevron
+              onPress={() => later(onOpenPlans)}
+            />
+          ) : null}
           {ACTIONS.filter(a => !a.reminder || onAddReminder).map(a => (
             <ListRow
               key={a.title}

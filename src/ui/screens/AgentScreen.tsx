@@ -33,6 +33,7 @@ import {
   type LucideIcon,
   Ghost,
   Globe,
+  ListTodo,
   Menu,
   MessageSquareText,
   Pencil,
@@ -61,6 +62,7 @@ import { MemoryBank } from '../../memory/MemoryBank';
 import { buildDraftRecipientUpdate } from '../../agent/RealSurfaceBuilder';
 import { parseYesNo, voiceCardAction } from '../../voice/VoiceConfirm';
 import { MarkdownText } from '../components/MarkdownText';
+import { ModelLoadingCard } from '../components/ModelLoadingCard';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
 import { markdownToPlain, splitThinking } from '../markdown/parse';
@@ -151,6 +153,10 @@ interface AgentScreenProps {
   toolPolicies: ToolPolicyItem[];
   proactiveSummary: ProactiveSummary;
   loadedModelName: string | null;
+  /** The model being loaded now, 0–1. */
+  modelLoading?: { name: string; progress: number } | null;
+  /** To-dos and reminders still open today. */
+  plansLeftToday?: number;
   bottomInset: number;
   isTablet?: boolean;
   onUpdateSession: (
@@ -271,6 +277,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   toolPolicies,
   proactiveSummary,
   loadedModelName,
+  modelLoading = null,
+  plansLeftToday = 0,
   bottomInset,
   isTablet = false,
   onUpdateSession,
@@ -310,6 +318,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     setBubbleMenuId(null);
   }, [session.id]);
   const [isBusy, setIsBusy] = useState(false);
+  const modelLoadingRef = useRef(!!modelLoading);
+  modelLoadingRef.current = !!modelLoading;
   const [markState, setMarkState] = useState<BreathingMarkState>('idle');
 
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -636,6 +646,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           attachments: atts.length ? atts : undefined,
           smart: smartNext && smartReady,
           fromVoice: !!opts?.fromVoice,
+          isModelLoading: () => modelLoadingRef.current,
         },
         token,
         {
@@ -1232,8 +1243,14 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const hasSendText = inputText.trim().length > 0;
   const isEmpty = session.messages.length === 0;
   const displayName = preferences.displayName.trim() || 'there';
-  const modelName = loadedModelName ?? 'Basic mode';
-  const modelLabel = loadedModelName
+  const loadingPct =
+    modelLoading && modelLoading.progress > 0
+      ? ` ${Math.min(99, Math.round(modelLoading.progress * 100))}%`
+      : '…';
+  const modelName = modelLoading?.name ?? loadedModelName ?? 'Basic mode';
+  const modelLabel = modelLoading
+    ? `Loading ${modelLoading.name}${loadingPct}`
+    : loadedModelName
     ? `${loadedModelName} · on-device`
     : 'Basic mode · no AI model';
   const proactiveLook = PROACTIVE_LOOK[proactiveSummary.kind ?? 'ready'];
@@ -1320,20 +1337,24 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           <View style={styles.topCenter}>
             <TouchableOpacity
               accessibilityLabel={`AI model: ${modelLabel}. ${
-                loadedModelName ? 'Change model' : 'Load an AI model'
+                loadedModelName || modelLoading ? 'Change model' : 'Load an AI model'
               }`}
               activeOpacity={0.78}
               style={styles.modelPill}
               onPress={onOpenModels}>
               <View
-                style={[styles.liveDot, !loadedModelName && styles.nativeDot]}
+                style={[
+                  styles.liveDot,
+                  !loadedModelName && styles.nativeDot,
+                  !!modelLoading && styles.loadingDot,
+                ]}
               />
               <Text style={styles.modelPillText} numberOfLines={1}>
                 {modelName}
               </Text>
               <View style={styles.modelPillDivider} />
               <Text style={styles.modelPillHint} numberOfLines={1}>
-                {loadedModelName ? 'On-device' : 'Load AI'}
+                {modelLoading ? `Loading${loadingPct}` : loadedModelName ? 'On-device' : 'Load AI'}
               </Text>
               <ChevronDown size={14} color={colors.textMuted} />
             </TouchableOpacity>
@@ -1349,7 +1370,11 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             </Text>
             <View style={styles.threadHeaderSubRow}>
               <View
-                style={[styles.liveDot, !loadedModelName && styles.nativeDot]}
+                style={[
+                  styles.liveDot,
+                  !loadedModelName && styles.nativeDot,
+                  !!modelLoading && styles.loadingDot,
+                ]}
               />
               <Text style={styles.threadHeaderSub} numberOfLines={1}>
                 {modelLabel}
@@ -1358,6 +1383,26 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             </View>
           </TouchableOpacity>
         )}
+
+        {onOpenSheet ? (
+          <TouchableOpacity
+            accessibilityRole="button"
+            accessibilityLabel={
+              plansLeftToday ? `Plans, ${plansLeftToday} left today` : 'Plans and to-dos'
+            }
+            activeOpacity={0.78}
+            style={styles.iconBtn}
+            onPress={() => onOpenSheet('plans')}>
+            <ListTodo size={19} color={colors.textPrimary} />
+            {plansLeftToday ? (
+              <View style={styles.plansBadge}>
+                <Text style={styles.plansBadgeText}>
+                  {plansLeftToday > 9 ? '9+' : plansLeftToday}
+                </Text>
+              </View>
+            ) : null}
+          </TouchableOpacity>
+        ) : null}
 
         {isBusy ? (
           <TouchableOpacity
@@ -1372,7 +1417,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             />
             <Text style={styles.stopText}>Stop</Text>
           </TouchableOpacity>
-        ) : (
+        ) : isEmpty && !session.temporary && onOpenSheet ? null : ( // already a new chat
           <TouchableOpacity
             accessibilityLabel="New chat"
             activeOpacity={0.78}
@@ -1571,7 +1616,9 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                         <View style={[styles.thinkingDot, styles.dotMid]} />
                         <View style={[styles.thinkingDot, styles.dotEnd]} />
                       </View>
-                      <Text style={styles.thinkingText}>Thinking…</Text>
+                      <Text style={styles.thinkingText}>
+                        {modelLoading ? `Loading your AI model${loadingPct}` : 'Thinking…'}
+                      </Text>
                     </View>
                   ) : null}
 
@@ -1759,6 +1806,13 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               : Math.max(bottomInset, spacing.sm) + 4,
           },
         ]}>
+        {!isDictating ? (
+          <ModelLoadingCard
+            loading={modelLoading}
+            loadedModelName={loadedModelName}
+            onOpenModels={onOpenModels}
+          />
+        ) : null}
         {isEmpty && !isDictating && !keyboardVisible ? (
           <ScrollView
             horizontal
@@ -2036,7 +2090,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         }}
         lastReply={lastVoiceReply}
         agentBusy={isBusy}
-        modelName={loadedModelName}
+        modelName={modelLoading ? modelLabel : loadedModelName}
         activity={voiceActivity}
         card={voiceCard}
       />
@@ -2057,6 +2111,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           }
         }}
         onNewRoutine={() => onOpenPersonalize('routines')}
+        onOpenPlans={onOpenSheet ? () => onOpenSheet('plans') : undefined}
         onAddReminder={
           onOpenSheet ? () => onOpenSheet('plans', { add: true }) : undefined
         }
@@ -2102,6 +2157,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  plansBadge: {
+    position: 'absolute',
+    top: -3,
+    right: -3,
+    minWidth: 18,
+    height: 18,
+    paddingHorizontal: 4,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#FBBF24',
+  },
+  plansBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#271A02',
+  },
   topCenter: {
     flex: 1,
     alignItems: 'center',
@@ -2123,6 +2195,9 @@ const styles = StyleSheet.create({
     height: 7,
     borderRadius: 4,
     backgroundColor: colors.statusLive,
+  },
+  loadingDot: {
+    backgroundColor: colors.statusWarn,
   },
   nativeDot: {
     backgroundColor: colors.textMuted,

@@ -98,6 +98,7 @@ import { AgentScreen } from './src/ui/screens/AgentScreen';
 import { DevicesSheet } from './src/ui/screens/DevicesSheet';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
+import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
 import { PlansSheet } from './src/ui/screens/PlansSheet';
 import { ShortcutsSheet } from './src/ui/screens/ShortcutsSheet';
 import { VoiceSettingsSheet } from './src/ui/screens/VoiceSettingsSheet';
@@ -528,12 +529,18 @@ function AppShell() {
     sharedFile?: PickedFile;
   } | null>(null);
   const reminders = useReminders();
+  const todos = useTodos();
+  useEffect(() => {
+    TodoStore.load().catch(() => undefined);
+  }, []);
 
   const loadedModelIdRef = useRef<string | null>(null);
   loadedModelIdRef.current = loadedModelId;
   /** The model to bring back after a restart: the last one loaded, until the user unloads it. */
   const lastModelRef = useRef<string | null>(null);
   const autoLoadTried = useRef(false);
+  /** The last model is about to come back after a restart; true until its load starts. */
+  const [bringingBack, setBringingBack] = useState(false);
   /** The model files on the phone have been read at least once. */
   const diskReadRef = useRef(false);
 
@@ -622,6 +629,7 @@ function AppShell() {
       }
     } catch {
       // Safe fallback in non-Android test environments
+      if (!diskReadRef.current) setBringingBack(false);
     }
   }, []);
 
@@ -649,6 +657,7 @@ function AppShell() {
         }
         if (saved.loadedModelId) {
           lastModelRef.current = saved.loadedModelId;
+          setBringingBack(!!saved.loadedModelId);
         }
         if (saved.runtimeConfig) {
           setRuntimeConfig(saved.runtimeConfig);
@@ -1028,6 +1037,7 @@ function AppShell() {
       Alert.alert('Backup', 'Saving a backup works on the phone.');
       return;
     }
+    await TodoStore.load();
     const backup = buildBackup({
       sessions,
       preferences,
@@ -1035,6 +1045,7 @@ function AppShell() {
       toolPolicies,
       voiceSettings,
       reminders: PlansStore.all(),
+      todos: TodoStore.all(),
     });
     try {
       await Files.saveTextDocument(
@@ -1109,6 +1120,7 @@ function AppShell() {
         // skip one that can't be scheduled
       }
     }
+    await TodoStore.restore(backup.data.todos);
     const { chats, memories, routines } = merged.summary;
     const parts = [
       `${chats} ${chats === 1 ? 'chat' : 'chats'}`,
@@ -1449,6 +1461,7 @@ function AppShell() {
     }
     if (!diskReadRef.current) return; // the phone's model files aren't read yet
     autoLoadTried.current = true;
+    setBringingBack(false);
     const target = models.find(m => m.id === id);
     if (target?.localPath) {
       const effectiveConfig =
@@ -1697,12 +1710,27 @@ function AppShell() {
   }, []);
 
   const loadedModel = models.find(m => m.id === loadedModelId) ?? null;
+  // What the chat shows while a model loads, including the moment before it starts.
+  const comingModel = loadedModel && !loadingModelId
+    ? null
+    : models.find(m => m.id === (loadingModelId ?? (bringingBack ? lastModelRef.current : null)));
+  const modelLoading = comingModel
+    ? { name: comingModel.name, progress: loadingModelId ? loadProgress : 0 }
+    : null;
   const permissionsReadyCount = permissions.filter(p => p.enabled).length;
   const endOfToday = new Date();
   endOfToday.setHours(23, 59, 59, 999);
-  const plansLeftToday = reminders.filter(
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dueToday = reminders.filter(
     r => !r.done && r.dueAt >= Date.now() && r.dueAt <= endOfToday.getTime(),
-  ).length;
+  );
+  const openTodos = todosForRange(todos, startOfToday.getTime(), endOfToday.getTime()).filter(
+    t => !isTodoDone(t),
+  );
+  // A to-do with a time also has a reminder: count it once.
+  const plansLeftToday =
+    openTodos.length + dueToday.filter(r => !openTodos.some(t => t.reminderId === r.id)).length;
   const closeSheet = () => setActiveSheet('none');
 
   return (
@@ -1717,6 +1745,7 @@ function AppShell() {
           activeSessionId={activeSession.id}
           preferences={preferences}
           loadedModelName={loadedModel ? loadedModel.name : null}
+          modelLoading={modelLoading}
           permissionsReadyCount={permissionsReadyCount}
           permissionsTotalCount={permissions.length}
           plansLeftToday={plansLeftToday}
@@ -1745,6 +1774,8 @@ function AppShell() {
           toolPolicies={toolPolicies}
           proactiveSummary={proactiveSummary}
           loadedModelName={loadedModel ? loadedModel.name : null}
+          modelLoading={modelLoading}
+          plansLeftToday={plansLeftToday}
           bottomInset={insets.bottom}
           isTablet={isTablet}
           onUpdateSession={handleUpdateSession}
@@ -1780,6 +1811,7 @@ function AppShell() {
           activeSessionId={activeSession.id}
           preferences={preferences}
           loadedModelName={loadedModel ? loadedModel.name : null}
+          modelLoading={modelLoading}
           permissionsReadyCount={permissionsReadyCount}
           permissionsTotalCount={permissions.length}
           plansLeftToday={plansLeftToday}
@@ -1953,6 +1985,7 @@ function AppShell() {
         focusAdd={plansFocusAdd}
         brief={preferences.brief}
         onChangeBrief={handleBriefChange}
+        onOpenVoiceSettings={() => setActiveSheet('voice')}
         onClose={() => {
           setPlansFocusAdd(false);
           closeSheet();

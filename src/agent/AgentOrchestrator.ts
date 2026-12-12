@@ -2,7 +2,9 @@ import { extractA2UIFromText } from '../a2ui/engine';
 import { ActivityLog, describeToolRun } from '../activity/ActivityLog';
 import { buildAgenda, PlansStore } from '../plans/PlansStore';
 import { parseTaskRequest } from '../plans/ScheduledTasks';
-import { buildAgendaSurface, buildReminderSurface } from '../plans/planSurfaces';
+import { buildAgendaSurface, buildReminderSurface, buildTodoSurface } from '../plans/planSurfaces';
+import { isTodoDone, todosForRange, TodoStore } from '../plans/TodoStore';
+import { parseTodoRequest, todosFromNote } from '../plans/voiceTodos';
 import {
   parseDayRange,
   parseReminderRequest,
@@ -227,7 +229,12 @@ export interface AgentContext {
   fromVoice?: boolean;
   /** Internal flag set when executing a forwarded Dex Mesh request on the host. */
   skipMeshForward?: boolean;
+  /** True while the AI model is still loading: a question waits for it. */
+  isModelLoading?: () => boolean;
 }
+
+/** Give up waiting for a model after this long and answer without it. */
+const MODEL_WAIT_MS = 120_000;
 
 export interface AgentDeps {
   llm: LlamaEngineInterface;
@@ -1487,6 +1494,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             .filter(i => !('done' in i && i.done))
             .map(i => `${i.title} at ${i.timeLabel}`);
         },
+        todos: async () => {
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          return (await TodoStore.today())
+            .filter(t => !isTodoDone(t) && !(t.dueAt && t.dueAt > Date.now()))
+            .map(t => ({ text: t.text, leftOver: t.day < today.getTime() }));
+        },
         notifications: async () => {
           const list = await device.getRecentNotifications(undefined, 30);
           return Array.isArray(list) ? list : [];
@@ -2110,6 +2124,73 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       });
       callbacks.onTextDelta('I couldn’t schedule that. Try again, or set it up in Plans.');
     }
+    return true;
+  }
+
+  /** "Make a to-do list: …", "add milk to my to-do list", "my to-do list". */
+  async function runTodoRoute(
+    prompt: string,
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    const req = parseTodoRequest(prompt);
+    if (!req) return false;
+    if (req.kind === 'done') {
+      await TodoStore.today();
+      const hit = TodoStore.findOpen(req.title);
+      // "Mark…" can mean other things too: only claim it when a to-do matches.
+      if (!hit) return false;
+      await TodoStore.setDone(hit.id, true);
+      const left = (await TodoStore.today()).filter(t => !isTodoDone(t)).length;
+      callbacks.onTextDelta(`✓ Done: ${hit.text}. ${left ? `${left} left today.` : 'That was the last one for today.'}`);
+      return true;
+    }
+    if (req.kind === 'add') {
+      const drafts = await todosFromNote(
+        req.note,
+        llm.isLoaded()
+          ? {
+              isLoaded: () => llm.isLoaded(),
+              generate: async (messages, maxTokens) =>
+                (await llm.generate(messages, ctx.runtimeConfig, undefined, { maxTokens, temperature: 0.1 })).content,
+              stop: () => llm.stop(),
+            }
+          : null,
+        req.tomorrow ? { defaultDay: parseDayRange('tomorrow').start } : {},
+      );
+      if (token.cancelled) return true;
+      if (!drafts.length) {
+        callbacks.onTextDelta('I couldn’t find a task in that. Try “add call the bank to my to-do list”.');
+        return true;
+      }
+      const added = await TodoStore.addAll(drafts);
+      const timed = added.filter(t => t.reminderId).length;
+      callbacks.onTextDelta(
+        `Added ${added.length === 1 ? `“${added[0].text}”` : `${added.length} things`} to your to-do list.${
+          timed ? ` I’ll remind you about ${timed === added.length ? (timed === 1 ? 'it' : 'them') : `${timed} of them`}.` : ''
+        }`,
+      );
+      const sid = nextAgentId('surf_todo');
+      callbacks.onA2UIMessages(buildTodoSurface(sid, 'JUST ADDED', added), sid);
+      return true;
+    }
+    await TodoStore.load();
+    await PlansStore.refresh();
+    const range = parseDayRange(req.tomorrow ? 'tomorrow' : 'today');
+    const list = todosForRange(TodoStore.all(), range.start, range.end);
+    if (token.cancelled) return true;
+    const when = req.tomorrow ? 'tomorrow' : 'today';
+    if (!list.length) {
+      callbacks.onTextDelta(
+        `Your to-do list is empty for ${when}. Open Plans and tap **Say your day**, or tell me “add call the bank to my to-do list”.`,
+      );
+      return true;
+    }
+    const open = list.filter(t => !isTodoDone(t)).length;
+    callbacks.onTextDelta(open ? `${open} ${open === 1 ? 'thing' : 'things'} to do ${when}.` : `Everything for ${when} is done.`);
+    const sid = nextAgentId('surf_todo');
+    callbacks.onA2UIMessages(buildTodoSurface(sid, range.label, list), sid);
     return true;
   }
 
@@ -3267,6 +3348,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
   }
 
+  /** Holds a question that needs the model until loading ends, fails or is stopped. */
+  async function waitForModel(ctx: AgentContext, token: AgentCancelToken): Promise<void> {
+    const until = Date.now() + MODEL_WAIT_MS;
+    while (
+      !token.cancelled &&
+      !llm.isLoaded() &&
+      ctx.isModelLoading?.() &&
+      Date.now() < until
+    ) {
+      await new Promise<void>(resolve => setTimeout(resolve, 150));
+    }
+  }
+
   async function runAgentTurn(
     rawPrompt: string,
     history: ChatMessage[],
@@ -3291,6 +3385,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
       // A photo or document: answer about it (read on the phone).
       if (ctx.attachments?.length) {
+        await waitForModel(ctx, token);
+        if (token.cancelled) return;
         await runAttachmentRoute(prompt, history, ctx, token, cbs);
         return;
       }
@@ -3331,12 +3427,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         return;
       }
       const past = parsePastChatIntent(prompt);
+      if (past) {
+        await waitForModel(ctx, token);
+        if (token.cancelled) return;
+      }
       if (past && !llm.isLoaded()) {
         if (ctx.temporary) {
           callbacks.onTextDelta('Temporary chats don’t look at your other chats.');
           return;
         }
         await runPastChatsRoute(past.query, past.range?.label ?? null, token, callbacks);
+        return;
+      }
+      if (await runTodoRoute(prompt, ctx, token, callbacks)) {
         return;
       }
       // Scheduled tasks, reminders and "what's on tomorrow" are answered the
@@ -3475,11 +3578,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         await runQuickActionRoute(quickAction, token, callbacks);
         return;
       }
+      // Everything above is answered at once. From here on the model matters,
+      // so a message sent while it loads waits instead of getting a basic reply.
+      if (!wantsCloud) {
+        await waitForModel(ctx, token);
+        if (token.cancelled) return;
+      }
       if (wantsCloud && !cloudTried) {
         const res = await runCloudRoute(prompt, history, ctx, token, callbacks);
         if (res.answered) return;
         // Couldn't reach the cloud: answer on the phone, with a note.
         const local = withNote(callbacks, res.note);
+        await waitForModel(ctx, token);
+        if (token.cancelled) return;
         if (llm.isLoaded()) {
           await runLocalLlmMode(prompt, history, ctx, token, local);
         } else {

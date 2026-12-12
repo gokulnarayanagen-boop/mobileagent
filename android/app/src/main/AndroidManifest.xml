@@ -90,6 +90,8 @@
             <category android:name="android.intent.category.DEFAULT" />
             <data android:mimeType="image/*" />
             <data android:mimeType="application/pdf" />
+            <data android:mimeType="audio/*" />
+            <data android:mimeType="application/ogg" />
         </intent-filter>
         <intent-filter android:label="Ask Dex">
             <action android:name="android.intent.action.PROCESS_TEXT" />

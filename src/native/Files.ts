@@ -11,6 +11,14 @@ export interface PickedFile {
   bytes?: number;
 }
 
+/** A voice note shared from another app. */
+export interface SharedAudio {
+  kind: 'audio';
+  path: string;
+  name: string;
+  bytes?: number;
+}
+
 function need() {
   if (!native) throw new Error('Files are only available on the phone');
   return native;

@@ -112,9 +112,20 @@ class FilesModule(reactContext: ReactApplicationContext) :
             return try {
                 val mime = (context.contentResolver.getType(uri) ?: mimeHint.orEmpty()).lowercase()
                 val name = queryDisplayName(context, uri)
-                    ?: if (mime.startsWith("image/")) "Shared photo" else "Shared document"
+                    ?: if (mime.startsWith("image/")) "Shared photo" else if (mime.startsWith("audio/")) "Voice note" else "Shared document"
                 if (mime.startsWith("image/")) {
                     saveImageBundle(context, uri, name)
+                } else if (mime.startsWith("audio/") || mime == "application/ogg") {
+                    val target = File(attachmentsDirFor(context), "note_${System.currentTimeMillis()}.audio")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { input.copyTo(it, 64 * 1024) }
+                    } ?: return null
+                    android.os.Bundle().apply {
+                        putString("kind", "audio")
+                        putString("path", target.absolutePath)
+                        putString("name", name)
+                        putDouble("bytes", target.length().toDouble())
+                    }
                 } else {
                     val isPdf = mime == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
                     val ext = if (isPdf) "pdf" else "txt"

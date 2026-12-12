@@ -62,6 +62,20 @@ export const VoiceIO = {
     if (!VoiceIONative) return Promise.reject(new Error('No microphone'));
     return VoiceIONative.snapshotRecording();
   },
+  /** A shared voice note (Opus, M4A, MP3…) as a WAV Whisper can read. */
+  decodeVoiceNote(
+    path: string,
+    maxMs: number,
+  ): Promise<{ path: string; durationMs: number; cut: boolean }> {
+    if (!VoiceIONative?.decodeVoiceNote) {
+      return Promise.reject(new Error('Voice notes need the Android app.'));
+    }
+    return VoiceIONative.decodeVoiceNote(path, maxMs);
+  },
+  /** Deletes the recordings left from listening. */
+  clearRecordings(): Promise<boolean> {
+    return VoiceIONative?.clearRecordings ? VoiceIONative.clearRecordings() : Promise.resolve(true);
+  },
   cancelRecording(): Promise<boolean> {
     return VoiceIONative ? VoiceIONative.cancelRecording() : Promise.resolve(true);
   },
