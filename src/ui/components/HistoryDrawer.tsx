@@ -37,6 +37,7 @@ import type {
   ChatSession,
   UserPreferences,
 } from '../../types/ui';
+import { chatPreview, isSameDay, whenLabel } from '../chatPreview';
 import { colors, tints, type TintName } from '../theme';
 import { BreathingMark } from './BreathingMark';
 
@@ -75,42 +76,6 @@ const STYLE_LABELS: Record<UserPreferences['responseStyle'], string> = {
   natural: 'Natural',
   executive: 'Executive',
 };
-
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-
-function isSameDay(a: number, b: number): boolean {
-  const x = new Date(a);
-  const y = new Date(b);
-  return (
-    x.getFullYear() === y.getFullYear() &&
-    x.getMonth() === y.getMonth() &&
-    x.getDate() === y.getDate()
-  );
-}
-
-function whenLabel(ts: number): string {
-  const now = Date.now();
-  const mins = Math.floor(Math.max(0, now - ts) / 60000);
-  if (mins < 2) return 'Just now';
-  if (mins < 60) return `${mins} min ago`;
-  if (isSameDay(ts, now)) return `${Math.floor(mins / 60)} h ago`;
-  if (isSameDay(ts, now - 86400000)) return 'Yesterday';
-  if (now - ts < 6 * 86400000) return DAY_NAMES[new Date(ts).getDay()];
-  const d = new Date(ts);
-  return `${d.getDate()}/${d.getMonth() + 1}`;
-}
-
-function previewOf(session: ChatSession): string {
-  for (let i = session.messages.length - 1; i >= 0; i -= 1) {
-    const m = session.messages[i];
-    const text = (m.text || '')
-      .replace(/[*_`#>]+/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (text) return text.length > 44 ? `${text.slice(0, 43)}…` : text;
-  }
-  return 'Cards and actions';
-}
 
 /** The last reply is still asking the user to approve something. */
 function isWaiting(session: ChatSession): boolean {
@@ -321,11 +286,17 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
               numberOfLines={1}>
               {session.title}
             </Text>
-            <Text
-              style={[styles.rowSub, isActive && styles.rowSubActive]}
-              numberOfLines={1}>
-              {previewOf(session)} · {whenLabel(session.updatedAt)}
-            </Text>
+            <View style={styles.rowSubLine}>
+              <Text
+                style={[styles.rowSub, styles.rowPreview, isActive && styles.rowSubActive]}
+                numberOfLines={1}>
+                {chatPreview(session.messages)}
+              </Text>
+              <Text style={[styles.rowSub, isActive && styles.rowSubActive]}>
+                {' · '}
+                {whenLabel(session.updatedAt)}
+              </Text>
+            </View>
           </View>
           {waiting ? (
             <View
@@ -772,6 +743,13 @@ const styles = StyleSheet.create({
   },
   rowSubActive: {
     color: colors.textSecondary,
+  },
+  // The date keeps its place; a long message gives way.
+  rowSubLine: {
+    flexDirection: 'row',
+  },
+  rowPreview: {
+    flexShrink: 1,
   },
   waitDot: {
     width: 8,

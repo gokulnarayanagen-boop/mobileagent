@@ -22,6 +22,9 @@ const ModelNative = isAndroid ? NativeModules.ModelManager : undefined;
 export type VoiceIOEvent =
   | { type: 'level'; level: number; speaking: boolean; elapsedMs?: number }
   | { type: 'speech_start' | 'speech_end' | 'ready' }
+  /** A short silence that may be the end, and speech again after it. */
+  | { type: 'pause' | 'resumed' }
+  | { type: 'stt_fallback'; wanted: string; using: string }
   | { type: 'autostop'; reason: 'pause' | 'max' | 'no_speech' }
   | { type: 'stt_partial' | 'stt_final'; text: string; guesses?: string[] }
   | { type: 'stt_error'; code: number; error: string }
@@ -85,7 +88,24 @@ export const VoiceIO = {
       ? VoiceIONative.isOnDeviceRecognitionAvailable()
       : Promise.resolve({ onDevice: false, any: false });
   },
-  /** Names to listen out for, such as installed apps. Stays on the phone. */
+  /** Waits this long in silence before the recording counts as finished. */
+  setSilence(ms: number): Promise<boolean> {
+    return VoiceIONative?.setSilence ? VoiceIONative.setSilence(ms) : Promise.resolve(false);
+  },
+  /** Languages set on the phone ("en", "te"); empty when unknown. */
+  phoneLanguages(): Promise<string[]> {
+    return VoiceIONative?.phoneLanguages ? VoiceIONative.phoneLanguages() : Promise.resolve([]);
+  },
+  /** Whether the phone's own recogniser has the language it would use. */
+  speechLanguageState(language: string): Promise<{ tag: string; state: 'ready' | 'downloading' | 'missing' | 'unknown' }> {
+    return VoiceIONative?.speechLanguageState
+      ? VoiceIONative.speechLanguageState(language)
+      : Promise.resolve({ tag: language, state: 'unknown' });
+  },
+  downloadSpeechLanguage(tag: string): Promise<boolean> {
+    return VoiceIONative?.downloadSpeechLanguage ? VoiceIONative.downloadSpeechLanguage(tag) : Promise.resolve(false);
+  },
+  /** Names to listen out for: installed apps, contacts. Stays on the phone. */
   setListenWords(words: string[]): Promise<boolean> {
     return VoiceIONative?.setListenWords
       ? VoiceIONative.setListenWords(words)

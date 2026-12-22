@@ -9,6 +9,7 @@ import { tidyRequest } from '../src/agent/Normalize';
 import { parseLinkedCommand } from '../src/mesh/LinkedDevices';
 import { PlansStore } from '../src/plans/PlansStore';
 import type { ChatMessage } from '../src/types/ui';
+import { hearRight } from '../src/voice/HeardRight';
 
 const APPS = [
   ['WhatsApp', 'com.whatsapp'], ['YouTube', 'com.google.android.youtube'], ['Instagram', 'com.instagram.android'], ['Netflix', 'com.netflix.mediaclient'],
@@ -197,6 +198,19 @@ describe('messages and calls: checked on a card first', () => {
     expect(did(p, 'sendSms')).toEqual(['+919800000003', 'good morning']);
     expect(await p.say('ask Priya if she is coming')).toMatch(/I put it this way/);
     expect(did(p, 'sendSms')).toBeUndefined();
+  });
+  test('a person worked out from a sound gets a card, even with asking turned off', async () => {
+    const known = { apps: [], people: PEOPLE.map(x => x.name) };
+    const p = phone({ ask: false });
+    const call = hearRight(['Go, you Jendher.'], known);
+    expect(await p.say(call)).toMatch(/^Call Yugendher \(\+919800000004\)\?/);
+    expect(did(p, 'makeCall')).toBeUndefined();
+    const message = hearRight(['Message Freeya I am on the way'], known);
+    expect(await p.say(message)).toMatch(/message to Priya/);
+    expect(did(p, 'sendSms')).toBeUndefined();
+    // Heard clearly: called straight away.
+    await p.say(hearRight(['Call Amma.'], known));
+    expect(did(p, 'makeCall')).toEqual(expect.arrayContaining(['+919800000001']));
   });
   test('"him" is whoever was last talked about', async () => {
     const p = phone();

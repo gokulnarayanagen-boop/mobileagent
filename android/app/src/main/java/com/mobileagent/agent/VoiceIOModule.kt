@@ -65,6 +65,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
             "on my tablet", "my tab", "ring my tablet",
         )
         private const val FRAME_MS = 50
+        private const val EARLY_PAUSE_MS = 450
         private val INDIAN_LANGS = setOf("hi", "ta", "te", "kn", "ml", "mr", "bn", "gu")
     }
 
@@ -184,6 +185,9 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
     private var recordThread: Thread? = null
     private var startedAt = 0L
 
+    /** How long a silence ends the recording; can be stretched while it runs. */
+    @Volatile private var silenceLimitMs = 1300
+
     private fun cancelRecognizerSyncIfNeeded() {
         activeListenId = listenSeq.incrementAndGet()
         if (recognizer == null) return
@@ -220,7 +224,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         cancelRecognizerSyncIfNeeded()
         stopInternal()
 
-        val silenceMs = if (options?.hasKey("silenceMs") == true) options.getInt("silenceMs") else 1300
+        silenceLimitMs = if (options?.hasKey("silenceMs") == true) options.getInt("silenceMs") else 1300
         val maxMs = if (options?.hasKey("maxMs") == true) options.getInt("maxMs") else 30000
         val autoStop = if (options?.hasKey("autoStop") == true) options.getBoolean("autoStop") else true
 
@@ -271,6 +275,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                 var speechStarted = false
                 var loudRunMs = 0
                 var silentMs = 0
+                var pauseTold = false
                 var lastLevelEmit = 0L
 
                 try {
@@ -332,8 +337,17 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                                 }
                             }
                             silentMs = 0
+                            if (pauseTold) {
+                                pauseTold = false
+                                if (activeListenId == myId) emitType("resumed")
+                            }
                         } else if (speechStarted) {
                             silentMs += frameMs
+                            // Perhaps the end: reading can start while we wait to be sure.
+                            if (!pauseTold && silentMs >= EARLY_PAUSE_MS) {
+                                pauseTold = true
+                                if (activeListenId == myId) emitType("pause")
+                            }
                         } else {
                             loudRunMs = 0
                         }
@@ -350,7 +364,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                         }
 
                         val elapsed = now - startedAt
-                        if (autoStop && speechStarted && silentMs >= silenceMs) {
+                        if (autoStop && speechStarted && silentMs >= silenceLimitMs) {
                             if (activeListenId == myId) {
                                 emitType("autostop") { putString("reason", "pause") }
                             }
@@ -488,6 +502,26 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** "Remind me to…" and a breath: wait longer before taking it as finished. */
+    @ReactMethod
+    fun setSilence(ms: Double, promise: Promise) {
+        silenceLimitMs = ms.toInt().coerceIn(500, 6000)
+        promise.resolve(true)
+    }
+
+    /** The languages set on this phone, first one first: "en", "te". */
+    @ReactMethod
+    fun phoneLanguages(promise: Promise) {
+        val out = Arguments.createArray()
+        try {
+            val list = android.os.LocaleList.getDefault()
+            (0 until list.size()).map { list[it].language }.distinct().forEach { out.pushString(it) }
+        } catch (_: Exception) {
+            out.pushString(Locale.getDefault().language)
+        }
+        promise.resolve(out)
+    }
+
     /** Writes what has been heard so far, for live captions. */
     @ReactMethod
     fun snapshotRecording(promise: Promise) {
@@ -568,7 +602,7 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    /** Installed app names, from JS. Only ever given to the on-device recognizer. */
+    /** Names of apps and contacts, from JS. Only ever given to the on-device recognizer. */
     @Volatile
     private var listenWords: List<String> = emptyList()
 
@@ -643,6 +677,11 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                     } catch (_: Exception) {
                     }
                     recognizer = null
+                    // Said out loud in the app: Indian English is misheard by the US one.
+                    emitType("stt_fallback") {
+                        putString("wanted", tag)
+                        putString("using", "en-US")
+                    }
                     startOnDeviceRecognizerInternal(
                         tag = "en-US",
                         myId = myId,
@@ -725,6 +764,91 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         val inIndia = sim.equals("in", ignoreCase = true) ||
             (sim.isEmpty() && (zone == "Asia/Kolkata" || zone == "Asia/Calcutta"))
         return if (inIndia) "en-IN" else locale.toLanguageTag()
+    }
+
+    /** Whether the phone's own recogniser has this language ready: ready, missing or unknown. */
+    @ReactMethod
+    fun speechLanguageState(language: String?, promise: Promise) {
+        val tag = if (language.isNullOrBlank() || language == "auto") autoSpeechTag() else language
+        val answer = { state: String ->
+            promise.resolve(Arguments.createMap().apply {
+                putString("tag", tag)
+                putString("state", state)
+            })
+        }
+        val ctx = reactApplicationContext
+        if (Build.VERSION.SDK_INT < 33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) {
+            answer("unknown")
+            return
+        }
+        UiThreadUtil.runOnUiThread {
+            try {
+                val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                val done = AtomicInteger(0)
+                val finish = { state: String ->
+                    if (done.getAndIncrement() == 0) {
+                        try {
+                            r.destroy()
+                        } catch (_: Exception) {
+                        }
+                        answer(state)
+                    }
+                }
+                r.checkRecognitionSupport(
+                    speechIntent(tag),
+                    ContextCompat.getMainExecutor(ctx),
+                    object : android.speech.RecognitionSupportCallback {
+                        override fun onSupportResult(support: android.speech.RecognitionSupport) {
+                            val same = { list: List<String> ->
+                                list.any { it.replace('_', '-').equals(tag, ignoreCase = true) }
+                            }
+                            finish(
+                                when {
+                                    same(support.installedOnDeviceLanguages) -> "ready"
+                                    same(support.pendingOnDeviceLanguages) -> "downloading"
+                                    same(support.supportedOnDeviceLanguages) -> "missing"
+                                    else -> "unknown"
+                                },
+                            )
+                        }
+
+                        override fun onError(error: Int) = finish("unknown")
+                    },
+                )
+            } catch (_: Exception) {
+                answer("unknown")
+            }
+        }
+    }
+
+    /** Asks Android to fetch the language for its own recogniser. Only ever from a tap. */
+    @ReactMethod
+    fun downloadSpeechLanguage(tag: String, promise: Promise) {
+        val ctx = reactApplicationContext
+        if (Build.VERSION.SDK_INT < 33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) {
+            promise.resolve(false)
+            return
+        }
+        UiThreadUtil.runOnUiThread {
+            try {
+                val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+                r.triggerModelDownload(speechIntent(tag))
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    try {
+                        r.destroy()
+                    } catch (_: Exception) {
+                    }
+                }, 5000)
+                promise.resolve(true)
+            } catch (_: Exception) {
+                promise.resolve(false)
+            }
+        }
+    }
+
+    private fun speechIntent(tag: String) = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
     }
 
     @ReactMethod

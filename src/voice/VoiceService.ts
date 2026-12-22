@@ -13,9 +13,9 @@ import {
   VoiceIO,
   type VoiceIOEvent,
 } from '../native/NativeBridges';
-import { chooseHeard } from '../agent/AppNames';
 import type { VoiceEngineId, VoiceSettings } from '../types/ui';
 import { markdownToSpeech, splitThinking } from '../ui/markdown/parse';
+import { hearRight, listenHint, type KnownNames } from './HeardRight';
 
 export interface WhisperModelInfo {
   id: Exclude<VoiceEngineId, 'system'>;
@@ -43,11 +43,11 @@ export const WHISPER_MODELS: Record<
   whisper_small: {
     id: 'whisper_small',
     title: 'Whisper Small',
-    desc: 'Best with accents and mixed languages',
+    desc: 'A little better with mixed languages, much slower',
     fileName: 'ggml-small-q5_1.bin',
     url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin',
     sizeMb: 182,
-    speedNote: 'a little slower',
+    speedNote: 'about 4 times slower',
   },
 };
 
@@ -224,6 +224,8 @@ export function cleanTranscript(raw: string): string {
     .replace(/[♪♫]/g, ' ')
     .replace(/\*[^*]*\*/g, ' ')
     .replace(/\s+/g, ' ')
+    // "Launch Telegram," when the sound was cut there.
+    .replace(/[\s,;:–—-]+$/, '')
     .trim();
   if (!cleaned || /^[.\s,!?;:\-–—…'"()]+$/.test(cleaned)) {
     return '';
@@ -234,8 +236,15 @@ export function cleanTranscript(raw: string): string {
   return cleaned;
 }
 
-export function whisperLanguage(settings: VoiceSettings): string {
-  if (settings.language === 'auto') return 'auto';
+/**
+ * `phone`: the languages set on the phone. Told to guess, Whisper takes a
+ * second look at every recording and still hears Indian English as Welsh or
+ * Russian; on a phone used only in English there is nothing to guess.
+ */
+export function whisperLanguage(settings: VoiceSettings, phone: string[] = []): string {
+  if (settings.language === 'auto') {
+    return phone.length > 0 && phone.every(l => l.toLowerCase().startsWith('en')) ? 'en' : 'auto';
+  }
   if (settings.language.toLowerCase().startsWith('en')) return 'en';
   if (settings.mixedLanguages) return 'auto';
   return settings.language.split('-')[0] || 'auto';
@@ -246,9 +255,11 @@ export function whisperLanguage(settings: VoiceSettings): string {
  * wrong with accents ("Welsh", "Malay"). Which language to read it again in,
  * or null when the guess is one people here can pick.
  */
-export function retryLanguage(asked: string, detected: string | undefined): string | null {
+export function retryLanguage(asked: string, detected: string | undefined, phone: string[] = []): string | null {
   if (asked !== 'auto' || !detected) return null;
-  if (detected === 'ur') return 'hi'; // the same speech, in the wrong script
+  if (detected === 'ur' && !phone.includes('ur')) return 'hi'; // the same speech, in the wrong script
+  // With languages set on the phone, any other guess is a mistake.
+  if (phone.length > 0) return detected === 'en' || phone.includes(detected) ? null : 'en';
   return VOICE_LANGUAGES.some(l => l.tag.split('-')[0] === detected) ? null : 'en';
 }
 
@@ -318,6 +329,76 @@ export function joinSpoken(pieces: string[]): string {
     );
 }
 
+/** "Remind me to", "send it to": the rest is still coming. */
+const leftHanging = (text: string): boolean => LEFT_HANGING.test(text.replace(/[\s.,…?!-]+$/, ''));
+
+// -------------------------------------------------- the names on this phone
+
+interface PhoneFacts extends KnownNames {
+  /** People messaged lately, and family: the ones a name is likely to be. */
+  close: string[];
+  languages: string[];
+}
+
+const NAMES_LAST_MS = 10 * 60000;
+let facts: PhoneFacts = { apps: [], people: [], close: [], languages: [] };
+let factsAt = 0;
+let factsLoading: Promise<PhoneFacts> | null = null;
+
+const FAMILY = /^(?:amma|appa|mom|mum|mummy|dad|daddy|papa|nanna|maa|akka|anna|thammudu|chelli|bhai|didi|wife|husband|home)\b/i;
+
+/**
+ * Apps, contacts and languages here, so "Brave" isn't "brae" and a name is
+ * heard as a name. Names only, never numbers, and they stay on the phone.
+ * Contacts are used when already allowed; this never asks.
+ */
+function phoneFacts(): Promise<PhoneFacts> {
+  if (Date.now() - factsAt < NAMES_LAST_MS) return Promise.resolve(facts);
+  factsLoading ??= (async () => {
+    const quiet = async <T>(get: () => Promise<T>, otherwise: T): Promise<T> => {
+      try {
+        return (await get()) ?? otherwise;
+      } catch {
+        return otherwise;
+      }
+    };
+    const can = await quiet<Awaited<ReturnType<typeof DeviceAgent.getPermissionStatus>> | null>(() => DeviceAgent.getPermissionStatus(), null);
+    const [apps, contacts, notices, languages] = await Promise.all([
+      quiet(() => DeviceAgent.listInstalledApps(), []),
+      can?.contacts ? quiet(() => DeviceAgent.searchContacts('', 5000), []) : [],
+      can?.notificationListener ? quiet(() => DeviceAgent.getRecentNotifications(undefined, 60), []) : [],
+      quiet(() => VoiceIO.phoneLanguages(), []),
+    ]);
+    const people = [...new Set(contacts.map(c => c.name.trim()).filter(n => /\p{L}{2}/u.test(n)))];
+    const lately = new Set(notices.map(n => n.title.replace(/\s*\(.*$/, '').trim().toLowerCase()));
+    facts = {
+      apps: apps.map(a => a.label),
+      people,
+      close: [...people.filter(p => lately.has(p.toLowerCase())), ...people.filter(p => FAMILY.test(p) && !lately.has(p.toLowerCase()))].slice(0, 30),
+      languages,
+    };
+    factsAt = apps.length > 0 ? Date.now() : 0;
+    factsLoading = null;
+    quiet(() => VoiceIO.setListenWords([...facts.close, ...facts.apps.slice(0, 150), ...people.slice(0, 200)]), false);
+    return facts;
+  })();
+  return factsLoading;
+}
+
+/** Forgets the names, for tests and when contacts change hands. */
+export function forgetPhoneFacts(): void {
+  factsAt = 0;
+  factsLoading = null;
+  facts = { apps: [], people: [], close: [], languages: [] };
+}
+
+/** With no speech to go on, the hint itself can come back: "reminder, wake me up, hotspot". */
+export function isHintEcho(text: string, hint: string): boolean {
+  const said = text.toLowerCase().replace(/[.\s]+$/, '').split(/\s*,\s*/).filter(Boolean);
+  const given = new Set(hint.toLowerCase().split(/\s*[,.]\s*/).filter(Boolean));
+  return said.length >= 2 && said.filter(x => given.has(x)).length >= Math.max(2, said.length * 0.6);
+}
+
 /** Longest note taken with the mic, and longest shared voice note read. */
 export const LONG_NOTE_MS = 3 * 60000;
 export const SHARED_NOTE_MS = 10 * 60000;
@@ -338,15 +419,12 @@ export async function transcribeVoiceNote(
   try {
     const wav = await VoiceIO.decodeVoiceNote(path, SHARED_NOTE_MS);
     const ctx = await getWhisper(model.path);
-    const res = await ctx.transcribe(wav.path, {
-      language: whisperLanguage(settings),
-      maxThreads: 4,
-      translate: false,
-      beamSize: 1,
-      bestOf: 1,
-      temperature: 0,
-      maxContext: 0,
-    }).promise;
+    const options = { maxThreads: 4, translate: false, beamSize: 1, bestOf: 1, temperature: 0, maxContext: 0 };
+    // Somebody else's voice: any language people here speak is possible.
+    const language = whisperLanguage(settings);
+    let res = await ctx.transcribe(wav.path, { ...options, language }).promise;
+    const again = retryLanguage(language, res.language);
+    if (again) res = await ctx.transcribe(wav.path, { ...options, language: again }).promise;
     return { text: cleanTranscript(res.result ?? ''), cut: wav.cut };
   } finally {
     VoiceIO.clearRecordings().catch(() => {});
@@ -428,6 +506,21 @@ export async function startListening(
   return innerSession;
 }
 
+/** A reading begun before it was sure the user had finished. */
+interface EarlyReading {
+  dropped: boolean;
+  job: { stop: () => Promise<void> } | null;
+  text: Promise<string | null>;
+  /** How much of the recording it covers. */
+  coversMs: number;
+}
+
+/** Silence that ends a request, and how long to wait when it stops mid-sentence. */
+const SILENCE_MS = 1300;
+const UNFINISHED_SILENCE_MS = 2800;
+/** The longest a reading may hold the microphone open. */
+const READING_SILENCE_MS = 5000;
+
 function startWhisperSession(
   modelPath: string,
   settings: VoiceSettings,
@@ -443,15 +536,95 @@ function startWhisperSession(
   let partialJob: { stop: () => Promise<void> } | null = null;
   let partialPromise: Promise<void> | null = null;
   let finalJob: { stop: () => Promise<void> } | null = null;
-  const language = whisperLanguage(settings);
-  const transcribeOpts = {
-    language,
+  /** Reading begun at a short pause, in case that was the end. */
+  let early: EarlyReading | null = null;
+  const quickOpts = {
     maxThreads: 4,
     translate: false,
     beamSize: 1,
     bestOf: 1,
     temperature: 0,
     maxContext: 0,
+  };
+  const about = phoneFacts();
+
+  /** The reading that counts: several weighed, with the names here in mind. */
+  const readCarefully = async (path: string, onJob: (job: { stop: () => Promise<void> } | null) => void, stillWanted: () => boolean): Promise<string | null> => {
+    const ctx = await ctxPromise;
+    const phone = await about;
+    if (!stillWanted()) return null;
+    const language = whisperLanguage(settings, phone.languages);
+    const hint = opts.longNote || (language !== 'en' && language !== 'auto') ? '' : listenHint({ apps: phone.apps, people: phone.close });
+    const careful = {
+      ...quickOpts,
+      ...(opts.longNote ? null : { beamSize: 5 }),
+      // A hint is only read when the model may look back.
+      ...(hint ? { prompt: hint, maxContext: 224 } : null),
+    };
+    const read = async (options: Record<string, unknown>) => {
+      const job = ctx.transcribe(path, options);
+      onJob(job);
+      try {
+        return await job.promise;
+      } finally {
+        onJob(null);
+      }
+    };
+    let res = await read({ ...careful, language });
+    if (!stillWanted()) return null;
+    const again = retryLanguage(language, res.language, phone.languages);
+    if (again) res = await read({ ...careful, language: again });
+    if (!stillWanted()) return null;
+    let text = cleanTranscript(res.result ?? '');
+    if (hint && isHintEcho(text, hint)) {
+      res = await read({ ...quickOpts, language: again ?? language });
+      text = cleanTranscript(res.result ?? '');
+    }
+    return stillWanted() ? text : null;
+  };
+
+  const readEarly = () => {
+    if (ended || finishing || early || opts.longNote) return;
+    const mine: EarlyReading = { dropped: false, job: null, text: Promise.resolve(null), coversMs: 0 };
+    const wanted = () => !ended && !mine.dropped;
+    early = mine;
+    // The microphone stays open until this is read: it ends no later than it
+    // would have, and someone who goes on speaking is still heard.
+    let wait = SILENCE_MS;
+    VoiceIO.setSilence?.(READING_SILENCE_MS).catch(() => {});
+    mine.text = (async () => {
+      try {
+        // One reading at a time: the live preview makes way.
+        await partialJob?.stop().catch(() => {});
+        await partialPromise?.catch(() => {});
+        if (!wanted()) return null;
+        const snap = await VoiceIO.snapshotRecording();
+        if (!wanted() || snap.durationMs < 600) return null;
+        mine.coversMs = snap.durationMs;
+        const text = await readCarefully(snap.path, job => { mine.job = job; }, wanted);
+        if (text && wanted() && !finishing) {
+          cb.onPartial?.(text);
+          if (leftHanging(text)) wait = UNFINISHED_SILENCE_MS;
+        }
+        return text;
+      } catch {
+        return null;
+      } finally {
+        if (wanted() && !finishing) VoiceIO.setSilence?.(wait).catch(() => {});
+      }
+    })();
+  };
+
+  /** Speaking again: what was read so far is only the beginning. */
+  const dropEarly = () => {
+    const old = early;
+    if (!old || finishing) return;
+    old.dropped = true;
+    old.job?.stop().catch(() => {});
+    VoiceIO.setSilence?.(SILENCE_MS).catch(() => {});
+    old.text.finally(() => {
+      if (early === old) early = null;
+    });
   };
 
   let startPromise: Promise<boolean> | null = null;
@@ -507,29 +680,23 @@ function startWhisperSession(
           cb.onState?.('idle');
           return;
         }
-        const ctx = await ctxPromise;
+        // Read already, while waiting to be sure this was the end. When only a
+        // tap ends it, something said softly after the pause may be missing.
+        let text = await (early?.text ?? null);
+        if (early && !settings.sendOnPause && take.durationMs - early.coversMs > 1500) text = null;
         if (ended) return;
         for (let i = 0; i < 40 && partialBusy; i += 1) {
           await new Promise<void>(r => setTimeout(r, 50));
           if (ended) return;
         }
-        // The one that counts: weigh several readings, not just the first.
-        const careful = { ...transcribeOpts, ...(opts.longNote ? null : { beamSize: 5 }) };
-        let job = ctx.transcribe(take.path, careful);
-        finalJob = job;
-        let res = await job.promise;
-        const again = ended ? null : retryLanguage(language, res.language);
-        if (again) {
-          job = ctx.transcribe(take.path, { ...careful, language: again });
-          finalJob = job;
-          res = await job.promise;
-        }
+        if (text === null) text = await readCarefully(take.path, job => { finalJob = job; }, () => !ended);
         finalJob = null;
         if (ended) return;
+        const names = await about;
+        if (ended) return;
         cleanup();
-        const text = cleanTranscript(res.result ?? '');
         if (text) {
-          cb.onFinal(text);
+          cb.onFinal(opts.longNote ? text : hearRight([text], names));
         } else {
           cb.onError?.('I didn’t catch that. Try again.', 'no_speech');
         }
@@ -553,6 +720,10 @@ function startWhisperSession(
     partialJob = null;
     finalJob?.stop().catch(() => {});
     finalJob = null;
+    if (early) {
+      early.dropped = true;
+      early.job?.stop().catch(() => {});
+    }
     VoiceIO.cancelRecording().catch(() => {});
     cb.onState?.('idle');
   };
@@ -563,6 +734,10 @@ function startWhisperSession(
       cb.onLevel?.(ev.level, ev.speaking);
     } else if (ev.type === 'speech_start') {
       heardSpeech = true;
+    } else if (ev.type === 'pause') {
+      readEarly();
+    } else if (ev.type === 'resumed') {
+      dropEarly();
     } else if (ev.type === 'stt_error') {
       cleanup();
       VoiceIO.cancelRecording().catch(() => {});
@@ -581,7 +756,7 @@ function startWhisperSession(
   });
 
   const partialTimer = setInterval(() => {
-    if (ended || finishing || partialBusy || !heardSpeech) return;
+    if (ended || finishing || partialBusy || early || !heardSpeech) return;
     // Previews only cover the first seconds; don't keep copying a long note.
     if (opts.longNote && Date.now() - openedAt > 14000) return;
     partialBusy = true;
@@ -590,13 +765,13 @@ function startWhisperSession(
         const ctx = await ctxPromise;
         if (ended || finishing) return;
         const snap = await VoiceIO.snapshotRecording();
-        if (ended || finishing || snap.durationMs < 600 || snap.durationMs > 12000) return;
-        const job = ctx.transcribe(snap.path, transcribeOpts);
+        if (ended || finishing || early || snap.durationMs < 600 || snap.durationMs > 12000) return;
+        const job = ctx.transcribe(snap.path, { ...quickOpts, language: whisperLanguage(settings, facts.languages) });
         partialJob = job;
         const res = await job.promise;
         partialJob = null;
         const text = cleanTranscript(res.result ?? '');
-        if (!ended && !finishing && text) cb.onPartial?.(text);
+        if (!ended && !finishing && !early && text) cb.onPartial?.(text);
       } catch {
         // A failed preview is fine; the final pass is what counts.
       } finally {
@@ -609,7 +784,7 @@ function startWhisperSession(
   }, 2000);
 
   startPromise = VoiceIO.startRecording({
-    silenceMs: 1300,
+    silenceMs: SILENCE_MS,
     maxMs: opts.longNote ? LONG_NOTE_MS : 30000,
     autoStop: opts.longNote ? false : settings.sendOnPause,
   });
@@ -629,23 +804,6 @@ function startWhisperSession(
   return { finish, cancel };
 }
 
-let appLabels: string[] = [];
-let appLabelsAt = 0;
-/** Teaches the recognizer the names of the apps here, so "Brave" isn't "brae". */
-function learnAppNames(): void {
-  if (Date.now() - appLabelsAt < 10 * 60000) return;
-  appLabelsAt = Date.now();
-  Promise.resolve()
-    .then(() => DeviceAgent.listInstalledApps())
-    .then(apps => {
-      appLabels = apps.map(a => a.label);
-      return VoiceIO.setListenWords(appLabels.slice(0, 150));
-    })
-    .catch(() => {
-      appLabelsAt = 0;
-    });
-}
-
 function startSystemSession(
   settings: VoiceSettings,
   cb: ListenCallbacks,
@@ -655,7 +813,7 @@ function startSystemSession(
   let ended = false;
   let finishing = false;
   let lastText = '';
-  learnAppNames();
+  phoneFacts().catch(() => {});
   // The phone's recognizer stops at every pause. A long note starts it again
   // and joins the pieces until the user taps done.
   const openedAt = Date.now();
@@ -731,7 +889,7 @@ function startSystemSession(
       case 'stt_final':
         if (keepGoing(ev.text || lastText)) break;
         if (ev.text && !(opts.longNote && !finishing)) {
-          lastText = chooseHeard(ev.guesses?.length ? ev.guesses : [ev.text], appLabels);
+          lastText = hearRight(ev.guesses?.length ? ev.guesses : [ev.text], facts);
         }
         cleanup();
         cb.onState?.('idle');
@@ -754,6 +912,9 @@ function startSystemSession(
         }
         break;
       }
+      case 'stt_fallback':
+        cb.onEngine?.('Phone · English (US) only', true);
+        break;
       default:
         break;
     }

@@ -82,24 +82,6 @@ function matchOne(q: string, apps: NamedApp[]): ReturnType<typeof matchAppName> 
   return { choices: tied.slice(0, 3).map(t => t.app.label) };
 }
 
-/**
- * The recognizer's best reading of what was said. Its first guess, unless that
- * asks to open an app that isn't here and another guess names one that is.
- */
-export function chooseHeard(guesses: string[], appLabels: string[]): string {
-  const first = guesses[0] ?? '';
-  const names = new Set(appLabels.map(squash));
-  const target = (g: string) =>
-    g
-      .match(/\b(?:open|launch|start)\s+(?:the\s+)?(.+?)(?:\s+app)?(?:\s+(?:on|in)\s+(?:my\s+|the\s+)?\w+)?[.!?]*$/i)?.[1];
-  const isApp = (g: string) => {
-    const t = target(g);
-    return t !== undefined && names.has(squash(t));
-  };
-  if (!target(first) || isApp(first)) return first;
-  return guesses.find(isApp) ?? first;
-}
-
 /** What people call apps, and the packages that could be (first one installed wins). */
 const NICKNAMES: Array<[RegExp, string[]]> = [
   [/^(?:g\s?pay|google\s?pay|gpay|tez)$/, ['com.google.android.apps.nbu.paisa.user']],

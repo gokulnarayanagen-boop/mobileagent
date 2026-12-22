@@ -170,6 +170,7 @@ import { splitRequests, understands } from './Understand';
 import { checkToolArgs, doneInWords, fitResult } from '../tools/ToolArgs';
 import { callKey, mayBeCall } from '../tools/ToolCalls';
 import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
+import { wasGuessed } from '../voice/HeardRight';
 import { plainlyMeant, selectTools } from '../tools/ToolSelection';
 import { Needle } from '../llm/Needle';
 import { CURATED_GGUF_CATALOG } from '../native/ModelManager';
@@ -2376,8 +2377,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       note: ambiguous ? 'More than one contact matches. Pick the right one on the card.' : '',
       matches: ambiguous ? ranked : undefined,
       // Sure enough to send without a card: one person, by name or family word,
-      // not a spelling guess.
-      certain: !ambiguous && best.score <= 3,
+      // not a spelling guess or one the microphone made.
+      certain: !ambiguous && best.score <= 3 && !wasGuessed(name),
     };
   }
 

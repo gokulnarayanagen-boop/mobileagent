@@ -1,4 +1,7 @@
-import { chooseHeard, matchAppName } from '../src/agent/AppNames';
+import { matchAppName } from '../src/agent/AppNames';
+import { hearRight } from '../src/voice/HeardRight';
+
+const chooseHeard = (guesses: string[], apps: string[]) => hearRight(guesses, { apps, people: [] });
 
 const apps = ['Brave', 'YouTube', 'YouTube Music', 'WhatsApp', 'Instagram', 'Samsung Notes', 'Phone', 'Photos', 'Maps', 'Camera', 'Telegram', 'Gmail'].map(
   label => ({ label, packageName: `com.x.${label}` }),

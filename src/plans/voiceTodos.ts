@@ -285,9 +285,16 @@ export type TodoRequest =
   | { kind: 'done'; title: string };
 
 const LIST = '(?:to[- ]?dos?|task)(?: ?list)?';
+/** "Add milk to my list": there is only one list to put it on. */
+const SHOPPING = '(?:shopping|grocery|groceries|buying)[- ]?list';
 
 export function parseTodoRequest(prompt: string): TodoRequest | null {
   const p = prompt.trim().replace(/[.?!]+$/, '');
+  const item = p.match(new RegExp(`^(?:please )?(?:add|put|note|write) ([\\s\\S]+?) (?:to|on|in|into|down on) (?:my |the |our )?(?:(${SHOPPING})|list)$`, 'i'));
+  if (item && !/^(?:this|that|it|these|those|them)$/i.test(item[1])) {
+    // "Milk" on a shopping list is something to buy.
+    return { kind: 'add', note: item[2] && !startsTask(item[1]) ? `buy ${item[1].trim()}` : item[1].trim() };
+  }
   const m =
     p.match(new RegExp(`^(?:please )?(?:add|put) ([\\s\\S]+?) (?:to|on|in|into) (?:my |the |today['’]?s )?${LIST}$`, 'i')) ??
     p.match(
@@ -318,7 +325,8 @@ export function parseTodoRequest(prompt: string): TodoRequest | null {
     new RegExp(
       `^(?:(?:show|open|see|read|check|give)(?: me)?|what(?:['’]?s| is| are)?(?: left)?(?: on| in)?)?\\s*(?:my |the |today['’]?s |tomorrow['’]?s )?(?:to[- ]?dos?(?: ?list)?|task list|tasks for (?:today|tomorrow))(?: (?:for )?(?:today|tomorrow))?$`,
       'i',
-    ).test(p)
+    ).test(p) ||
+    new RegExp(`^(?:show(?: me)?|open|see|read(?: me)?|check|what(?:['’]?s| is)(?: left)? on) my (?:${SHOPPING}|list)(?: (?:for )?(?:today|tomorrow))?$`, 'i').test(p)
   ) {
     return { kind: 'show', tomorrow: /\btomorrow\b/i.test(p) };
   }

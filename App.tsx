@@ -97,6 +97,7 @@ import type {
   UserPreferences,
   VoiceSettings,
 } from './src/types/ui';
+import { chatToOpen } from './src/ui/chatPreview';
 import { HistoryDrawer } from './src/ui/components/HistoryDrawer';
 import { A2UIGalleryModal } from './src/ui/screens/A2UIGalleryModal';
 import { AccessSheet } from './src/ui/screens/AccessSheet';
@@ -650,9 +651,10 @@ function AppShell() {
       if (!mounted) return;
       if (saved) {
         if (saved.sessions && saved.sessions.length > 0) {
-          setSessions(saved.sessions);
-          const empty = saved.sessions.find(s => s.messages.length === 0);
-          setActiveSessionId(empty ? empty.id : saved.sessions[0].id);
+          // Yesterday's chat stays in the list; the app opens ready for a new one.
+          const open = chatToOpen(saved.sessions) ?? createEmptySession();
+          setSessions(saved.sessions.some(s => s.id === open.id) ? saved.sessions : [open, ...saved.sessions]);
+          setActiveSessionId(open.id);
         }
         if (saved.preferences) {
           setPreferences(prev => ({

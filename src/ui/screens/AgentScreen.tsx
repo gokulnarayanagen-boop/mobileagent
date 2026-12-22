@@ -62,6 +62,7 @@ import { llamaEngine } from '../../llm/LlamaEngine';
 import { MemoryBank } from '../../memory/MemoryBank';
 import { buildDraftRecipientUpdate } from '../../agent/RealSurfaceBuilder';
 import { parseYesNo, voiceCardAction } from '../../voice/VoiceConfirm';
+import { readableReply } from '../chatPreview';
 import { MarkdownText } from '../components/MarkdownText';
 import { ModelLoadingCard } from '../components/ModelLoadingCard';
 import { SourcesRow } from '../components/SourcesRow';
@@ -257,7 +258,7 @@ const AssistantBody: React.FC<{
       ) : null}
       {parts.answer ? (
         <MarkdownText
-          text={parts.answer}
+          text={streaming ? parts.answer : readableReply(parts.answer)}
           streaming={streaming && thinkingDone}
           sources={sources}
         />
@@ -525,10 +526,24 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     );
   }, [onUpdateSession, session.id]);
 
+  /** A chat opens at its newest message, however long its cards take to draw. */
+  const landAtEndRef = useRef(false);
+  const hasMessagesRef = useRef(false);
+  hasMessagesRef.current = session.messages.length > 0;
+  const keepAtEnd = useCallback(() => {
+    if (landAtEndRef.current) scrollRef.current?.scrollToEnd({ animated: false });
+  }, []);
+
   useEffect(() => {
     stopGeneration();
     setShowScrollBottom(false);
-  }, [session.id, stopGeneration]);
+    landAtEndRef.current = hasMessagesRef.current;
+    keepAtEnd();
+    const settled = setTimeout(() => {
+      landAtEndRef.current = false;
+    }, 900);
+    return () => clearTimeout(settled);
+  }, [keepAtEnd, session.id, stopGeneration]);
 
   const executePrompt = useCallback(
     async (
@@ -1456,6 +1471,10 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         ]}
         keyboardShouldPersistTaps="handled"
         onScroll={handleScroll}
+        onContentSizeChange={keepAtEnd}
+        onScrollBeginDrag={() => {
+          landAtEndRef.current = false;
+        }}
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}>
         {isEmpty ? (

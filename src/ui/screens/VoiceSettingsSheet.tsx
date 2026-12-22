@@ -59,6 +59,7 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
     whisper_small: { downloaded: false, progress: null, sizeMb: WHISPER_MODELS.whisper_small.sizeMb },
   });
   const [systemOnDevice, setSystemOnDevice] = useState<boolean | null>(null);
+  const [phoneSpeech, setPhoneSpeech] = useState<{ tag: string; state: 'ready' | 'downloading' | 'missing' | 'unknown' }>({ tag: 'en-IN', state: 'unknown' });
   const [picker, setPicker] = useState<'none' | 'language' | 'voice'>('none');
   const [voices, setVoices] = useState<TtsVoice[]>([]);
   const [loadingVoices, setLoadingVoices] = useState(false);
@@ -92,7 +93,10 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
     VoiceIO.recognitionSupport()
       .then(r => setSystemOnDevice(r.onDevice))
       .catch(() => setSystemOnDevice(false));
-  }, []);
+    VoiceIO.speechLanguageState(settings.language)
+      .then(setPhoneSpeech)
+      .catch(() => {});
+  }, [settings.language]);
 
   useEffect(() => {
     if (visible) {
@@ -142,6 +146,12 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
       .finally(() => {
         delete cancelRef.current[id];
       });
+  };
+
+  const downloadPhoneSpeech = async () => {
+    const asked = await VoiceIO.downloadSpeechLanguage(phoneSpeech.tag).catch(() => false);
+    if (asked) setPhoneSpeech(p => ({ ...p, state: 'downloading' }));
+    else setDownloadError('The phone would not start that download. Try it in the phone’s own voice typing settings.');
   };
 
   const engineOk = (id: VoiceEngineId) =>
@@ -199,6 +209,10 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
       meta:
         systemOnDevice === null
           ? '0 MB'
+          : systemOnDevice && phoneSpeech.state === 'missing'
+          ? `${languageLabel(phoneSpeech.tag)} is not on this phone yet, so it mishears more`
+          : systemOnDevice && phoneSpeech.state === 'downloading'
+          ? `Your phone is downloading ${languageLabel(phoneSpeech.tag)}`
           : systemOnDevice
           ? '0 MB · on-device engine found'
           : '0 MB · less accurate',
@@ -360,6 +374,15 @@ export const VoiceSettingsSheet: React.FC<VoiceSettingsSheetProps> = ({
                     onPress={() => startDownload(e.id as Exclude<VoiceEngineId, 'system'>)}>
                     <Download size={15} color={colors.accentBright} />
                     <Text style={styles.dlText}>Download</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {e.id === 'system' && phoneSpeech.state === 'missing' ? (
+                  <TouchableOpacity
+                    accessibilityLabel={`Download ${languageLabel(phoneSpeech.tag)} for the phone's recognizer`}
+                    style={styles.dlBtn}
+                    onPress={downloadPhoneSpeech}>
+                    <Download size={15} color={colors.accentBright} />
+                    <Text style={styles.dlText}>Get {languageLabel(phoneSpeech.tag)}</Text>
                   </TouchableOpacity>
                 ) : null}
                 {downloading ? (

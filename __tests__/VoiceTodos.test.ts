@@ -146,3 +146,24 @@ describe('asking in chat', () => {
     },
   );
 });
+
+describe('one list, whatever it is called', () => {
+  test.each([
+    ['add milk to my list', 'milk'],
+    ['add eggs and bread to my shopping list', 'buy eggs and bread'],
+    ['put rice on the grocery list', 'buy rice'],
+    ['add call the bank to my list', 'call the bank'],
+    ['add buy milk to my shopping list', 'buy milk'],
+  ])('%s', (said, note) => {
+    expect(parseTodoRequest(said)).toEqual({ kind: 'add', note });
+  });
+  test("what's on it", () => {
+    expect(parseTodoRequest("what's on my shopping list")).toEqual({ kind: 'show', tomorrow: false });
+    expect(parseTodoRequest('show my list')).toEqual({ kind: 'show', tomorrow: false });
+  });
+  test('other lists are not this one', () => {
+    for (const t of ['add this song to my playlist', 'add it to my reading list', 'make a list of fruits', 'turn this into a list', 'add that to the list', 'show the list of countries']) {
+      expect(parseTodoRequest(t)).toBeNull();
+    }
+  });
+});
