@@ -244,6 +244,7 @@ class ReminderReceiver : BroadcastReceiver() {
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         ReminderScheduler.rescheduleAll(context)
+        RulesEngine.schedule(context.applicationContext)
     }
 }
 

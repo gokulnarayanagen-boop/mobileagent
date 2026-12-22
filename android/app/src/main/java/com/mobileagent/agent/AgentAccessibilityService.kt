@@ -435,6 +435,7 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        ScrollGuard.clear()
         clearCachedNodes()
         instance = null
         super.onDestroy()
@@ -445,6 +446,8 @@ class AgentAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // Which app came to the front, for the apps the user wants guarded.
+        if (event != null) try { ScrollGuard.onEvent(this, event) } catch (_: Exception) {}
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == applicationContext.packageName) return

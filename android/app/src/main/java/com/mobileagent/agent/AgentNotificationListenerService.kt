@@ -1,6 +1,7 @@
 package com.mobileagent.agent
 
 import android.app.Notification
+import android.app.Person
 import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
@@ -9,11 +10,16 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Telephony
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.WritableMap
+import java.util.concurrent.Executors
 
 class AgentNotificationListenerService : NotificationListenerService() {
 
@@ -26,6 +32,10 @@ class AgentNotificationListenerService : NotificationListenerService() {
         var instance: AgentNotificationListenerService? = null
             private set
 
+        /** "Amma (3 messages)" */
+        private val COUNT = Regex("\\s*\\(\\d+\\s+(?:new\\s+)?(?:messages?|unread)\\)", RegexOption.IGNORE_CASE)
+        private val OWN = setOf("you", "me")
+
         fun replyToNotification(context: Context, key: String, messageText: String): Boolean {
             val handle = NotificationStore.getReplyHandle(key) ?: return false
             val fillInIntent = Intent()
@@ -36,6 +46,8 @@ class AgentNotificationListenerService : NotificationListenerService() {
             RemoteInput.addResultsToIntent(handle.remoteInputs, fillInIntent, results)
             return try {
                 handle.action.actionIntent.send(context, 0, fillInIntent)
+                NotificationStore.markAnswered(key)
+                RulesEngine.onSeen(context, key)
                 true
             } catch (_: Exception) {
                 false
@@ -61,8 +73,9 @@ class AgentNotificationListenerService : NotificationListenerService() {
                         }
                     }
                     try {
+                        // Cleared, not read: whoever wrote still waits.
+                        NotificationStore.markDismissed(sbn.key, false)
                         svc.cancelNotification(sbn.key)
-                        NotificationStore.markDismissed(sbn.key)
                         count += 1
                     } catch (_: Exception) {
                     }
@@ -145,14 +158,32 @@ class AgentNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /** Locking and writing to the memory, off the main thread and in order. */
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Messages already looked at: an alert comes again with every new message in the chat. */
+    private val seen = object : LinkedHashMap<String, Boolean>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 3000
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
         isConnected = true
+        val ctx = applicationContext
+        // What came while Android had this part of Dex asleep still counts as new.
+        val until = getSharedPreferences("dex_listener", MODE_PRIVATE).getLong("until", Long.MAX_VALUE)
+        worker.execute { NotificationStore.loadSwiped(ctx) }
         try {
-            activeNotifications?.forEach { sbn -> captureNotification(sbn) }
+            activeNotifications?.sortedBy { it.postTime }?.forEach { captureNotification(it, until) }
         } catch (_: Exception) {
             // Ignore initial seed errors
+        }
+        try {
+            RulesEngine.start(ctx)
+            ScreenshotReader.watch(ctx)
+        } catch (_: Exception) {
         }
     }
 
@@ -164,65 +195,167 @@ class AgentNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn != null) {
-            captureNotification(sbn)
+            captureNotification(sbn, 0L)
         }
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        if (sbn != null) {
-            NotificationStore.markDismissed(sbn.key)
+    override fun onNotificationRemoved(sbn: StatusBarNotification?, rankingMap: RankingMap?, reason: Int) {
+        if (sbn == null) return
+        // Opened (1), or taken away by the app itself (8, 9) because the chat was read or answered.
+        // Anything else is a swipe or a clean-up: they still wait for an answer.
+        val opened = reason == 1 || reason == 8 || reason == 9
+        NotificationStore.markDismissed(sbn.key, opened)
+        val ctx = applicationContext
+        if (opened) RulesEngine.onSeen(ctx, sbn.key)
+        if (ChatApps.has(sbn.packageName)) {
+            worker.execute {
+                NotificationStore.saveSwiped(ctx)
+                DexWidget.refresh(ctx)
+                DayModule.changed()
+            }
+        }
+        val n = sbn.notification ?: return
+        if (n.category == Notification.CATEGORY_ALARM && (n.fullScreenIntent != null || (n.flags and Notification.FLAG_ONGOING_EVENT) != 0)) {
+            main.postDelayed({ if (!isSnoozed(sbn.packageName)) RulesEngine.onAlarmDone(ctx) }, 2500)
         }
     }
 
-    private fun captureNotification(sbn: StatusBarNotification) {
-        if (sbn.packageName == applicationContext.packageName) return
+    /** The clock says so in an alert of its own. */
+    private fun isSnoozed(pkg: String): Boolean = try {
+        activeNotifications.orEmpty().any { a ->
+            a.packageName == pkg && listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT).any {
+                a.notification?.extras?.getCharSequence(it)?.contains("snooz", ignoreCase = true) == true
+            }
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private class Line(val who: String, val text: String, val at: Long, val mine: Boolean)
+
+    /** [until]: only messages newer than this count as new. */
+    private fun captureNotification(sbn: StatusBarNotification, until: Long) {
+        val ctx = applicationContext
+        if (sbn.packageName == ctx.packageName) return
+        // Nothing from before Dex was installed, not even an alert still on the screen.
+        val since = ReadingSince.ms(ctx)
+        if (sbn.postTime < since) return
 
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: Bundle.EMPTY
+        val chat = ChatApps.has(sbn.packageName)
+        val sms = ChatApps.isSms(sbn.packageName) || sbn.packageName == Telephony.Sms.getDefaultSmsPackage(ctx)
+        // "5 messages from 3 chats" on top of the chats themselves.
+        if ((chat || sms) && (notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val replyHandle = extractReplyHandle(notification)
         val isOngoing = (notification.flags and Notification.FLAG_ONGOING_EVENT) != 0
         if (isOngoing && replyHandle == null) return
 
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val lines = messagesIn(extras).filter { it.at >= since }
+        val group = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false)
+        val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim().orEmpty()
         var text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) {
             text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         }
         if (text.isEmpty()) {
-            text = extractMessagingStyleText(extras)
+            text = lines.takeLast(3).joinToString("\n") { if (it.who.isNotEmpty()) "${it.who}: ${it.text}" else it.text }
         }
 
         if (title.isEmpty() && text.isEmpty()) return
 
         val appName = resolveAppLabel(sbn.packageName)
-        val captured = CapturedNotification(
-            key = sbn.key,
-            packageName = sbn.packageName,
-            appName = appName,
-            title = title.ifEmpty { appName },
-            text = text,
-            timestamp = sbn.postTime,
-            canReply = replyHandle != null,
-            dismissed = false
+        val answered = lines.lastOrNull()?.mine == true
+        NotificationStore.upsert(
+            CapturedNotification(
+                key = sbn.key,
+                packageName = sbn.packageName,
+                appName = appName,
+                title = title.ifEmpty { appName },
+                text = text,
+                timestamp = lines.lastOrNull()?.at ?: sbn.postTime,
+                canReply = replyHandle != null,
+                dismissed = false,
+                isGroup = group,
+                answered = answered,
+                count = lines.takeLastWhile { !it.mine }.size.coerceAtLeast(1),
+            ),
+            replyHandle,
         )
-        NotificationStore.upsert(captured, replyHandle)
-    }
 
-    @Suppress("DEPRECATION")
-    private fun extractMessagingStyleText(extras: Bundle): String {
-        val messages = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return ""
-        val lines = mutableListOf<String>()
-        for (parcel in messages.takeLast(3)) {
-            if (parcel is Bundle) {
-                val sender = parcel.getCharSequence("sender")?.toString()?.trim().orEmpty()
-                val body = parcel.getCharSequence("text")?.toString()?.trim().orEmpty()
-                if (body.isNotEmpty()) {
-                    lines.add(if (sender.isNotEmpty()) "$sender: $body" else body)
+        val name = conversation.ifEmpty { title }.replace(COUNT, "").trim()
+        when {
+            chat -> {
+                if (answered) RulesEngine.onSeen(ctx, sbn.key)
+                // An alert without messages in it ("Checking for new messages") is not one.
+                val all = lines.ifEmpty { if (replyHandle == null || text.isEmpty()) emptyList() else listOf(Line("", text, whenOf(sbn), false)) }
+                for (l in all) onMessage(sbn, appName, name, group, l, until)
+                worker.execute {
+                    DexWidget.refresh(ctx)
+                    DayModule.changed()
                 }
+                if (ScamGuard.isQuiet(ctx, name)) hush(sbn)
+            }
+            sms -> {
+                val l = lines.lastOrNull() ?: Line("", text, whenOf(sbn), false)
+                if (!l.mine && isNew(sbn, name, l, until)) {
+                    RulesEngine.onMessage(ctx, sbn.key, name, "", l.text, l.at)
+                    RulesEngine.onPayment(ctx, l.text)
+                    ScamGuard.onMessage(ctx, "SMS", name, l.text)
+                    // The SMS itself is written a moment after its alert.
+                    main.postDelayed({ DayModule.changed() }, 1500)
+                }
+                if (ScamGuard.isQuiet(ctx, name)) hush(sbn)
             }
         }
-        return lines.joinToString("\n")
+    }
+
+    private fun whenOf(sbn: StatusBarNotification): Long = sbn.notification.`when`.takeIf { it in 1L..System.currentTimeMillis() } ?: sbn.postTime
+
+    private fun ref(sbn: StatusBarNotification, chat: String, l: Line): String = "chat|${sbn.packageName}|$chat|${l.at}|${l.text}"
+
+    private fun isNew(sbn: StatusBarNotification, chat: String, l: Line, until: Long): Boolean {
+        if (seen.put(ref(sbn, chat, l), true) != null || l.at <= until) return false
+        val p = getSharedPreferences("dex_listener", MODE_PRIVATE)
+        val now = maxOf(l.at, p.getLong("until", 0L))
+        p.edit().putLong("until", now).apply()
+        return true
+    }
+
+    private fun onMessage(sbn: StatusBarNotification, app: String, chat: String, group: Boolean, l: Line, until: Long) {
+        val ctx = applicationContext
+        val fresh = isNew(sbn, chat, l, until)
+        val who = l.who.ifEmpty { chat }
+        val id = ref(sbn, chat, l)
+        worker.execute { MemoryStore.add(ctx, MemoryStore.CHAT, app, if (l.mine) chat else who, l.text, l.at, l.mine, id, if (group) chat else "") }
+        if (!fresh || l.mine) return
+        RulesEngine.onMessage(ctx, sbn.key, who, if (group) chat else "", l.text, l.at)
+        ScamGuard.onMessage(ctx, app, who, l.text)
+    }
+
+    /** "Stop their alerts" was chosen for them. */
+    private fun hush(sbn: StatusBarNotification) {
+        NotificationStore.markDismissed(sbn.key, true)
+        try { cancelNotification(sbn.key) } catch (_: Exception) {}
+    }
+
+    /** The messages an alert carries, oldest first, each with who wrote it and when. */
+    @Suppress("DEPRECATION")
+    private fun messagesIn(extras: Bundle): List<Line> {
+        val raw = extras.getParcelableArray(Notification.EXTRA_MESSAGES) ?: return emptyList()
+        val self = extras.getCharSequence(Notification.EXTRA_SELF_DISPLAY_NAME)?.toString()?.trim().orEmpty()
+        return raw.mapNotNull { parcel ->
+            val m = parcel as? Bundle ?: return@mapNotNull null
+            val body = m.getCharSequence("text")?.toString()?.trim().orEmpty()
+            if (body.isEmpty()) return@mapNotNull null
+            val person = if (Build.VERSION.SDK_INT >= 28) (m.getParcelable<Person>("sender_person"))?.name?.toString()?.trim().orEmpty() else ""
+            val who = person.ifEmpty { m.getCharSequence("sender")?.toString()?.trim().orEmpty() }
+            // No name on it: the user's own answer.
+            val mine = who.isEmpty() || (self.isNotEmpty() && who == self && self.lowercase() in OWN)
+            Line(if (mine) "" else who, body, m.getLong("time"), mine)
+        }
     }
 
     private fun extractReplyHandle(notification: Notification): ReplyHandle? {

@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Dex</string>
-    <string name="accessibility_service_description">Lets Dex read on-screen text when you ask to summarize it and perform taps or typing you approve.</string>
+    <string name="accessibility_service_description">Lets Dex read on-screen text when you ask to summarize it, perform taps or typing you approve, and notice when you open an app you asked it to guard.</string>
     <string name="qs_ask_dex_label">Ask Dex</string>
     <string name="shortcut_ask_short">Ask Dex</string>
     <string name="shortcut_ask_long">Ask Dex anything</string>
@@ -10,4 +10,9 @@
     <string name="shortcut_expenses_long">Check my recent expenses</string>
     <string name="shortcut_plans_short">Plans</string>
     <string name="shortcut_plans_long">Open Plans &amp; Reminders</string>
+    <string name="widget_description">Who is waiting, your next plan and your money, with a button to talk</string>
+    <string name="widget_waiting">No one waiting</string>
+    <string name="widget_talk">Talk to Dex</string>
+    <string name="widget_plan">Your next plan</string>
+    <string name="widget_spent">Spent today</string>
 </resources>

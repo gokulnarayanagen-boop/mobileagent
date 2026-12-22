@@ -1,0 +1,179 @@
+{
+  "fake": [
+    {
+      "from": "+919000012210",
+      "text": "Dear customer, your account will be blocked today. Update your KYC now: bank-kyc.example",
+      "pretends": "your bank",
+      "reasons": [
+        "rush",
+        "link",
+        "sender"
+      ]
+    },
+    {
+      "from": "9876501234",
+      "text": "Dear consumer your electricity power will be disconnected tonight at 9.30 pm because your previous month bill was not updated. Please contact our officer 9876543210",
+      "pretends": "the power company",
+      "reasons": [
+        "rush",
+        "sender",
+        "callback"
+      ]
+    },
+    {
+      "from": "+91 98765 01234",
+      "text": "India Post: your parcel could not be delivered due to wrong address. Update here https://indiapost-track.top/x",
+      "pretends": "a courier"
+    },
+    {
+      "from": "+919812345678",
+      "text": "Congratulations! You have won Rs 25,00,000 in the KBC lucky draw. Claim your prize on WhatsApp 9812345678"
+    },
+    {
+      "from": "Ravi",
+      "known": true,
+      "text": "Bro I sent you a 6 digit code by mistake, please send me the OTP",
+      "reasons": [
+        "secret"
+      ]
+    },
+    {
+      "from": "+919900112233",
+      "text": "Your SBI YONO account is suspended. Download this app to update PAN: http://bit.ly/3xyz"
+    },
+    {
+      "from": "+918800112233",
+      "text": "Part time job! Earn Rs 5000 per day by liking YouTube videos. Message us on Telegram",
+      "reasons": [
+        "job"
+      ]
+    },
+    {
+      "from": "+447911123456",
+      "text": "This is CBI officer Sharma. A money laundering case is filed on your Aadhaar. You are under digital arrest, stay on the call",
+      "reasons": [
+        "arrest",
+        "sender"
+      ]
+    },
+    {
+      "from": "+917700112233",
+      "text": "Hi mom, this is my new number, I lost my phone. Please send 15000 today",
+      "reasons": [
+        "newnumber"
+      ]
+    },
+    {
+      "from": "+917700112233",
+      "text": "Sir, to get refund please install AnyDesk and tell me the 9 digit number"
+    },
+    {
+      "from": "VM-REWRDS",
+      "text": "Your reward points worth Rs 9,980 expire today. Redeem your points: http://hdfc-rewards.xyz/claim"
+    },
+    {
+      "from": "+919000011111",
+      "text": "Your e-challan of Rs 500 is pending. Pay immediately at https://echallan-pay.online or your vehicle will be blocked"
+    },
+    {
+      "from": "+919000011111",
+      "text": "Please share the OTP you received so I can confirm your delivery"
+    },
+    {
+      "from": "Harsha",
+      "known": true,
+      "text": "Hey can you forward the verification code that came to your phone, mine is not working",
+      "reasons": [
+        "secret"
+      ]
+    },
+    {
+      "from": "+918800112233",
+      "text": "Your Jio SIM will be deactivated within 24 hours. Call customer care 9123456780 now",
+      "pretends": "the phone company"
+    }
+  ],
+  "fine": [
+    {
+      "from": "AX-HDFCBK",
+      "text": "Rs.340.00 debited from a/c XX1234 on 21-12-26 to VPA swiggy@icici. Not you? Call 18002586161"
+    },
+    {
+      "from": "VM-SBIINB",
+      "text": "482913 is your OTP for a payment of Rs 1,240. Do not share it with anyone. -SBI"
+    },
+    {
+      "from": "AD-BESCOM",
+      "text": "Your electricity bill of Rs 1240 is due on 22-Dec. Pay at https://bescom.co.in to avoid disconnection"
+    },
+    {
+      "from": "Amma",
+      "known": true,
+      "text": "Reached office? Call me once when you are free."
+    },
+    {
+      "from": "Ravi",
+      "known": true,
+      "text": "Can you send the report by 3?"
+    },
+    {
+      "from": "+919845012345",
+      "text": "Hello sir, I am at your gate with the parcel, please come down"
+    },
+    {
+      "from": "+919845012345",
+      "text": "Hi, this is Suresh the electrician. Total 850, you can pay by UPI"
+    },
+    {
+      "from": "+919845012345",
+      "text": "Your cab is arriving in 5 mins. Call me on 9845012345"
+    },
+    {
+      "from": "JD-SWIGGY",
+      "text": "Get 60% off on your next order. Order now https://swiggy.com/x"
+    },
+    {
+      "from": "AX-AIRTEL",
+      "text": "Your pack expires today. Recharge now with Rs 299 on https://i.airtel.in/x to keep using data"
+    },
+    {
+      "from": "Priya",
+      "known": true,
+      "text": "Send me the photos, and the Wi-Fi password please"
+    },
+    {
+      "from": "+919845012345",
+      "text": "Meeting moved to 4. See the notes at https://docs.google.com/d/abc"
+    },
+    {
+      "from": "VK-ICICIB",
+      "text": "Dear Customer, never share your OTP, CVV or PIN with anyone. ICICI Bank never asks for it."
+    },
+    {
+      "from": "+919845012345",
+      "text": "Hi, is the flat still for rent? Can I visit today evening?"
+    },
+    {
+      "from": "TX-FLPKRT",
+      "text": "Your package will be delivered today by 9 PM. Track: https://fkrt.it/abc"
+    },
+    {
+      "from": "Navin",
+      "known": true,
+      "text": "Can you send the code you wrote yesterday for the login page?"
+    },
+    {
+      "from": "+919845012345",
+      "text": "Please share your address with pin code for the courier"
+    },
+    {
+      "from": "Navin",
+      "known": true,
+      "text": "Installed the app you sent, it works. Will call you within an hour"
+    },
+    {
+      "from": "HP-PHONPE",
+      "text": "Rs 850 paid to Suresh Electricals by UPI. Ref 4432. Not you? Call 08068727374"
+    }
+  ]
+}

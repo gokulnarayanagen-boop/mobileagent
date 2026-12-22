@@ -163,6 +163,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             putBoolean("defaultAssistant", AssistSupport.isDefaultAssistant(reactApplicationContext))
             putBoolean("batteryUnrestricted", batteryUnrestricted)
             putBoolean("hasIrBlaster", hasIrBlaster)
+            putBoolean("photos", ScreenshotReader.allowed(reactApplicationContext))
+            putBoolean("usageAccess", ScrollGuard.canCount(reactApplicationContext))
         }
     }
 
@@ -214,6 +216,10 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                         requested.add(Manifest.permission.READ_CALENDAR)
                         requested.add(Manifest.permission.WRITE_CALENDAR)
                     }
+                    "photos" -> requested.add(
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES
+                        else Manifest.permission.READ_EXTERNAL_STORAGE
+                    )
                     "notifications" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             requested.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -353,6 +359,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 }
                 "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                 "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                "usage_access" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
                 "overlay" -> Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:${reactApplicationContext.packageName}")
@@ -1245,28 +1252,11 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
      * Post-install cutoff timestamp so Dex only reads SMS received after it was
      * installed (or first upgraded to this post-install policy), never pre-install history.
      */
-    private fun smsCutoffMs(): Long {
-        val prefs = reactApplicationContext.getSharedPreferences("dex_sms_policy", Context.MODE_PRIVATE)
-        val saved = prefs.getLong("sms_since_ms", 0L)
-        if (saved > 0L) return saved
-        val cutoff = try {
-            val pm = reactApplicationContext.packageManager
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(
-                    reactApplicationContext.packageName,
-                    PackageManager.PackageInfoFlags.of(0)
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(reactApplicationContext.packageName, 0)
-            }
-            maxOf(info.firstInstallTime, info.lastUpdateTime)
-        } catch (_: Exception) {
-            System.currentTimeMillis()
-        }
-        prefs.edit().putLong("sms_since_ms", cutoff).apply()
-        return cutoff
-    }
+    private fun smsCutoffMs(): Long = ReadingSince.ms(reactApplicationContext)
+
+    /** When Dex was installed: nothing older is read, from any app. */
+    @ReactMethod
+    fun readingSince(promise: Promise) = promise.resolve(smsCutoffMs().toDouble())
 
     @ReactMethod
     fun readSms(limit: Int, senderQuery: String?, promise: Promise) {
@@ -1797,6 +1787,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                     putString("text", n.text)
                     putDouble("timestamp", n.timestamp.toDouble())
                     putBoolean("canReply", n.canReply)
+                    putBoolean("isGroup", n.isGroup)
                 })
             }
             promise.resolve(arr)

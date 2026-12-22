@@ -118,6 +118,9 @@ dependencies {
     // Splash screen (the orb) on every Android version.
     implementation("androidx.core:core-splashscreen:1.0.1")
 
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+
     if (hermesEnabled.toBoolean()) {
         implementation("com.facebook.react:hermes-android")
     } else {

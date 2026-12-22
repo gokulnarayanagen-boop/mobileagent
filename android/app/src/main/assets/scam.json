@@ -1,0 +1,33 @@
+{
+  "signals": {
+    "rush": "\\b(?:(?:will be|has been|is|gets?|being)\\s+(?:permanently\\s+|temporarily\\s+)?(?:blocked|suspended|deactivated|disconnected|closed|frozen|terminated|cut off)|(?:blocked|suspended|deactivated|disconnected|closed|cut)\\s+(?:today|tonight|soon|within|in \\d+|by)|within\\s+(?:\\d+|one|two|an?)\\s*(?:hours?|hrs?|minutes?|mins?)|immediately|urgent(?:ly)?|last (?:chance|warning|reminder)|final (?:notice|warning)|act now|before midnight)\\b",
+    "secret": "\\b(?:share|send|tell|give|forward|enter|provide|confirm|read out|need)\\b[^.\\n]{0,40}\\b(?:otp|m?pin(?! ?code)|cvv|(?:net ?banking|bank|login|account) password|(?:4|6|four|six)[- ]digit (?:code|number)|verification code|code (?:you (?:got|get|received)|(?:that )?came|(?:that )?was sent|sent to you)|card (?:number|details))\\b",
+    "secretNot": "\\b(?:do not|don['’]?t|never|not to|no one|nobody|avoid|kindly do not|please do not)\\b[^.\\n]{0,40}\\b(?:share|disclose|tell|give|send|reveal|forward|ask)\\w*\\b",
+    "prize": "\\b(?:lottery|lucky (?:draw|winner|customer)|kbc|jackpot|you(?:['’]ve| have)? won|won (?:a|an|rs|inr|cash)|claim (?:your|the) (?:prize|reward|gift|cashback|refund|bonus)|free (?:iphone|gift|recharge|laptop)|cash prize|reward points?[^.\\n]{0,20}expir\\w*|redeem (?:your )?(?:reward|points))\\b",
+    "app": "\\b(?:any ?desk|team ?viewer|quick ?support|rust ?desk)\\b|\\.apk\\b|\\b(?:install|download)\\b[^.\\n]{0,30}\\b(?:this|our|below|attached)\\b[^.\\n]{0,15}\\bapp\\b",
+    "job": "\\b(?:work from home|part[- ]?time (?:job|work)|earn (?:up ?to )?(?:rs\\.? ?|₹ ?|inr ?)?[\\d,]+ ?(?:k|per|a day|/|daily|every)|daily (?:income|earning|salary|payout)|(?:like|rate|review) (?:youtube |google )?(?:videos|hotels|products)|online tasks?|simple tasks?|guaranteed (?:returns?|profit|income)|double your (?:money|investment)|(?:trading|investment|crypto|stock) (?:tips|group|signals))",
+    "arrest": "\\bdigital arrest\\b|\\barrest warrant\\b|\\bmoney laundering\\b|\\b(?:cbi|ncb|trai|customs|cyber ?crime|interpol|crime branch)\\b[^.\\n]{0,70}\\b(?:case|warrant|parcel|complaint|officer|fir|notice|disconnect\\w*|illegal)\\b",
+    "newnumber": "\\b(?:my new number|changed my number|lost my phone|phone (?:is )?(?:broken|not working)|this is my (?:other|temporary) number)\\b",
+    "money": "\\b(?:pay|transfer|deposit|send|lend|need)\\b[^.\\n]{0,30}(?:₹|\\brs\\.?|\\binr\\b|\\brupees\\b|\\bmoney\\b|\\b\\d{3,7}\\b)",
+    "callback": "\\b(?:call|contact|whatsapp|dial|reach|speak)\\b[^\\n]{0,50}?(?:\\+?91[- ]?)?[6-9]\\d{4}[- ]?\\d{5}\\b"
+  },
+  "claims": [
+    ["the power company", "\\b(?:electricity|power (?:supply|connection|bill|will)|bescom|tneb|bses|kseb|discom)\\b"],
+    ["a courier", "\\b(?:courier|parcel|package|shipment|india ?post|fedex|dhl|delhivery|blue ?dart|customs duty)\\b"],
+    ["the government", "\\b(?:income tax|itr|e-?challan|challan|aadha?ar|pan card|epfo|pm[- ]?kisan|rto|passport office)\\b"],
+    ["your bank", "\\b(?:bank|sbi|hdfc|icici|axis|kotak|pnb|canara|net ?banking|debit card|credit card|account|kyc|yono)\\b"],
+    ["the phone company", "\\b(?:sim(?: card)?|jio|airtel|bsnl|vodafone|e-?sim)\\b"],
+    ["a payment app", "\\b(?:paytm|phonepe|google pay|gpay|upi)\\b"]
+  ],
+  "official": [
+    "bank.in", "gov.in", "nic.in", "sbi.co.in", "onlinesbi.sbi", "onlinesbi.com", "sbi", "hdfcbank.com", "hdfcbk.io", "icicibank.com", "axisbank.com", "axisbk.in", "kotak.com",
+    "pnbindia.in", "canarabank.com", "bankofbaroda.in", "bobibanking.com", "unionbankofindia.co.in", "idfcfirstbank.com", "indusind.com", "yesbank.in", "federalbank.co.in",
+    "rblbank.com", "aubank.in", "paytm.com", "paytm.me", "phonepe.com", "phon.pe", "google.com", "goo.gl", "g.co", "amazon.in", "amzn.in", "amzn.to", "amazon.com", "flipkart.com", "fkrt.it",
+    "airtel.in", "jio.com", "myvi.in", "bsnl.co.in", "bescom.org", "bescom.co.in", "tatapower.com", "tatapower-ddl.com", "adanielectricity.com", "bsesdelhi.com", "tnebnet.org", "delhivery.com", "bluedart.com",
+    "dtdc.in", "fedex.com", "dhl.com", "swiggy.com", "swiggy.in", "zomato.com", "uber.com", "irctc.co.in", "licindia.in", "whatsapp.com", "wa.me", "youtube.com", "youtu.be", "instagram.com",
+    "facebook.com", "t.me", "telegram.me", "linkedin.com", "zoom.us", "microsoft.com", "apple.com", "netflix.com", "myntra.com", "ajio.com", "bookmyshow.com", "makemytrip.com", "github.com", "npci.org.in", "rbi.org.in", "cred.club"
+  ],
+  "short": ["bit.ly", "tinyurl.com", "cutt.ly", "rb.gy", "t.ly", "is.gd", "shorturl.at", "ow.ly", "tiny.cc", "rebrand.ly", "s.id", "grabify.link", "surl.li", "urlz.fr"],
+  "oddEndings": ["xyz", "top", "click", "live", "icu", "buzz", "online", "site", "shop", "loan", "work", "cc", "tk", "ml", "ga", "cf", "gq", "info", "vip", "win", "cfd", "sbs", "lol", "rest", "example"],
+  "mimic": "kyc|bank|reward|refund|verify|verif|login|secure|update|prize|gift|claim|challan|bill"
+}
