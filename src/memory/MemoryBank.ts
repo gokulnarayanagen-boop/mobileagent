@@ -147,7 +147,8 @@ export function parseMemoryIntent(prompt: string): MemoryIntent | null {
   const save = p.match(
     /^(?:hey[, ]+)?(?:please[, ]+)?(?:can you\s+|could you\s+)?(?:remember|don'?t forget|do not forget|keep in mind)(?:\s+(?:that|this))?\s*[:,-]?\s+(?!to\b)(.{3,})$/i,
   );
-  if (save) {
+  // "Remember this": what "this" is, only the chat knows.
+  if (save && !/^(?:(?:it|this|that)(?:\s+for\s+(?:me|later))?|for\s+(?:me|later))[.!]*$/i.test(save[1].trim())) {
     return { kind: 'save', text: save[1] };
   }
   const forget = p.match(

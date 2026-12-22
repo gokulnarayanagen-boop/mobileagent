@@ -89,6 +89,7 @@ import {
   defaultAttachmentPrompt,
   describeAttachmentsBasic,
 } from '../attachments/Attachments';
+import { asAttachment, asksOfLink, givenBefore, givenWith, keepsIt, listsIt, sendsIt, stillAbout, takeGiven, titleOf } from '../attachments/Given';
 import type {
   Attachment,
   ChatMessage,
@@ -103,6 +104,7 @@ import type {
   UserPreferences,
 } from '../types/ui';
 import {
+  asksWeather,
   buildSearchQuery,
   DEFAULT_WEB_SEARCH,
   cityOffset,
@@ -121,6 +123,8 @@ import {
   runWebSearch,
   sanitizeQuery,
   toSources,
+  weatherAnswer,
+  weatherPlace,
   type WebSearchOutcome,
 } from '../web/WebSearch';
 import { describeQuote, fetchQuote, formatPrice, parseQuoteRequest, type Quote, type QuoteRequest } from '../web/Quotes';
@@ -382,6 +386,13 @@ const YES = /^(?:yes|yeah|yep|yup|ya|sure|ok|okay|do\s+it|go\s+ahead|confirm|del
 
 /** What an answer to Dex's question turns into: a full request, or the thing itself. */
 type Completed = string | null | ((callbacks: AgentTurnCallbacks, token: AgentCancelToken) => Promise<void>);
+
+const NEW_QUESTION = /^(?:what|when|where|who|why|how|which|do|does|did|is|are|am|will|can|could|should|would|tell|show|give|read|check)(?:['’]?s)?\b/i;
+/** A name, place or title as the answer to a question. Null when it is a new question instead ("what's the time in Delhi"). */
+const nameFrom = (answer: string, make: (name: string) => string): string | null => {
+  const words = answer.trim().split(/\s+/).length;
+  return words > 7 || (words > 2 && NEW_QUESTION.test(answer.trim())) ? null : make(answer.trim());
+};
 
 export function createAgentOrchestrator(deps: AgentDeps) {
   /** > 0 while running a step the user explicitly approved. */
@@ -2018,6 +2029,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     callbacks: AgentTurnCallbacks,
   ): Promise<boolean> {
     const intent = parseMemoryIntent(prompt);
+    // "Remember this", with nothing to go by: asked for, never guessed.
+    if (!intent && keepsIt(prompt) && /\b(?:remember|memory)\b/i.test(prompt)) {
+      askBack('What should I remember?', [], callbacks, a => `remember that ${a.replace(/^(?:remember\s+)?(?:that\s+)?/i, '')}`);
+      return true;
+    }
     if (!intent) return false;
 
     if (ctx.temporary) {
@@ -2205,8 +2221,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     settings: WebSearchSettings,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
+    /** What to look up, when it isn't simply the question. */
+    look = prompt,
   ): Promise<void> {
-    const prep = await prepareSearch(prompt, ctx);
+    const prep = await prepareSearch(look, ctx);
     if (token.cancelled) return;
     if (!prep.query) {
       callbacks.onTextDelta(
@@ -2258,26 +2276,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
     // Quick answers: no need to wait for the model.
     if (outcome.kind === 'weather' && outcome.weather) {
-      const w = outcome.weather;
-      const today =
-        w.min != null && w.max != null
-          ? ` Today ${w.min}–${w.max}°C${w.rainChance != null ? `, ${w.rainChance}% chance of rain` : ''}.`
-          : '';
-      const plain = `${w.emoji} **${w.place}:** ${w.temp}°C and ${w.desc} right now.${today}`;
+      callbacks.onTextDelta(weatherAnswer(prompt, outcome.weather));
       const sid = nextAgentId('surf_weather');
-      callbacks.onA2UIMessages(buildWeatherSurface(sid, w), sid);
-      const tomorrow = w.tomorrow
-        ? ` Tomorrow ${w.tomorrow.min}–${w.tomorrow.max}°C, ${w.tomorrow.desc}.`
-        : '';
-      await speak(
-        prompt,
-        history,
-        ctx,
-        token,
-        callbacks,
-        `Live weather (Open-Meteo): ${w.place} now ${w.temp}°C, ${w.desc}.${today}${tomorrow}${w.humidity != null ? ` Humidity ${w.humidity}%.` : ''}`,
-        plain,
-      );
+      callbacks.onA2UIMessages(buildWeatherSurface(sid, outcome.weather), sid);
       return;
     }
     if (outcome.kind === 'pictures' && outcome.pictures?.length) {
@@ -3116,7 +3117,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
     const to = req.refersBack ? lastPerson(history) : req.recipient;
     if (!to) {
-      askBack('Who should I send it to?', [], callbacks, a => `send a message to ${a} saying ${req.body}`);
+      askBack('Who should I send it to?', [], callbacks, a => nameFrom(a, n => `send a message to ${n} saying ${req.body}`));
       return true;
     }
     const lead = req.otherApp
@@ -3312,7 +3313,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         .replace(/\s+/g, ' ')
         .trim();
       if (!cleanedTitle) {
-        askBack('Which event should I delete?', [], callbacks, a => `delete the ${a} event`);
+        askBack('Which event should I delete?', [], callbacks, a => nameFrom(a, n => `delete the ${n} event`));
         return true;
       }
       const res = await executeToolWithTrace(
@@ -3455,7 +3456,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       );
       if (token.cancelled) return true;
       const { items, calendarConnected } = await buildAgenda(range.start, range.end);
-      const shown = wantsList ? items.filter(i => i.kind === 'reminder') : items;
+      // What Dex does by itself then is on the reminders list, but is no plan of theirs.
+      const shown = items.filter(i => (wantsList ? i.kind === 'reminder' : !i.job));
       const sid = nextAgentId('surf_agenda');
       const when = range.days > 1 ? 'this week' : range.label.startsWith(longDayName(0)) ? 'today' : range.label.startsWith(longDayName(1)) ? 'tomorrow' : 'that day';
       const first = shown.find(i => !i.done);
@@ -3465,7 +3467,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           ? 'I couldn’t read your plans just now.'
           : shown.length === 0
           ? `Nothing planned ${when}.${calendarConnected ? '' : ' Connect your calendar to include events.'}`
-          : `${countWord} ${when}.${first ? ` The first is at ${first.timeLabel}.` : ''}`,
+          : shown.length === 1 && first
+          ? `One thing ${when}: ${first.title}, ${first.timeLabel === 'All day' ? 'all day' : `at ${first.timeLabel}`}.`
+          : `${countWord} ${when}.${first && first.timeLabel !== 'All day' ? ` The ${shown[0].done ? 'next' : 'first'} is at ${first.timeLabel}.` : ''}`,
       );
       callbacks.onA2UIMessages(
         buildAgendaSurface(sid, range.label, shown, {
@@ -3480,10 +3484,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     return false;
   }
 
-  /** Reads a link and gives a quick extractive summary (Basic mode). */
+  /** Reads a link and answers from it; without a model, its first sentences. */
   async function runLinkRoute(
     prompt: string,
     url: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
@@ -3494,6 +3500,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     const page = res.result as { title: string; description: string; text: string; url: string };
+    if (llm.isLoaded()) {
+      const text = [page.description, page.text].filter(Boolean).join('\n');
+      if (text.length < 80) {
+        callbacks.onTextDelta(`${page.title ? `The page is called **${page.title}**, but it` : 'That page'} has almost no text I can read.`);
+        return;
+      }
+      await runLocalLlmMode(prompt || 'Summarize this page in a few sentences.', history, ctx, token, callbacks, {
+        attachmentText: attachmentContext([asAttachment({ name: page.title ? `The page "${page.title}"` : 'The page', text })], { ask: prompt }),
+      });
+      return;
+    }
     const sentences = (page.description ? `${page.description}. ` : '')
       .concat(page.text)
       .replace(/\s+/g, ' ')
@@ -3513,11 +3530,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         : wantsPoints
         ? unique.map(u => `• ${u}`).join('\n')
         : unique.slice(0, 3).join(' ');
-    callbacks.onTextDelta(
-      `${header}${body}${
-        llm.isLoaded() ? '' : '\n\nLoad an AI model for a real summary, translations and answers about the page.'
-      }`,
-    );
+    callbacks.onTextDelta(`${header}${body}\n\nLoad an AI model for a real summary, translations and answers about the page.`);
     callbacks.onFollowUps?.(['Remind me to read this tonight']);
   }
 
@@ -3673,7 +3686,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // 0b. A shared or pasted link: read the page and summarize it.
     const urlMatch = prompt.match(/https?:\/\/[^\s<>"')]+/i);
     if (urlMatch) {
-      await runLinkRoute(prompt, urlMatch[0], token, callbacks);
+      await runLinkRoute(prompt, urlMatch[0], [], ctx, token, callbacks);
       return;
     }
 
@@ -3925,6 +3938,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       extraContext?: string;
       /** What was found in attached files; goes before the question. */
       attachmentText?: string;
+      /** About a text given a moment ago: it is in the chat already. */
+      fromText?: boolean;
       /** Attached photos, for a model that can see. */
       images?: string[];
       /** Cap generated tokens (e.g., short spoken/fact replies). */
@@ -3941,6 +3956,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
     const systemPrompt = chatSystemPrompt(ctx.preferences, !!ctx.temporary);
     const blocked = blockedTools(ctx.preferences, !!ctx.temporary);
+    // About a text it was given: read, not looked up on the phone. "Add this to my calendar" still acts.
+    const textOnly = extra.fromText || (!!extra.attachmentText && !wantsAction(tidyRequest(prompt)));
     let userContent = extra.extraContext ? `${prompt}\n\n[${extra.extraContext}]` : prompt;
     if (extra.attachmentText) {
       userContent = `${extra.attachmentText}\n\n${userContent}`;
@@ -3949,7 +3966,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // "What did we decide about X last week?" — look it up first, so even a
     // small model answers from the real chat instead of guessing.
     const past =
-      ctx.temporary || extra.extraContext || extra.attachmentText
+      ctx.temporary || extra.extraContext || extra.attachmentText || textOnly
         ? null
         : parsePastChatIntent(prompt);
     if (past) {
@@ -4022,7 +4039,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (!extra.extraContext) {
       // The clock changes every minute, so it goes only with questions that need it.
       if (NEEDS_CLOCK.test(prompt)) userContent = `[Now: ${clockLabel(new Date().getHours(), new Date().getMinutes())}]\n${userContent}`;
-      userContent = start.withTools(userContent, prompt, previousUser);
+      if (!textOnly) userContent = start.withTools(userContent, prompt, previousUser);
     }
 
     const messages: LlamaMessage[] = mergeSameRole([
@@ -4039,7 +4056,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     /** Ran already, so the same call again means the model is going in circles. */
     const ran = new Set<string>();
     let nudged = false;
-    const factsOnly = !!extra.extraContext;
+    const factsOnly = !!extra.extraContext || textOnly;
     const mustAct = !factsOnly && wantsAction(prompt);
     const untrue = (text: string) => mustAct && done.length === 0 && claimsDone(text);
     const meant = factsOnly
@@ -4453,7 +4470,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           history,
           preferences: ctx.preferences,
           settings,
-          attachmentText: atts.length ? attachmentContext(atts) : undefined,
+          attachmentText: atts.length ? attachmentContext(atts, { ask: prompt }) : undefined,
         },
         controller.signal,
       );
@@ -4528,7 +4545,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       ctx,
       token,
       callbacks,
-      { attachmentText: attachmentContext(atts, { canSee }), images },
+      { attachmentText: attachmentContext(atts, { canSee, ask: prompt }), images },
     );
   }
 
@@ -4580,13 +4597,26 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   }
 
   async function runAgentTurn(
-    rawPrompt: string,
+    asked: string,
     history: ChatMessage[],
-    ctx: AgentContext,
+    turn: AgentContext,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
     try {
+      // A question that came with a text (shared, or on the screen): the text
+      // is something to answer from, never something to do.
+      const given = turn.attachments?.length ? givenWith(asked, turn.attachments) : takeGiven(asked);
+      const rawPrompt = given ? given.ask : asked;
+      const ctx = given && !turn.attachments?.length ? { ...turn, attachments: [asAttachment(given)] } : turn;
+      if (given) {
+        const to = sendsIt(given.ask);
+        if (to) {
+          await runMessageRoute({ ...to, body: given.text }, history, given.ask, turn, token, callbacks);
+          return;
+        }
+        if (listsIt(given.ask) && (await runTodoRoute(`add ${titleOf(given.text)} to my to-do list`, turn, token, callbacks))) return;
+      }
       const said = stripWake(rawPrompt);
       let request = rawPrompt;
       const waiting = ctx.attachments?.length ? null : takePending(history);
@@ -4669,6 +4699,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       await waitForModel(ctx, token);
       if (token.cancelled) return;
       await runAttachmentRoute(said, history, ctx, token, cbs);
+      return;
+    }
+    // A link: the page is read first, and the question answered from it.
+    const page = asksOfLink(prompt);
+    if (page) {
+      if (!wantsCloud) await waitForModel(ctx, token);
+      if (token.cancelled) return;
+      await runLinkRoute(page.ask, page.url, history, ctx, token, callbacks);
+      return;
+    }
+    // "When is the meeting?" just after a text about one: from the text.
+    if (llm.isLoaded() && stillAbout(prompt, givenBefore(history))) {
+      await runLocalLlmMode(said, history, ctx, token, callbacks, { fromText: true });
       return;
     }
     // "Remember that…" / "Forget…" work the same with or without a model.
@@ -4780,7 +4823,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (replyReq) {
       const to = replyReq.to ?? lastPerson(history);
       if (!to) {
-        askBack('Who should I reply to? Say, for example, "reply to Amma: I\'ll call soon".', [], callbacks, a => `reply to ${a.replace(/^(?:to|reply\s+to)\s+/i, '')}: ${replyReq.body}`);
+        askBack('Who should I reply to? Say, for example, "reply to Amma: I\'ll call soon".', [], callbacks, a => nameFrom(a, n => `reply to ${n.replace(/^(?:to|reply\s+to)\s+/i, '')}: ${replyReq.body}`));
         return;
       }
       await runReplyRoute(
@@ -4809,7 +4852,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (callReq) {
       const recipient = callReq.refersBack ? lastPerson(history) : callReq.recipient;
       if (!recipient) {
-        askBack('Who should I call?', [], callbacks, a => `call ${a.replace(/^call\s+/i, '')}`);
+        askBack('Who should I call?', [], callbacks, a => nameFrom(a, n => `call ${n.replace(/^call\s+/i, '')}`));
         return;
       }
       await draftCall(
@@ -4920,6 +4963,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // Live prices: Sensex, Nifty, shares, currencies.
     const quoteReq = webSettings.enabled ? parseQuoteRequest(prompt) : null;
     if (quoteReq && (await runQuoteRoute(prompt, history, quoteReq, ctx, token, callbacks))) {
+      return;
+    }
+    // "Will it rain today?": here, unless they name a place.
+    if (webSettings.enabled && !past && asksWeather(prompt)) {
+      const place = weatherPlace(prompt) ?? briefCity(ctx.preferences);
+      if (!place) {
+        askBack('Which city are you in?', [], callbacks, a => nameFrom(a, n => `${prompt.replace(/[?.!\s]+$/, '')} in ${n.replace(/^(?:i['’]?m\s+)?(?:in|at|from)\s+/i, '')}`));
+        return;
+      }
+      await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, `weather in ${place}`);
       return;
     }
     // Without a model, "who is…" questions get Wikipedia's answer instead of none.

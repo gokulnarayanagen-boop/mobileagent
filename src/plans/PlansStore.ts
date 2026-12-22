@@ -181,7 +181,7 @@ export async function buildAgenda(
       title: r.title,
       at: r.dueAt,
       timeLabel: formatTime(r.dueAt),
-      sub: 'Reminder',
+      sub: r.prompt ? 'Dex does this' : 'Reminder',
       done: r.done,
       ...(r.prompt ? { job: true } : null),
     })),

@@ -256,14 +256,15 @@ export function ruleIdeas(have: Rule[], person?: string): RuleDraft[] {
 
 const DAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-/** "Last night, 11:20", "On Sunday, 9:15, 3 times in all", "Not needed yet". */
+/** "Last night, 11:20", "On Sunday, 9:15 am, 3 times in all", "Not needed yet". */
 export function ruleLast(r: Rule, last: { at: number; count: number } | undefined, now = Date.now()): string {
   if (!r.on) return 'Off';
   if (!last) return r.id.startsWith('r') && now - Number(r.id.slice(1)) < 3600000 ? 'Just added' : 'Not needed yet';
   const d = new Date(last.at);
-  const time = `${d.getHours() % 12 || 12}:${two(d.getMinutes())}`;
   const days = Math.round((midnight(now) - midnight(last.at)) / 86400000);
-  const when = days <= 0 ? 'Today' : days === 1 ? (d.getHours() >= 19 ? 'Last night' : 'Yesterday') : days < 7 ? `On ${DAY[d.getDay()]}` : `${days} days ago`;
+  const night = days === 1 && d.getHours() >= 19;
+  const time = `${d.getHours() % 12 || 12}:${two(d.getMinutes())}${night ? '' : d.getHours() < 12 ? ' am' : ' pm'}`;
+  const when = days <= 0 ? 'Today' : night ? 'Last night' : days === 1 ? 'Yesterday' : days < 7 ? `On ${DAY[d.getDay()]}` : `${days} days ago`;
   return `${when}, ${time}${last.count > 1 ? `, ${last.count} times in all` : ''}`;
 }
 

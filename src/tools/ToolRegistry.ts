@@ -449,7 +449,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       return {
         label: range.label,
         calendarConnected,
-        items: items.map(i => ({
+        items: items.filter(i => !i.job).map(i => ({
           title: i.title,
           time: i.timeLabel,
           kind: i.kind,
@@ -667,7 +667,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     defaultConfirm: false,
     execute: async (args, device) => {
       const page = await device.fetchUrlText(String(args.url ?? ''));
-      return { ...page, text: page.text.slice(0, 6000) };
+      return { ...page, text: page.text.slice(0, 20000) };
     },
   },
   save_memory: {

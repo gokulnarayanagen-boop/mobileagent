@@ -29,6 +29,8 @@ export function parseTimeQuestion(prompt: string): TimeQuestion | null {
     /\btell\s+me\s+(?:the\s+)?time\b/i.test(p) ||
     /\btime\s+(?:now|right\s+now)\b/i.test(p) ||
     /^(?:the\s+)?time$/i.test(p);
+  // "What's the time of the meeting", "the date of my flight": of something else, not now.
+  if (/\b(?:time|date|day)\s+(?:of|for|to)\s+(?!(?:me|now|today|the\s+day)\b)\S/i.test(p) && !placeMatch) return null;
   if (asksTime || placeMatch) {
     const place = placeMatch?.[1]?.replace(/\s+(?:now|right now|currently)$/i, '').trim();
     return place && !/^(?:the|my|this)$/i.test(place) ? { kind: 'time', place } : { kind: 'time' };

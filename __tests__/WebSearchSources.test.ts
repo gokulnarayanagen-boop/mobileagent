@@ -12,6 +12,9 @@ import {
   pickPlace,
   relevantTo,
   wantsCurrent,
+  asksWeather,
+  weatherAnswer,
+  type WeatherInfo,
   weatherPlace,
 } from '../src/web/WebSearch';
 
@@ -23,12 +26,22 @@ describe('which source', () => {
     expect(wantsCurrent('Sundar Pichai')).toBe(false);
   });
 
+  test('the weather, mostly without the word', () => {
+    for (const q of ['will it rain today', 'is it going to rain this evening?', 'is it raining', 'when will it rain', 'do I need an umbrella', 'should I carry an umbrella tomorrow', 'how hot is it', 'how hot will it get tomorrow', 'is it cold outside', "what's the weather", 'weather', "what's the temperature", 'any rain today'])
+      expect([q, asksWeather(q)]).toEqual([q, true]);
+    for (const q of ['write a poem about rain', 'is my phone hot', 'what is the difference between weather and climate', 'why does it rain', 'is it hot in this room', 'what is the temperature of the sun', 'play rain sounds', 'is it cool to wear shorts', 'how cold is the fridge'])
+      expect([q, asksWeather(q)]).toEqual([q, false]);
+  });
+
   test('the place in a weather question', () => {
     expect(weatherPlace('weather in Chennai today')).toBe('Chennai');
     expect(weatherPlace('Bangalore weather')).toBe('Bangalore');
     expect(weatherPlace("what's the weather like in New Delhi tomorrow")).toBe('New Delhi');
     expect(weatherPlace('will it rain in Mumbai')).toBe('Mumbai');
     expect(weatherPlace('weather today')).toBeNull();
+    expect(weatherPlace('will it rain in the evening')).toBeNull();
+    expect(weatherPlace('how is the weather in my city')).toBeNull();
+    expect(weatherPlace('is it hot outside in Nellore')).toBe('Nellore');
     expect(weatherPlace('today gold rate')).toBeNull();
   });
 
@@ -165,6 +178,23 @@ describe('pictures and facts', () => {
       daily: { temperature_2m_max: [29, 30], temperature_2m_min: [20, 21], precipitation_probability_max: [0, 10], weather_code: [0, 61] },
     });
     expect(w).toMatchObject({ place: 'Nellore', temp: 29, emoji: '☀️', min: 20, max: 29, rainChance: 0 });
-    expect(w?.tomorrow).toEqual({ min: 21, max: 30, desc: 'light rain', emoji: '🌧️' });
+    expect(w?.tomorrow).toEqual({ min: 21, max: 30, desc: 'light rain', emoji: '🌧️', rainChance: 10 });
+  });
+
+  describe('the weather answers what was asked', () => {
+    const dry: WeatherInfo = { place: 'Chennai, Tamil Nadu', temp: 25, desc: 'cloudy', emoji: '☁️', min: 25, max: 29, rainChance: 0, humidity: 71, tomorrow: { min: 24, max: 30, desc: 'light rain', emoji: '🌧️', rainChance: 80 } };
+    it.each<[string, string, Partial<WeatherInfo>?]>([
+      ['do I need an umbrella today', 'No, you don’t need one: 0% chance of rain today in Chennai.'],
+      ['should I take an umbrella tomorrow', 'Yes, take one: 80% chance of rain tomorrow in Chennai.'],
+      ['will it rain today', 'No, it should stay dry: 0% chance of rain today in Chennai.'],
+      ['will it rain tomorrow', 'Yes, probably: 80% chance of rain tomorrow in Chennai.'],
+      ['will it rain today', 'It might: 40% chance of rain today in Chennai.', { rainChance: 40 }],
+      ['is it raining', 'Yes, there is light rain in Chennai right now.', { desc: 'light rain' }],
+      ["what's the weather", 'It’s 25°C and cloudy in Chennai now. Today 25–29°C, 0% chance of rain.'],
+      ["what's the weather tomorrow", 'Tomorrow in Chennai: 24–30°C with light rain, 80% chance of rain.'],
+      ['how hot is it outside', 'It’s 25°C with a clear sky in Chennai now. Today 25–29°C, 0% chance of rain.', { desc: 'clear sky' }],
+      ['weather on Friday', 'I can only see today and tomorrow. In Chennai it’s 25°C and cloudy now, 25–29°C today with a 0% chance of rain. Tomorrow 24–30°C with light rain.'],
+      ['will it rain today', 'No, it should stay dry: cloudy today in Chennai.', { rainChance: undefined }],
+    ])('%s → %s', (q, a, more = {}) => expect(weatherAnswer(q, { ...dry, ...more })).toBe(a));
   });
 });

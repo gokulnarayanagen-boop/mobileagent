@@ -51,6 +51,9 @@ test('the model may only answer from what was found', () => {
   expect(checkedAnswer('He is away on Friday. He wants the demo on Thursday at 4.', 'What did Ravi say about Friday?', hits, NOW)).toBe('He is away on Friday. He wants the demo on Thursday at 4.');
   expect(checkedAnswer('He wants the demo at 5.', 'What did Ravi say about Friday?', hits, NOW)).toBeNull();
   expect(checkedAnswer('NOT FOUND', 'q', hits, NOW)).toBeNull();
+  expect(checkedAnswer('"He is away on Friday."', 'q', hits, NOW)).toBe('He is away on Friday.');
+  expect(checkedAnswer('Ravi said "away on Friday".', 'q', hits, NOW)).toBe('Ravi said “away on Friday”.');
+  expect(checkedAnswer('Ravi said "away on Friday"', 'q', hits, NOW)).toBe('Ravi said “away on Friday”');
   expect(answerPrompt('q', hits, NOW)[1].content).toContain('1. Thursday 17 December, Ravi, WhatsApp: I am travelling');
 });
 

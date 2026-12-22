@@ -4,6 +4,7 @@ import {
   defaultAttachmentPrompt,
   describeAttachmentsBasic,
   messageTextWithAttachments,
+  partsAbout,
   readAttachment,
 } from '../src/attachments/Attachments';
 import { modelText, mergeSameRole } from '../src/agent/ContextWindow';
@@ -71,5 +72,31 @@ describe('Attachments', () => {
     expect(out).toContain('> TOTAL ₹540');
     expect(out).toContain('Load a model');
     expect(defaultAttachmentPrompt([photo])).toBe('What is in this photo?');
+  });
+
+  describe('a long text is cut to what is asked', () => {
+    const filler = (n: number) => `Paragraph ${n} is about the old temple, the river and the people who live near the river. `.repeat(3).trim();
+    const long = ['Nellore is a city in Andhra Pradesh.', ...Array.from({ length: 20 }, (_, n) => filler(n)), 'As of the 2011 census, the city had a population of 505,258.', ...Array.from({ length: 20 }, (_, n) => filler(n + 20))].join('\n');
+
+    it('keeps the start and the part that answers', () => {
+      const got = partsAbout(long, 'what is the population', 2000)!;
+      expect(got.length).toBeLessThanOrEqual(2000);
+      expect(got).toMatch(/^Nellore is a city in Andhra Pradesh\./);
+      expect(got).toContain('population of 505,258');
+      expect(got).toContain('…');
+      const sent = attachmentContext([{ ...photo, kind: 'text', path: '', name: 'The page', text: long }], { ask: 'what is the population' });
+      expect(sent).toContain('505,258');
+      expect(sent.length).toBeLessThan(3600);
+    });
+
+    it('but a summary gets the start and the end', () => {
+      expect(partsAbout(long, 'Summarize this page', 2000)).toBeNull();
+      expect(partsAbout(long, 'who is the mayor', 2000)).toBeNull();
+      expect(attachmentContext([{ ...photo, kind: 'text', path: '', name: 'The page', text: long }], { ask: 'summarize this' })).toContain('more characters cut');
+    });
+
+    it('a word that is everywhere still fills the room', () => {
+      expect(partsAbout(long, 'tell me about the river', 2000)!.length).toBeGreaterThan(1500);
+    });
   });
 });

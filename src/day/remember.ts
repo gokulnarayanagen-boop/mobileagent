@@ -173,7 +173,8 @@ export function answerPrompt(question: string, hits: MemoryItem[], now = Date.no
 
 /** The model's answer, or null when it can not be trusted: every number in it has to be in what was found. */
 export function checkedAnswer(raw: string, question: string, hits: MemoryItem[], now = Date.now()): string | null {
-  const t = raw.replace(/\s+/g, ' ').replace(/^["“]+|["”]+$/g, '').trim();
+  // Quotes around the whole answer go; those around what somebody said stay.
+  const t = raw.replace(/\s+/g, ' ').trim().replace(/^["“]([^"“”]*)["”]$/, '$1').replace(/"([^"]*)"/g, '“$1”').trim();
   if (!t || /not found|not (?:mentioned|in the messages)|\bas an ai\b|i (?:can(?:not|['’]t)|do(?:n['’]t| not) (?:know|have))/i.test(t) || t.length > 260) return null;
   const known = `${question} ${hits.map(h => `${h.who} ${h.body} ${dateName(midnight(h.at))} ${hitFrom(h)}`).join(' ')} ${dateName(midnight(now))}`.replace(/,(?=\d)/g, '');
   const numbers = t.replace(/,(?=\d)/g, '').match(/\d+/g) ?? [];

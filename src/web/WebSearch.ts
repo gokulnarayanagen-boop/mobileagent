@@ -41,7 +41,7 @@ export interface WeatherInfo {
   max?: number;
   rainChance?: number;
   humidity?: number;
-  tomorrow?: { min: number; max: number; desc: string; emoji: string };
+  tomorrow?: { min: number; max: number; desc: string; emoji: string; rainChance?: number };
 }
 
 /** A Wikipedia summary with its photo, for "who is / what is" questions. */
@@ -99,8 +99,21 @@ export function isFactQuestion(prompt: string): boolean {
     !PHONE.test(prompt) && !PHONE_INBOX.test(prompt);
 }
 
+/** The weather, mostly asked without the word: "will it rain today", "do I need an umbrella", "how hot is it outside". */
+const WEATHER = [
+  /\bweather\b(?!\s+(?:app|sensor|station|balloon))/i,
+  /\btemperature\s+(?:in|outside|today|tomorrow|now|right\s+now)\b|\bwhat(?:['’]?s|\s+is)\s+the\s+temperature[?.!]*$/i,
+  /^(?:will|is|does|when\s+(?:will|is))\s+it\b.*\b(?:rain\w*|snow\w*|sunny|cloudy|humid|storm\w*|windy|drizzl\w*)\b/i,
+  /^(?:will|is)\s+it\b.*\b(?:hot|cold|warm|chilly)\b(?:[?.!\s]*$|.*\b(?:outside|today|tomorrow|tonight|now|in)\b)/i,
+  /^how\s+(?:hot|cold|warm|humid|windy)\s+(?:is|will)\s+(?:it|today|tomorrow)\b/i,
+  /^(?:do|should|will)\s+i\b.*\b(?:umbrella|raincoat)\b/i,
+  /\b(?:chances?\s+of\s+rain|any\s+rain|rain\s+(?:today|tomorrow|tonight|forecast))\b/i,
+];
+const NOT_WEATHER = /\b(?:climate|difference|define|definition|meaning|explain|poem|story|song|lyrics|movie|essay|phone|battery|oven|fridge|room|water)\b/i;
+export const asksWeather = (prompt: string): boolean => !NOT_WEATHER.test(prompt) && WEATHER.some(re => re.test(prompt.trim()));
+
 export function needsWebSearch(prompt: string): boolean {
-  if (ASKS_WEB.test(prompt)) return true;
+  if (ASKS_WEB.test(prompt) || asksWeather(prompt)) return true;
   return CURRENT.test(prompt) && !PHONE.test(prompt) && !PHONE_INBOX.test(prompt);
 }
 
@@ -322,17 +335,17 @@ export function wantsCurrent(query: string): boolean {
 
 /** "weather in Chennai today", "Chennai weather" → "Chennai". */
 export function weatherPlace(query: string): string | null {
-  if (!/\b(weather|forecast|temperature|rain(?:ing)?|humidity)\b/i.test(query)) return null;
+  if (!/\b(weather|forecast|temperature|rain(?:ing)?|humidity)\b/i.test(query) && !asksWeather(query)) return null;
   const tidy = (s: string) =>
     s
-      .replace(/\b(today|tomorrow|tonight|now|right now|this week|currently|like|going to be|will it)\b/gi, ' ')
+      .replace(/\b(today|tomorrow|tonight|now|right now|this (?:week|weekend|morning|afternoon|evening)|currently|like|going to be|will it)\b/gi, ' ')
       .replace(/[?.!,]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
   const after = query.match(/\b(?:in|at|for|of)\s+([A-Za-z][A-Za-z .'-]{1,40})/i);
   if (after) {
     const place = tidy(after[1]);
-    if (place && !/^(the|my|this|today)$/i.test(place)) return place;
+    if (place && !/^(?:the|my|this|today|here|my (?:city|town|area|place)|the (?:morning|afternoon|evening|night|city|weekend|office)|office|school|work)$/i.test(place)) return place;
   }
   const before = query.match(/^([A-Za-z][A-Za-z .'-]{1,30}?)\s+(?:weather|forecast|temperature)\b/i);
   if (before) {
@@ -476,9 +489,44 @@ export function parseWeather(place: string, json: unknown): WeatherInfo | null {
       max: Math.round(d.temperature_2m_max[1]),
       desc: WMO[tc] ?? 'mixed',
       emoji: WEATHER_EMOJI(tc),
+      ...(typeof d.precipitation_probability_max?.[1] === 'number' ? { rainChance: d.precipitation_probability_max[1] } : null),
     };
   }
   return info;
+}
+
+const WET = /rain|drizzle|shower|storm|thunder/i;
+/** "and cloudy", "with light rain", "with a clear sky". */
+const skyIs = (desc: string): string => (/(?:cloudy|clear|mixed)$/.test(desc) ? `and ${desc}` : `with ${/^(?:clear sky|thunder)/.test(desc) ? 'a ' : ''}${desc}`);
+
+/**
+ * The weather in a sentence that answers what was asked. Worked out here and
+ * not by the model: a small one says "yes, take an umbrella, 0% chance of rain".
+ */
+export function weatherAnswer(prompt: string, w: WeatherInfo): string {
+  const place = w.place.split(',')[0];
+  const next = /\btomorrow\b/i.test(prompt) ? w.tomorrow : undefined;
+  const day = next ? 'tomorrow' : 'today';
+  const chance = next ? next.rainChance : w.rainChance;
+  const sky = next ? next.desc : w.desc;
+  const odds = chance != null ? `${chance}% chance of rain` : '';
+  const range = next ? `${next.min}–${next.max}°C` : w.min != null && w.max != null ? `${w.min}–${w.max}°C` : '';
+  // Only today and tomorrow are looked up.
+  if (/\b(?:week|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(prompt)) {
+    const then = w.tomorrow ? ` Tomorrow ${w.tomorrow.min}–${w.tomorrow.max}°C ${skyIs(w.tomorrow.desc)}.` : '';
+    return `I can only see today and tomorrow. In ${place} it’s ${w.temp}°C ${skyIs(w.desc)} now${range ? `, ${range} today` : ''}${odds ? ` with a ${odds}` : ''}.${then}`;
+  }
+  const umbrella = /\b(?:umbrella|raincoat)\b/i.test(prompt);
+  if (umbrella || /\brain/i.test(prompt)) {
+    if (!next && WET.test(w.desc)) return `Yes, ${umbrella ? 'take one. There is' : 'there is'} ${w.desc} in ${place} right now.`;
+    const sure = chance ?? (WET.test(sky) ? 70 : 10);
+    const why = `${odds || sky} ${day} in ${place}`;
+    if (sure >= 60) return `Yes, ${umbrella ? 'take one' : 'probably'}: ${why}.`;
+    if (sure >= 25) return `${umbrella ? 'Take one to be safe' : 'It might'}: ${why}.`;
+    return `No, ${umbrella ? 'you don’t need one' : 'it should stay dry'}: ${why}.`;
+  }
+  if (next) return `Tomorrow in ${place}: ${range} ${skyIs(sky)}${odds ? `, ${odds}` : ''}.`;
+  return `It’s ${w.temp}°C ${skyIs(w.desc)} in ${place} now.${range ? ` Today ${range}${odds ? `, ${odds}` : ''}.` : ''}`;
 }
 
 export function describeWeather(place: string, json: unknown): string | null {

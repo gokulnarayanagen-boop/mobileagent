@@ -231,10 +231,10 @@ export function buildAgendaSurface(
       time: opts.multiDay
         ? `${new Date(it.at).toLocaleDateString('en-GB', { weekday: 'short' })} ${it.timeLabel}`
         : it.timeLabel,
-      timeSub: it.kind === 'reminder' ? 'Reminder' : it.sub,
+      timeSub: it.sub,
       icon: it.kind === 'reminder' ? 'REMINDER' : 'CALENDAR',
       title: it.title,
-      subtitle: it.kind === 'reminder' ? 'Reminder' : 'Calendar',
+      subtitle: it.kind === 'reminder' ? it.sub : 'Calendar',
       subtitleTone: 'muted',
       done: !!it.done,
     });

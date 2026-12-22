@@ -253,7 +253,13 @@ export function parseCannotSend(prompt: string): { what: 'money' | 'file' | 'loc
   return null;
 }
 
+/** A message can have several lines. The reader sees one, and the breaks go back in after. */
 export function parseMessageRequest(prompt: string): MessageRequest | null {
+  const got = readMessageRequest(prompt.trim().replace(/[ \t]*\n[ \t]*/g, ' \u0001 '));
+  return got && { ...got, body: got.body.replace(/ *\u0001 */g, '\n') };
+}
+
+function readMessageRequest(prompt: string): MessageRequest | null {
   let text = request(prompt).trim();
   if (/^(?:whats\s?app|telegram|sms|text)\s+(?:message|msg)?\s*to\s/i.test(text)) text = `send a ${text}`;
   else if (/^(?:message|msg)\s+to\s/i.test(text)) text = `send a ${text}`;
@@ -307,7 +313,8 @@ export function parseMessageRequest(prompt: string): MessageRequest | null {
   const done = (rawName: string, rawBody: string, reworded = false, asked = false): MessageRequest | null => {
     const back = BACK.test(rawName.trim());
     const recipient = back ? '' : cleanRecipient(rawName);
-    if (!back && !usableName(recipient)) return null;
+    // "Send https://… to Amma": the link is what to send.
+    if (!back && (!usableName(recipient) || /^https?\b/i.test(recipient))) return null;
     let body = asked ? rawBody.trim() : clean(rawBody);
     if (/^(?:an?\s+|the\s+)?(?:message|text|msg|note)$/i.test(body)) body = '';
     // "Send it to Ravi": what "it" is, only the chat knows.

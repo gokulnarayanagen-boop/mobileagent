@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  Keyboard,
   Pressable,
   ScrollView,
   StatusBar,
@@ -44,12 +45,13 @@ import {
   type AgentContext,
 } from '../agent/AgentOrchestrator';
 import { readAttachment } from '../attachments/Attachments';
+import { aboutText, keepsIt, remindsOfIt, sendsIt, listsIt, withText } from '../attachments/Given';
 import { DeviceAgent } from '../native/DeviceAgent';
 import { Files, type PickedFile, type SharedAudio } from '../native/Files';
 import { AppLaunch, type ScreenSnapshot } from '../native/NativeBridges';
 import { PlansStore } from '../plans/PlansStore';
 import { DEFAULT_AGENT_CTX } from '../plans/scheduledTaskEntry';
-import { presetTime, whenLabel } from '../plans/timeParser';
+import { parseWhen, presetTime, whenLabel } from '../plans/timeParser';
 import { loadPersistedState } from '../storage/localStore';
 import type { Attachment, ChatMessage, VoiceSettings } from '../types/ui';
 import {
@@ -58,7 +60,7 @@ import {
   type ListenSession,
 } from '../voice/VoiceService';
 import { BreathingMark } from '../ui/components/BreathingMark';
-import { KeyboardPad } from '../ui/components/KeyboardPad';
+import { KeyboardPad, useKeyboardUp } from '../ui/components/KeyboardPad';
 import { MarkdownText } from '../ui/components/MarkdownText';
 import { colors, tints, type TintName } from '../ui/theme';
 import { buildScreenPrompt } from './screenPrompt';
@@ -91,6 +93,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   const sharedFile = shared?.kind === 'audio' ? undefined : shared;
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
+  const typing = useKeyboardUp();
   const [voice, setVoice] = useState<VoiceSettings>(DEFAULT_VOICE_SETTINGS);
   const [phase, setPhase] = useState<
     'idle' | 'starting' | 'listening' | 'transcribing' | 'thinking' | 'done'
@@ -126,6 +129,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
   const listenGenRef = useRef(0);
   const tokenRef = useRef<AgentCancelToken>({ cancelled: false });
   const historyRef = useRef<ChatMessage[]>([]);
+  const pageGivenRef = useRef(false);
   const lastHandoffRef = useRef<{ prompt: string; file: PickedFile | null }>({
     prompt: '',
     file: null,
@@ -163,6 +167,8 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     (prompt: string, openSheet?: string, overrideFile?: PickedFile | null) => {
       if (doneRef.current) return;
       doneRef.current = true;
+      // Otherwise it stays up over the chat.
+      Keyboard.dismiss();
       listenGenRef.current += 1;
       sessionRef.current?.cancel();
       sessionRef.current = null;
@@ -204,15 +210,18 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       setPhase('thinking');
 
       const priorHistory = historyRef.current;
-      const isFirstTurn = priorHistory.length === 0;
       const hasText = Boolean(snap?.text?.trim());
+      // The page goes along once, with the first question about it. "Set a
+      // timer for 5 minutes" is not about the page.
+      const withPage = !pageGivenRef.current && aboutText(cleanQuestion, snap?.text ?? '');
+      if (withPage) pageGivenRef.current = true;
       const prompt =
-        isFirstTurn && hasText
+        withPage && hasText
           ? buildScreenPrompt(cleanQuestion, snap)
           : cleanQuestion;
 
       const screenshotFile: PickedFile | null =
-        isFirstTurn && !hasText && snap?.screenshotPath
+        withPage && !hasText && snap?.screenshotPath
           ? {
               kind: 'image',
               path: snap.screenshotPath,
@@ -294,8 +303,6 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     [snap],
   );
 
-  const askHereRef = useRef(askHere);
-  askHereRef.current = askHere;
 
   const listen = useCallback(
     async (settings: VoiceSettings) => {
@@ -405,14 +412,42 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     return () => clearTimeout(t);
   }, [toast]);
 
-  const remindLater = async (title: string) => {
-    const due = presetTime('evening');
-    await PlansStore.add({ title, dueAt: due, note: content.slice(0, 200) });
-    setToast(`I’ll remind you ${whenLabel(due).replace(' · ', ' at ')}`);
+  const answerAtOnce = (text: string) => {
+    if (mode === 'share') return setToast(text);
+    setErrorMsg('');
+    setAnswer(text);
+    setPhase('done');
+  };
+  const remindLater = async (title: string, due = presetTime('evening')) => {
+    await PlansStore.add({ title: title.slice(0, 80), dueAt: due, note: content.slice(0, 200) });
+    answerAtOnce(`I’ll remind you ${whenLabel(due).replace(' · ', ' at ').replace(/^Today|^Tomorrow/, w => w.toLowerCase())}`);
     setTimeout(close, 1400);
   };
+  /** "Remind me to pay this on Friday": this evening when they gave no time. */
+  const remindOfIt = (ask: string, what: string): boolean => {
+    const lead = remindsOfIt(ask);
+    if (lead === null) return false;
+    const { dueAt, rest } = parseWhen(ask);
+    const timed = rest.length < ask.replace(/\s+/g, ' ').trim().length;
+    setActiveQuestion(ask);
+    remindLater(lead ? `${lead}: ${what}` : what, timed ? dueAt : undefined);
+    return true;
+  };
+  const keepIt = () => handOff(`${sharedSubject ? `${sharedSubject} — ` : ''}${content || preview.title}`.slice(0, 400), 'remember');
+
+  /** What they said or typed over a page. */
+  const askOfPage = (q: string) => {
+    if (keepsIt(q)) {
+      setActiveQuestion(q);
+      answerAtOnce('I can’t keep a whole page. Tell me the part to remember, like “remember that the meeting is on Sunday”.');
+    } else if (!remindOfIt(q, `What I was looking at${snap?.appName ? ` in ${snap.appName}` : ''}`)) askHere(q);
+  };
+  const askHereRef = useRef(askOfPage);
+  askHereRef.current = askOfPage;
 
   const target = url ?? content;
+  // A link is read by Dex first; a text goes along as it is, never as part of the request.
+  const about = (ask: string) => (url ? `${ask}: ${url}` : withText(ask, content));
 
   const assistChips: Array<{ label: string; icon: LucideIcon; tint: TintName; run: () => void }> = [
     {
@@ -456,7 +491,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       tint: 'teal',
       primary: true,
       run: () =>
-        handOff(sharedFile?.path ? 'Summarize this clearly' : `Summarize this: ${target}`),
+        handOff(sharedFile?.path ? 'Summarize this clearly' : about('Summarize this')),
     },
     {
       label: 'Key points',
@@ -467,7 +502,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
         handOff(
           sharedFile?.path
             ? 'Extract the key points and important details'
-            : `Give me the key points of this: ${target}`,
+            : about('Give me the key points of this'),
         ),
     },
     {
@@ -479,7 +514,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
         handOff(
           sharedFile?.path
             ? 'Translate all text in this into English'
-            : `Translate this into English: ${target}`,
+            : about('Translate this into English'),
         ),
     },
     {
@@ -491,7 +526,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
         handOff(
           sharedFile?.path
             ? 'Read the text in this and draft a short message from it'
-            : `Send a text saying ${target}`,
+            : withText('Send this', target),
         ),
     },
     {
@@ -506,11 +541,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       sub: 'Find it again later',
       icon: Star,
       tint: 'pink',
-      run: () =>
-        handOff(
-          `${sharedSubject ? `${sharedSubject} — ` : ''}${content || preview.title}`.slice(0, 400),
-          'remember',
-        ),
+      run: keepIt,
     },
   ];
 
@@ -518,14 +549,16 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     const q = typed.trim();
     if (!q) return;
     if (mode === 'share') {
-      if (!sharedFile?.path) {
-        handOff(`${q}\n\n${target}`);
-      } else {
-        handOff(q);
-      }
+      if (remindOfIt(q, preview.title)) return;
+      if (sharedFile?.path) handOff(q);
+      else if (keepsIt(q)) keepIt();
+      else if (sendsIt(q) || listsIt(q)) handOff(withText(q, target));
+      // "Set a timer for 5 minutes" is not about what was shared.
+      else handOff(aboutText(q, content, true) ? about(q) : q);
       return;
     }
-    askHere(q);
+    setTyped('');
+    askOfPage(q);
   };
 
   const hasAsked =
@@ -793,7 +826,8 @@ const AssistPanel: React.FC<AssistRootProps> = ({
                   </Text>
                 </View>
               </View>
-              <View style={styles.grid}>
+              {/* With the keyboard up there is room for the box alone. */}
+              <View style={[styles.grid, typing && styles.none]}>
                 {shareActions.map(a => {
                   const Icon = a.icon;
                   return (
@@ -852,6 +886,7 @@ export const AssistRoot: React.FC<AssistRootProps> = props => (
 );
 
 const styles = StyleSheet.create({
+  none: { display: 'none' },
   fill: {
     flex: 1,
     backgroundColor: 'transparent',

@@ -95,6 +95,7 @@ import {
   defaultAttachmentPrompt,
   readAttachment,
 } from '../../attachments/Attachments';
+import { asAttachment, takeGiven } from '../../attachments/Given';
 import { Files, isCancel, type PickedFile } from '../../native/Files';
 import { cloudModelLabel, DEFAULT_CLOUD } from '../../cloud/CloudEngine';
 import { StepTimelinePill, stepLabel } from '../components/StepTimelinePill';
@@ -807,7 +808,9 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           { attachments: [att] },
         );
       } else {
-        executePromptRef.current(text);
+        // A question about a shared text or a page: the text goes on a chip, not in the bubble.
+        const given = takeGiven(text);
+        executePromptRef.current(given ? given.ask : text, given ? { attachments: [asAttachment(given)] } : undefined);
       }
     }, 250);
   }, [isBusy, pendingPrompt]);

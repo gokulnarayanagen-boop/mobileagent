@@ -61,7 +61,11 @@ object ScreenshotReader {
                 val prefs = ctx.getSharedPreferences("dex_memory", Context.MODE_PRIVATE)
                 for ((uri, at) in fresh(ctx, most)) {
                     try {
-                        val text = Tasks.await(reader.process(InputImage.fromFilePath(ctx, uri)), 20, TimeUnit.SECONDS).text.trim()
+                        val image = InputImage.fromFilePath(ctx, uri)
+                        val read = Tasks.await(reader.process(image), 20, TimeUnit.SECONDS)
+                        // Not the clock and the signs at the top of the screen.
+                        val bar = if (image.height > image.width) image.width / 10 else 0
+                        val text = read.textBlocks.flatMap { it.lines }.filter { (it.boundingBox?.bottom ?: Int.MAX_VALUE) > bar }.joinToString("\n") { it.text }.trim()
                         if (text.length >= 3 && MemoryStore.add(ctx, MemoryStore.SHOT, "Screenshot", "Screenshot", text, at, false, "shot|$uri", uri.toString())) added += 1
                     } catch (_: Exception) {
                         // An unreadable picture: go on with the next one.

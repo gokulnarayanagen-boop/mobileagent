@@ -61,7 +61,7 @@ describe('the list', () => {
     expect(ruleLast(rule(`r${now - 5000}`), undefined, now)).toBe('Just added');
     expect(ruleLast({ ...rule('r1'), on: false }, { at: now, count: 1 }, now)).toBe('Off');
     expect(ruleLast(rule('r1'), { at: new Date(2026, 11, 21, 23, 20).getTime(), count: 1 }, now)).toBe('Last night, 11:20');
-    expect(ruleLast(rule('r1'), { at: new Date(2026, 11, 20, 9, 5).getTime(), count: 3 }, now)).toBe('On Sunday, 9:05, 3 times in all');
+    expect(ruleLast(rule('r1'), { at: new Date(2026, 11, 20, 9, 5).getTime(), count: 3 }, now)).toBe('On Sunday, 9:05 am, 3 times in all');
   });
   test('ideas leave out what is there already', () => {
     expect(ruleIdeas([], 'Amma')[0].whenSays).toBe('Amma messages and I do not look for 10 minutes');
