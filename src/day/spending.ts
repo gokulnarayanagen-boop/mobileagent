@@ -58,3 +58,19 @@ export function rupees(n: number): string {
   const rest = int.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ',');
   return `₹${rest ? `${rest},` : ''}${last}${paise ? `.${paise}` : ''}`;
 }
+
+/** "AMAZON", "swiggy instamart" from a bank's message, the way people write it. */
+export function shopName(merchant: string): string {
+  const name = merchant.replace(/[_*]+/g, ' ').replace(/\s+/g, ' ').replace(/[\s.,-]+$/, '').trim();
+  if (!name) return 'Payment';
+  const shouting = name === name.toUpperCase();
+  return name
+    .split(' ')
+    .map(w => {
+      // KFC, LIC, SBI stay as they are; so does McDonald's.
+      if (shouting ? w.length <= 3 && !/^(?:AND|THE|OF|FOR|NEW|SRI|BIG|RED)$/.test(w) : w !== w.toLowerCase()) return w;
+      const low = w.toLowerCase();
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    })
+    .join(' ');
+}

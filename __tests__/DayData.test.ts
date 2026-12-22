@@ -1,6 +1,6 @@
 import type { CapturedNotificationInfo, SmsMessageInfo } from '../src/native/DeviceAgent';
 import { dueLabel, findBills } from '../src/day/bills';
-import { midnight, rupees, spendDays, spendTypes, totalOf } from '../src/day/spending';
+import { midnight, rupees, shopName, spendDays, spendTypes, totalOf } from '../src/day/spending';
 import { howLong, waitingPeople } from '../src/day/waiting';
 import { parseExpenseTransactions } from '../src/agent/OtpAndExpenses';
 
@@ -106,5 +106,21 @@ describe('bills found in messages', () => {
     const paid = sms('TGSPDC', 'Payment of Rs 1240 received for your electricity bill. Thank you.', { timestamp: NOW - 3600000 });
     expect(findBills([due], NOW)).toHaveLength(1);
     expect(findBills([paid, due], NOW)).toEqual([]);
+  });
+});
+
+describe('shop names from bank messages', () => {
+  test.each([
+    ['AMAZON', 'Amazon'],
+    ['swiggy', 'Swiggy'],
+    ['BIG BAZAAR', 'Big Bazaar'],
+    ['KFC', 'KFC'],
+    ['LIC OF INDIA', 'LIC Of India'],
+    ["McDonald's", "McDonald's"],
+    ['Third Wave', 'Third Wave'],
+    ['zomato order', 'Zomato Order'],
+    ['', 'Payment'],
+  ])('%s is shown as %s', (from, to) => {
+    expect(shopName(from)).toBe(to);
   });
 });

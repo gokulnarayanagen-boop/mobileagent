@@ -29,6 +29,9 @@ export function clock(at: number): string {
 /** "11", "10:30": as people say it. */
 export const saidTime = (at: number): string => clock(at).replace(/:00$/, '');
 
+/** "6 pm", "9:30 am": where nothing around it says which half of the day. */
+export const dayTime = (at: number): string => `${saidTime(at)} ${new Date(at).getHours() < 12 ? 'am' : 'pm'}`;
+
 function todoFrom(t: TodoItem, day: number, now: number): string {
   const today = midnight(now);
   if (day === today && t.day < today) return t.day === midnight(now, -1) ? 'Left from yesterday' : 'Left from before';

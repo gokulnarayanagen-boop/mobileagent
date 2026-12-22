@@ -52,6 +52,9 @@ function billDue(f: DayFacts): Piece[] | null {
   return [{ text: 'the ' }, { text: b.name.charAt(0).toLowerCase() + b.name.slice(1), to: 'money' }, { text: ` ${b.ends ? 'ends' : 'is due'} ${when}` }];
 }
 
+/** "Gym" inside a sentence, with the user's own capitals kept for names: "dentist", but "Ravi's party". */
+export const inSentence = (what: string): string => (/^[A-Z][a-z]+(?:\s[a-z]|$)/.test(what) ? what.charAt(0).toLowerCase() + what.slice(1) : what);
+
 function nextPlan(f: DayFacts): Piece[] | null {
   const timed = f.plans.filter(p => p.timed && !p.done && p.kind !== 'bill');
   const next = timed.find(p => p.at > f.now);
@@ -60,9 +63,7 @@ function nextPlan(f: DayFacts): Piece[] | null {
   const kind = next.what.match(/^(?:\w+\s+)?(call|meeting|interview|class|exam|appointment)\b/i)?.[1].toLowerCase();
   const at: Piece = { text: `at ${saidTime(next.at)}`, to: 'plans' };
   if (kind || next.what.length > 22) return [{ text: `your ${first ? 'first' : 'next'} ${kind ?? 'plan'} is ` }, at];
-  // "Gym is at 6", with the user's own capitals kept for names: "dentist", but "Ravi's party".
-  const what = /^[A-Z][a-z]+(?:\s[a-z]|$)/.test(next.what) ? next.what.charAt(0).toLowerCase() + next.what.slice(1) : next.what;
-  return [{ text: `${what} is ` }, at];
+  return [{ text: `${inSentence(next.what)} is ` }, at];
 }
 
 function join(clauses: Piece[][]): Piece[] {
@@ -93,7 +94,8 @@ export function eveningHeadline(f: DayFacts): Piece[] {
   const clauses: Piece[][] = [whoWaits(f, f.waiting.length ? 'still ' : '')];
   const bill = f.bills.find(b => b.dueDay === midnight(f.now));
   if (bill) clauses.push([{ text: 'the ' }, { text: bill.name.charAt(0).toLowerCase() + bill.name.slice(1), to: 'money' }, { text: ` ${bill.ends ? 'ends' : 'is due'} tonight` }]);
-  if (total) clauses.push(done === total ? [{ text: 'you finished ' }, { text: total === 1 ? 'the one thing you planned' : `all ${inWords(total)} things`, to: 'plans' }] : [{ text: 'you finished ' }, { text: `${done ? inWords(done) : 'none'} of ${inWords(total)}`, to: 'plans' }]);
+  if (total && !done) clauses.push([{ text: total === 1 ? 'one thing' : `${inWords(total)} things`, to: 'plans' }, { text: total === 1 ? ' is left over' : ' are left over' }]);
+  else if (total) clauses.push(done === total ? [{ text: 'you finished ' }, { text: total === 1 ? 'the one thing you planned' : `all ${inWords(total)} things`, to: 'plans' }] : [{ text: 'you finished ' }, { text: `${inWords(done)} of ${inWords(total)}`, to: 'plans' }]);
   const good = f.waiting.length === 0 && done * 2 >= total;
   return [{ text: good ? 'Good work. ' : 'Evening. ' }, ...join(clauses)];
 }

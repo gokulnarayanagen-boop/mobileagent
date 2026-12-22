@@ -1,6 +1,6 @@
 /** When the morning and evening notes come, the city for the weather, and one to see now. */
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, TextInput, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { DEFAULT_BRIEF_TIME } from '../../brief/MorningBrief';
 import { DayStore, type Day } from '../../day/DayStore';
 import { noteText, sendNote } from '../../day/note';
@@ -8,7 +8,7 @@ import { DeviceAgent } from '../../native/DeviceAgent';
 import type { BriefSettings } from '../../types/ui';
 import { day as look, face } from './look';
 import { DEFAULT_EVENING_TIME, shownTime } from './YouScreen';
-import { Page, Pill, SectionName, Segments, Switch, styles as base, Tap, Title, TopLine, Txt } from './parts';
+import { Box, Page, Pill, SectionName, Segments, Switch, styles as base, Tap, Title, TopLine, Txt } from './parts';
 
 const MORNING = ['06:00', '06:30', '07:00', '07:30', '08:00', '08:30', '09:00', '10:00'];
 const EVENING = ['20:00', '21:00', '22:00'];
@@ -60,17 +60,15 @@ export const BriefScreen: React.FC<{ data: Day; top: number; bottom: number; bri
         </View>
         <View style={styles.block}>
           <SectionName>Your city, for the weather</SectionName>
-          <TextInput
+          <Box
             accessibilityLabel="Your city"
             value={city}
             onChangeText={setCity}
             onBlur={saveCity}
             onSubmitEditing={saveCity}
             placeholder="Nellore"
-            placeholderTextColor={look.quiet}
             returnKeyType="done"
             autoCapitalize="words"
-            selectionColor={look.tealDeep}
             style={styles.box}
           />
           <Txt s={15} l={20} c={look.quiet}>Only the city goes to the weather service, nothing else.</Txt>

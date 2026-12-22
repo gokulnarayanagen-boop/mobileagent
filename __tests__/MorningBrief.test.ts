@@ -49,7 +49,7 @@ describe('morning brief', () => {
       },
     );
     expect(brief.text).toContain('Good evening!');
-    expect(brief.text).toContain('set your city in Plans › Morning brief');
+    expect(brief.text).toContain('set your city in You › Morning note');
     expect(brief.text).toContain('nothing planned');
   });
 
@@ -82,6 +82,23 @@ describe('morning brief', () => {
       },
     );
     expect(brief.text).toContain('💬 **Messages:** SMS: Mom, AX-HDFCBK.');
+  });
+
+  test('who is waiting is said instead of every sender', async () => {
+    const say = async (waiting: string[] | null) =>
+      (await buildMorningBrief(
+        { city: null, now: new Date(2026, 11, 10, 8, 0) },
+        {
+          weather: async () => null, news: async () => [], topNews: async () => [], agenda: async () => [],
+          notifications: async () => [{ appName: 'System UI', title: 'Notification cooldown is on' }],
+          sms: async () => [{ sender: 'AX-HDFCBK' }],
+          waiting: async () => waiting,
+        },
+      )).text;
+    expect(await say(['Amma', 'Ravi'])).toContain('💬 **Waiting for an answer:** Amma, Ravi.');
+    expect(await say(['Amma', 'Ravi'])).not.toContain('HDFCBK');
+    expect(await say([])).toContain('nobody is waiting');
+    expect(await say(null)).toContain('SMS: AX-HDFCBK');
   });
 
   test('who messaged', () => {

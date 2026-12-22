@@ -5,7 +5,7 @@ import { Phone } from 'lucide-react-native';
 import { dateName, dayName } from '../../day/bills';
 import { DayStore, senderKey, type Day, type ScamFound } from '../../day/DayStore';
 import { reasonText, scamHeadline, scamParts } from '../../day/scam';
-import { midnight, rupees } from '../../day/spending';
+import { midnight, rupees, shopName } from '../../day/spending';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { formatTime } from '../../plans/timeParser';
 import { day as look, ink } from './look';
@@ -110,7 +110,7 @@ export const ScamScreen: React.FC<{ data: Day; top: number; bottom: number; onCl
           </View>
           <Txt s={18} l={28} selectable>
             {scamParts(shown.text.slice(0, 700), shown.hit).map((p, i) => (p.reason === undefined ? p.text : (
-              <Txt key={i} w="bold" s={18} l={28} c={MARK} style={styles.mark}>{p.text}<Txt w="bold" s={14} l={28} c={look.tomatoDeep}> ({badge(p.reason)})</Txt></Txt>
+              <Txt key={i} w="bold" s={18} l={28} c={MARK} style={styles.mark}>{p.text}<Txt w="bold" s={14} l={28} c={look.tomatoDeep}>{`\u00A0(${badge(p.reason)})`}</Txt></Txt>
             )))}
           </Txt>
         </View>
@@ -139,7 +139,7 @@ export const ScamScreen: React.FC<{ data: Day; top: number; bottom: number; onCl
         )}
         <View style={styles.foot}>
           <View style={styles.two}>
-            <Pill text={is ? 'Undo' : 'Hide this sender'} size={17} style={base.flex} onPress={() => (is ? settle(is, false) : settle('quiet', true))} />
+            <Pill text={is ? 'Undo' : 'Hide sender'} size={17} style={base.flex} onPress={() => (is ? settle(is, false) : settle('quiet', true))} />
             <Pill text={warning ? 'See why' : 'Warn family'} size={17} bg="#FFFFFF" color={look.text} edge={look.edge} style={base.flex} onPress={() => setWarning(w => !w)} />
           </View>
           {!is ? <Tap label="It is real, I know them" onPress={() => settle('trusted', true)} style={styles.real}><Txt w="bold" c={look.tealInk}>It is real, I know them</Txt></Tap> : null}
@@ -163,7 +163,7 @@ export const NotMeScreen: React.FC<{ data: Day; top: number; bottom: number; onC
       <View style={styles.headGap}>
         <TopLine close onClose={onClose} color="#FFFFFF" />
         <Title color="#FFFFFF">Not you? Act now, it can still be stopped.</Title>
-        {last ? <Txt s={17} l={22} c="#FFFFFF">Last one: {rupees(last.amount)}{last.merchant ? ` to ${last.merchant}` : ''}, {last.timestamp >= midnight(data.now) ? 'today' : dateName(midnight(last.timestamp), false)} at {formatTime(last.timestamp)}</Txt> : null}
+        {last ? <Txt s={17} l={22} c="#FFFFFF">Last one: {rupees(last.amount)}{last.merchant ? ` to ${shopName(last.merchant)}` : ''}, {last.timestamp >= midnight(data.now) ? 'today' : dateName(midnight(last.timestamp), false)} at {formatTime(last.timestamp).replace(' ', '\u00A0')}</Txt> : null}
       </View>
     }>
       <View style={styles.steps}>

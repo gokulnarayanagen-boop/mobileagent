@@ -3,9 +3,15 @@
  * They only offer; nothing goes out until the user taps Send.
  */
 import type { PlanLine } from './dayPlan';
-import { clock, saidTime } from './dayPlan';
+import { dayTime, saidTime } from './dayPlan';
 
 const TIME = /\b(?:at|by|for|around|before)\s+(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?\b/i;
+
+/** Late or very early: not a time to call someone. */
+const isNight = (now: number): boolean => {
+  const h = new Date(now).getHours();
+  return h >= 22 || h < 7;
+};
 
 const timeIn = (says: string): string | null => {
   const m = says.match(TIME);
@@ -33,9 +39,10 @@ export function draftReplies(says: string, plans: PlanLine[] = [], now = Date.no
   if (/^missed (?:voice|video) call/.test(p)) return ['Sorry, I missed your call. Calling you back soon.', `Busy now. Can I call you ${later}?`, 'Tell me here, I am in a meeting.'];
   if (/\b(?:call|phone|ring)\s+me\b|\bgive me a (?:call|ring)\b|\bcan (?:you|u) call\b|\bfree to talk\b|\bcall (?:when|once|if)\b/.test(p)) {
     const free = freeAt(plans, now);
+    if (isNight(now)) return ['It is late now, I will call you in the morning.', 'Calling you in 5 minutes.', 'Is it urgent? Tell me here.'];
     return [free === 'now' ? 'Calling you in 5 minutes.' : `I will call you at ${free}.`, `In a meeting, I will call ${later}.`, 'Is it urgent? Tell me here.'];
   }
-  if (/\b(?:still on|are we (?:meeting|on)|see you (?:at|today|tomorrow)|shall we meet|can we meet|meet (?:at|today|tomorrow))\b/.test(p)) return [at ? `Yes, see you at ${at}.` : 'Yes, see you then.', 'Can we do it a little later?', 'Not today, sorry. Tomorrow?'];
+  if (/\b(?:still on|are we (?:meeting|on)|see you (?:at|today|tomorrow)|shall we meet|can we meet|meet (?:at|today|tomorrow))\b/.test(p)) return [at ? `Yes, see you at ${at}.` : 'Yes, see you then.', 'Can we do it a little later?', /\b(?:tomorrow|tmrw|tmr|(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend)\b/.test(p) ? 'Not that day, sorry. Another day?' : 'Not today, sorry. Tomorrow?'];
   if (/\b(?:where are (?:you|u)|where r u|reached|did (?:you|u) reach|on the way|how far|are (?:you|u) home|coming\?|left\?)/.test(p)) return ['Reached.', 'On the way, 10 more minutes.', 'Not yet, I will tell you.'];
   if (/\b(?:can|could|will|would) (?:you|u)\b|\b(?:please|pls|plz|kindly)\b|\bsend (?:me|the|it)\b|\bshare\b/.test(p)) return [at ? `Yes, you will have it by ${at}.` : 'Yes, I will do it.', 'Can I do it later today?', 'Sorry, I can’t this time.'];
   if (/\b(?:happy (?:birthday|new year|diwali|dussehra|holi|anniversary|christmas|sankranti|ugadi)|merry christmas|congrats|congratulations|eid mubarak)\b/.test(p)) return ['Thank you so much!', 'Thank you! Same to you.', 'Thanks! That is kind of you.'];
@@ -53,9 +60,9 @@ export function noteFor(says: string, plans: PlanLine[], now = Date.now()): stri
   const at = timeIn(says);
   if (at) {
     const hit = plans.find(p => p.timed && p.kind !== 'bill' && saidTime(p.at) === at.replace(/ [ap]m$/, '').replace(/:00$/, ''));
-    if (hit) return `${hit.what} is in your plans at ${clock(hit.at)}`;
+    if (hit) return `${hit.what} is in your plans at ${dayTime(hit.at)}`;
   }
-  if (/\b(?:call|talk|phone|meet)\b/i.test(says)) {
+  if (!isNight(now) && /\b(?:call|talk|phone|meet)\b/i.test(says)) {
     const free = freeAt(plans, now);
     return free === 'now' ? 'You are free now' : `You are free at ${free.includes(':') ? free : `${free}:00`}`;
   }

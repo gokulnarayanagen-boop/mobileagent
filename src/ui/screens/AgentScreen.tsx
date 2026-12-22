@@ -4,10 +4,8 @@ import {
   Animated,
   Easing,
   Keyboard,
-  KeyboardAvoidingView,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -87,6 +85,7 @@ import {
   type BreathingMarkState,
 } from '../components/BreathingMark';
 import { ComposerPlusSheet } from '../components/ComposerPlusSheet';
+import { KeyboardPad, useKeyboardUp } from '../components/KeyboardPad';
 import {
   AttachmentChip,
   ReadingChip,
@@ -130,6 +129,8 @@ interface AgentScreenProps {
   isTablet?: boolean;
   /** Goes up each time the middle button is held: start listening. */
   talkNow?: number;
+  /** Another screen is on top: nothing here should keep moving. */
+  covered?: boolean;
   /** Back to the day. */
   onCloseChat?: () => void;
   /** Search what the phone has seen. */
@@ -221,6 +222,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   bottomInset,
   isTablet = false,
   talkNow = 0,
+  covered = false,
   onCloseChat,
   onOpenMemory,
   onUpdateSession,
@@ -270,7 +272,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [openThinkingId, setOpenThinkingId] = useState<string | null>(null);
-  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const keyboardVisible = useKeyboardUp();
 
   const [voiceTurnId, setVoiceTurnId] = useState<string | null>(null);
   const speakStopRef = useRef<(() => void) | null>(null);
@@ -295,19 +297,6 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   dictatedTextRef.current = dictatedText;
   const dictStatusRef = useRef(dictStatus);
   dictStatusRef.current = dictStatus;
-
-  useEffect(() => {
-    const showSub = Keyboard.addListener('keyboardDidShow', () =>
-      setKeyboardVisible(true),
-    );
-    const hideSub = Keyboard.addListener('keyboardDidHide', () =>
-      setKeyboardVisible(false),
-    );
-    return () => {
-      showSub.remove();
-      hideSub.remove();
-    };
-  }, []);
 
   const dictSessionRef = useRef<ListenSession | null>(null);
   const dictFinalRef = useRef<string | null>(null);
@@ -1293,9 +1282,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const heardNothing = dictStatus === 'transcribing' || (dictStatus === 'error' && !dictatedText.trim());
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+    <KeyboardPad style={styles.root}>
       {/* Top bar */}
       <View style={styles.topBar}>
         {onCloseChat ? (
@@ -1356,7 +1343,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         showsVerticalScrollIndicator={false}>
         {isEmpty ? (
           <View style={styles.hello}>
-            <BreathingMark state={markState} size={92} />
+            <BreathingMark state={markState} size={92} animated={!covered} />
             <Text accessibilityRole="header" style={styles.helloText}>
               {session.temporary ? 'This chat is not saved' : 'What do you need?'}
             </Text>
@@ -1403,7 +1390,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                       delayLongPress={320}
                       onLongPress={() => setBubbleMenuId(curr => (curr === msg.id ? null : msg.id))}
                       style={({ pressed }) => [styles.question, (pressed || menuOpen || beingEdited) && styles.questionActive]}>
-                      <Text style={[styles.questionText, msg.text.length > LONG_QUESTION && styles.questionLong]}>{msg.text}</Text>
+                      <Text style={[styles.questionText, msg.text.length > LONG_QUESTION && styles.questionLong]}>{msg.text.charAt(0).toUpperCase() + msg.text.slice(1)}</Text>
                     </Pressable>
                     ) : null}
                     {msg.edited && !menuOpen ? (
@@ -1470,7 +1457,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                   ) : msg.isStreaming &&
                     (!msg.toolCalls || msg.toolCalls.length === 0) ? (
                     <View style={styles.thinkingRow}>
-                      <BreathingMark size={26} state="thinking" />
+                      <BreathingMark size={26} state="thinking" animated={!covered} />
                       <Text style={styles.thinkingText}>{modelLoading ? `Loading your AI model${loadingPct}` : 'Thinking'}</Text>
                     </View>
                   ) : null}
@@ -1726,6 +1713,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               <TextInput
                 ref={inputRef}
                 accessibilityLabel="Ask Dex"
+                // Under another page it must not catch the cursor (see Box in day/parts).
+                editable={!covered}
                 style={styles.input}
                 value={inputText}
                 onChangeText={setInputText}
@@ -1808,7 +1797,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         onToggleSmart={smartReady ? () => setSmartNext(v => !v) : undefined}
         onSetupSmart={onOpenSheet ? () => onOpenSheet('models') : undefined}
       />
-    </KeyboardAvoidingView>
+    </KeyboardPad>
   );
 };
 

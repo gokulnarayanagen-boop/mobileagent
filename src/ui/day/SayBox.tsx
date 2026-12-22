@@ -1,11 +1,11 @@
 /** A white box to type in or talk to: the round button is a microphone while it is empty. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Check, Mic, Search, Square } from 'lucide-react-native';
 import type { VoiceSettings } from '../../types/ui';
 import { startListening, type ListenSession } from '../../voice/VoiceService';
 import { day as look, face, ink } from './look';
-import { styles as base, Tap, Txt } from './parts';
+import { Box, styles as base, Tap, Txt } from './parts';
 
 export type SayPhase = 'idle' | 'starting' | 'listening' | 'writing';
 
@@ -122,7 +122,7 @@ export const SayBox: React.FC<SayBoxProps> = ({ value, onChange, onSubmit, place
             </Txt>
           </View>
         ) : (
-          <TextInput
+          <Box
             accessibilityLabel={label}
             autoFocus={autoFocus}
             value={value}
@@ -131,9 +131,6 @@ export const SayBox: React.FC<SayBoxProps> = ({ value, onChange, onSubmit, place
             returnKeyType={search ? 'search' : 'done'}
             blurOnSubmit={!!search}
             placeholder={placeholder}
-            placeholderTextColor={look.quiet}
-            selectionColor={look.tealDeep}
-            maxFontSizeMultiplier={1.25}
             maxLength={400}
             style={[styles.box, { fontSize: size }]}
           />

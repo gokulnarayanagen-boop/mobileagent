@@ -4,6 +4,7 @@ import {
   AppState,
   Easing,
   Modal,
+  PermissionsAndroid,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -291,13 +292,34 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
 
   useEffect(() => () => stopAll(), [stopAll]);
 
+  // Android's own question about the microphone also takes the app away for a
+  // moment. Once it is answered, listen at once instead of waiting on "Paused".
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const askedAt = useRef(0);
+  const afterQuestion = useCallback(async () => {
+    const allowed = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO).catch(() => false);
+    if (!visibleRef.current) return;
+    if (allowed) {
+      listenRef.current(true, false);
+      return;
+    }
+    setErrorKind('permission');
+    setErrorText('Allow the microphone to talk to Dex.');
+    setPhase('error');
+  }, []);
+
   // Pause mic/TTS if the user leaves the app (e.g. a voice command opened Phone/Maps/Settings).
   useEffect(() => {
     if (!visible) return;
     setAppActive(AppState.currentState === 'active');
     const sub = AppState.addEventListener('change', nextState => {
       setAppActive(nextState === 'active');
-      if (nextState !== 'active') {
+      if (nextState === 'active') {
+        if (Date.now() - askedAt.current < 60000) afterQuestion();
+        askedAt.current = 0;
+      } else {
+        if (phaseRef.current === 'starting') askedAt.current = Date.now();
         stopAll();
         setPhase(p => {
           if (p === 'listening' || p === 'starting' || p === 'transcribing') return 'paused';
@@ -307,7 +329,7 @@ export const VoiceOverlay: React.FC<VoiceOverlayProps> = ({
       }
     });
     return () => sub.remove();
-  }, [stopAll, visible]);
+  }, [afterQuestion, stopAll, visible]);
 
   // Keep VoiceOverlay synced when a card tap or external trigger starts an agent turn.
   useEffect(() => {

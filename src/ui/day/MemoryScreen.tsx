@@ -1,7 +1,7 @@
 /** Ask what the phone has seen: messages, screenshots and the diary, searched on the phone. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, StyleSheet, View } from 'react-native';
-import { Check, ChevronRight, ImageIcon, Lock } from 'lucide-react-native';
+import { ChevronRight, ImageIcon, Lock } from 'lucide-react-native';
 import { DayStore, type Day } from '../../day/DayStore';
 import { answerPrompt, bestHits, checkedAnswer, copyable, hitFrom, marked, plainAnswer, questionsToTry, shortDay, understand } from '../../day/remember';
 import { DayNative, type MemoryItem } from '../../native/DayNative';
@@ -157,11 +157,6 @@ const Hit: React.FC<{ item: MemoryItem; words: string[]; now: number }> = ({ ite
   );
 };
 
-/** Shown after something was done, with a tick. */
-export const Did: React.FC<{ text: string }> = ({ text }) => (
-  <View style={styles.did}><Check size={18} color={look.tealInk} strokeWidth={2.6} /><Txt w="semi">{text}</Txt></View>
-);
-
 const styles = StyleSheet.create({
   head: { paddingBottom: 24 },
   headGap: { gap: 14 },
@@ -176,5 +171,4 @@ const styles = StyleSheet.create({
   tries: { marginTop: 'auto', paddingTop: 24 },
   try: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12 },
   tryLine: { borderTopWidth: 1, borderTopColor: look.line },
-  did: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44 },
 });

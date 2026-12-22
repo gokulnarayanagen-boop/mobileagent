@@ -4,7 +4,7 @@
  * seconds with Undo before it really goes.
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Keyboard, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Keyboard, StyleSheet, View, type ScrollView } from 'react-native';
 import { Check, ChevronRight, Clock, EyeOff, Sparkles } from 'lucide-react-native';
 import { DayStore, type Day } from '../../day/DayStore';
 import { cleanDraft, draftPrompt, draftReplies, noteFor } from '../../day/drafts';
@@ -14,7 +14,7 @@ import { noteLlm } from '../../plans/noteLlm';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { day as look, face, ink } from './look';
 import type { DayPage } from './TodayScreen';
-import { Avatar, Page, Pill, styles as base, Tap, Title, Txt, type Tab } from './parts';
+import { Box, Avatar, Page, Pill, styles as base, Tap, Title, Txt, type Tab } from './parts';
 
 /** Long enough to notice a wrong tap. */
 export const UNDO_MS = 5000;
@@ -67,6 +67,14 @@ export const PeopleScreen: React.FC<PeopleProps> = ({ data, top, first, scams, o
   const [answered, setAnswered] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pending = useRef<Outgoing | null>(null);
+  const page = useRef<ScrollView>(null);
+  // Writing: only this person, and Send right above the keyboard.
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!editing) return;
+    const sub = Keyboard.addListener('keyboardDidShow', () => setTimeout(() => page.current?.scrollToEnd({ animated: true }), 120));
+    return () => sub.remove();
+  }, [editing]);
 
   useEffect(() => {
     if (first) setOrder(o => [first, ...o.filter(id => id !== first)]);
@@ -136,6 +144,7 @@ export const PeopleScreen: React.FC<PeopleProps> = ({ data, top, first, scams, o
   return (
     <Page
       top={top}
+      scrollRef={page}
       head={look.people}
       headStyle={styles.head}
       headContent={
@@ -151,7 +160,7 @@ export const PeopleScreen: React.FC<PeopleProps> = ({ data, top, first, scams, o
         </View>
       }>
       <View style={styles.body}>
-        {out ? (
+        {out && !(editing && out.state === 'sent') ? (
           <View style={[styles.sent, out.state === 'failed' && styles.failed]} accessibilityLiveRegion="polite">
             <Txt style={base.flex} numberOfLines={2}>
               {out.state === 'waiting' ? `Sending to ${out.person.name}` : out.state === 'sent' ? `Sent to ${out.person.name}` : `Not sent to ${out.person.name}. ${out.why ?? ''}`}
@@ -166,7 +175,7 @@ export const PeopleScreen: React.FC<PeopleProps> = ({ data, top, first, scams, o
           </View>
         ) : null}
 
-        {cur ? <Reply key={cur.id} person={cur} data={data} more={people.length > 1} onSend={text => send(cur, text)} onLater={later} /> : null}
+        {cur ? <Reply key={cur.id} person={cur} data={data} more={people.length > 1} onSend={text => send(cur, text)} onLater={later} onEditing={setEditing} /> : null}
 
         {!cur ? (
           off ? (
@@ -183,31 +192,33 @@ export const PeopleScreen: React.FC<PeopleProps> = ({ data, top, first, scams, o
           )
         ) : null}
 
-        <View style={styles.next}>
-          {people.slice(1).map(p => (
-            <Tap key={p.id} label={`${p.name}: ${p.says}`} onPress={() => setOrder(o => [p.id, ...o.filter(id => id !== p.id)])} style={styles.nextRow}>
-              <Avatar name={p.name} size={40} />
-              <View style={base.flex}>
-                <Txt w="bold" numberOfLines={1}>{p.name}</Txt>
-                <Txt c={look.soft} numberOfLines={1}>{p.says}</Txt>
-              </View>
-              <ChevronRight size={18} color={look.quiet} strokeWidth={2.2} />
-            </Tap>
-          ))}
-          {scams > 0 ? (
-            <Tap label="See the message that looks fake" onPress={() => onPage('scam')} style={styles.scam}>
-              <Txt w="bold" c={look.tomatoDeep} style={base.flex}>{scams === 1 ? 'One message looks fake' : `${cap(inWords(scams))} messages look fake`}</Txt>
-              <ChevronRight size={18} color={look.tomatoDeep} strokeWidth={2.2} />
-            </Tap>
-          ) : null}
-        </View>
+        {editing ? null : (
+          <View style={styles.next}>
+            {people.slice(1).map(p => (
+              <Tap key={p.id} label={`${p.name}: ${p.says}`} onPress={() => setOrder(o => [p.id, ...o.filter(id => id !== p.id)])} style={styles.nextRow}>
+                <Avatar name={p.name} size={40} />
+                <View style={base.flex}>
+                  <Txt w="bold" numberOfLines={1}>{p.name}</Txt>
+                  <Txt c={look.soft} numberOfLines={1}>{p.says}</Txt>
+                </View>
+                <ChevronRight size={18} color={look.quiet} strokeWidth={2.2} />
+              </Tap>
+            ))}
+            {scams > 0 ? (
+              <Tap label="See the message that looks fake" onPress={() => onPage('scam')} style={styles.scam}>
+                <Txt w="bold" c={look.tomatoDeep} style={base.flex}>{scams === 1 ? 'One message looks fake' : `${cap(inWords(scams))} messages look fake`}</Txt>
+                <ChevronRight size={18} color={look.tomatoDeep} strokeWidth={2.2} />
+              </Tap>
+            ) : null}
+          </View>
+        )}
       </View>
     </Page>
   );
 };
 
 /** One person: what they wrote, three replies, and Send. */
-const Reply: React.FC<{ person: WaitingPerson; data: Day; more: boolean; onSend: (text: string) => void; onLater: () => void }> = ({ person, data, more, onSend, onLater }) => {
+const Reply: React.FC<{ person: WaitingPerson; data: Day; more: boolean; onSend: (text: string) => void; onLater: () => void; onEditing: (on: boolean) => void }> = ({ person, data, more, onSend, onLater, onEditing }) => {
   const quick = useMemo(() => draftReplies(person.says, data.plans), [person.says, data.plans]);
   const [extra, setExtra] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
@@ -218,6 +229,11 @@ const Reply: React.FC<{ person: WaitingPerson; data: Day; more: boolean; onSend:
   useEffect(() => () => {
     live.current = false;
   }, []);
+  const editing = text !== null;
+  useEffect(() => {
+    onEditing(editing);
+    return () => onEditing(false);
+  }, [editing, onEditing]);
   const drafts = extra ? [...quick, extra] : quick;
   const note = noteFor(person.says, data.plans, data.now);
   const canSend = !!(person.key || person.number);
@@ -278,7 +294,7 @@ const Reply: React.FC<{ person: WaitingPerson; data: Day; more: boolean; onSend:
           ) : null}
         </View>
       ) : (
-        <TextInput
+        <Box
           accessibilityLabel={`Your reply to ${person.name}`}
           autoFocus
           multiline
@@ -286,7 +302,6 @@ const Reply: React.FC<{ person: WaitingPerson; data: Day; more: boolean; onSend:
           value={text}
           onChangeText={setText}
           style={styles.box}
-          selectionColor={look.tealDeep}
         />
       )}
 

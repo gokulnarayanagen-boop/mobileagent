@@ -1,21 +1,20 @@
 /** Money: what went out in the last seven days, by day or by type, and the bills still to come. */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
 import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
 import { dateName, dayName, dueLabel, type Bill } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
 import { useSafeSpend } from '../../day/safeSpend';
-import { midnight, rupees, spendTypes, totalOf } from '../../day/spending';
+import { midnight, rupees, shopName, spendTypes, totalOf } from '../../day/spending';
 import { PlansStore, useReminders } from '../../plans/PlansStore';
 import { formatTime } from '../../plans/timeParser';
 import { day as look, face, ink } from './look';
 import type { DayPage } from './TodayScreen';
-import { Page, Pill, RoundButton, styles as base, Tap, Txt } from './parts';
+import { Box, Page, Pill, RoundButton, styles as base, Tap, Txt } from './parts';
 
 const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** Under the total: against the week before, or since when Dex has counted. */
 export function versusLine(data: Pick<Day, 'week' | 'weekBefore' | 'since' | 'now' | 'access'>): string {
@@ -138,11 +137,10 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
           {adding ? (
             <View style={styles.adding}>
               <View style={styles.addRow}>
-                <TextInput
+                <Box
                   autoFocus
                   accessibilityLabel="What did you spend?"
                   placeholder="30 for tea"
-                  placeholderTextColor={look.quiet}
                   value={draft}
                   onChangeText={t => {
                     setDraft(t);
@@ -150,7 +148,6 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                   }}
                   onSubmitEditing={add}
                   returnKeyType="done"
-                  selectionColor={look.tealDeep}
                   style={styles.box}
                 />
                 <Pill text="Add" size={17} height={48} onPress={add} />
@@ -186,9 +183,9 @@ const Payment: React.FC<{ t: ParsedTransaction; off: boolean }> = ({ t, off }) =
   const line = off ? styles.struck : undefined;
   return (
     <View style={styles.payment}>
-      <Txt s={17} l={22} style={[base.flex, line]} numberOfLines={1}>{cap(t.merchant || 'Payment')}</Txt>
+      <Txt s={17} l={22} style={[base.flex, line]} numberOfLines={1}>{shopName(t.merchant)}</Txt>
       <Tap
-        label={off ? `Count ${t.merchant} again` : `${t.merchant} is not mine`}
+        label={off ? `Count ${shopName(t.merchant)} again` : `${shopName(t.merchant)} is not mine`}
         onPress={async () => {
           await (off ? ExpenseExclusions.include(t.id) : ExpenseExclusions.exclude(t.id));
           DayStore.refresh();

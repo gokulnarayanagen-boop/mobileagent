@@ -1,6 +1,6 @@
 /** The first minutes: what Dex may read, one permission at a time, and any of them can wait. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Check } from 'lucide-react-native';
 import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
@@ -13,9 +13,9 @@ import { Orb, Page, Pill, styles as base, Tap, Title, Txt } from './parts';
 type Step = 'sms' | 'chats' | 'shots' | 'note';
 
 const STEPS: Array<{ id: Step; name: string; what: string; button: string; help: string }> = [
-  { id: 'sms', name: 'SMS', what: 'For bills, spending and OTPs', button: 'Allow SMS', help: 'Android asks for messages and contacts. Tap Allow.' },
-  { id: 'chats', name: 'WhatsApp and Telegram', what: 'So nobody is left waiting', button: 'Allow WhatsApp and Telegram', help: 'Android opens a list. Turn on Dex in it, then come back.' },
-  { id: 'shots', name: 'Screenshots', what: 'So you can find things later', button: 'Allow screenshots', help: 'Choose Allow all. Dex keeps only the words in them.' },
+  { id: 'sms', name: 'SMS', what: 'For bills, spending and OTPs', button: 'Allow SMS', help: 'Tap Allow on both: SMS and contacts.' },
+  { id: 'chats', name: 'WhatsApp and Telegram', what: 'So nobody is left waiting', button: 'Allow WhatsApp and Telegram', help: 'Turn it on for Dex, then come back.' },
+  { id: 'shots', name: 'Screenshots', what: 'So you can find things later', button: 'Allow screenshots', help: 'Tap Allow all. Only the words are kept.' },
   { id: 'note', name: 'A note at 7:30', what: 'Your day in one sentence', button: 'Allow the morning note', help: 'You can change the time later, in You.' },
 ];
 
@@ -36,6 +36,10 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
   const [later, setLater] = useState<Step[]>([]);
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { width, height } = useWindowDimensions();
+  // Everything, the way out included, has to be on the screen without scrolling.
+  const room = height >= 900 ? 2 : height >= 780 ? 1 : 0;
+  const round = Math.min(232, Math.round(width * 0.53));
 
   const check = useCallback(async () => {
     const s = await DeviceAgent.getPermissionStatus().catch(() => null);
@@ -79,20 +83,20 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
 
   return (
     <Page
-      top={top + 24}
-      bottom={bottom + 26}
+      top={top}
+      bottom={bottom + [6, 8, 26][room]}
       head={look.today}
-      headStyle={styles.head}
-      behindHead={<View pointerEvents="none" style={styles.circle} />}
+      headStyle={[styles.head, { paddingTop: top + [18, 26, 40][room] }]}
+      behindHead={<View pointerEvents="none" style={[styles.circle, { width: round, height: round, borderRadius: round / 2, right: -round * 0.2, bottom: -round * 0.5 }]} />}
       headContent={
-        <View style={styles.headGap}>
-          <Orb />
-          <Title size={44}>
+        <View style={{ gap: [10, 12, 14][room] }}>
+          <Orb size={[54, 58, 62][room]} />
+          <Title size={[39, 42, 44][room]}>
             {done
               ? any ? 'Done. Dex is reading from now on.' : 'Okay. Dex will not read anything.'
               : today ? 'Hi. Dex reads your messages from today on.' : `Hi. Dex reads messages from ${dateName(midnight(data.since), false)} on.`}
           </Title>
-          <Txt s={19} l={25} c={ink} style={styles.sub}>
+          <Txt s={room ? 19 : 18} l={room ? 25 : 23} c={ink} style={{ maxWidth: Math.max(190, width - round * 0.8 - 32) }}>
             {done ? (any ? 'It starts with the next message you get.' : 'You can turn it on in You, any time.') : `Nothing ${today ? 'older' : 'from before you installed it'}. It stays on this phone.`}
           </Txt>
         </View>
@@ -101,7 +105,7 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
         {STEPS.map(s => {
           const on = has(status, s.id);
           return (
-            <View key={s.id} accessible accessibilityLabel={`${s.name}: ${on ? 'on' : 'off'}`} style={styles.row}>
+            <View key={s.id} accessible accessibilityLabel={`${s.name}: ${on ? 'on' : 'off'}`} style={[styles.row, { minHeight: [60, 66, 70][room] }]}>
               <View style={base.flex}>
                 <Txt w="bold" s={20} l={25}>{s.name}</Txt>
                 <Txt c={look.soft}>{on ? 'On' : later.includes(s.id) ? 'Not now' : s.what}</Txt>
@@ -132,17 +136,15 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
 };
 
 const styles = StyleSheet.create({
-  head: { paddingBottom: 26 },
-  circle: { position: 'absolute', right: -44, bottom: -112, width: 232, height: 232, borderRadius: 116, backgroundColor: look.money },
-  headGap: { gap: 14 },
-  sub: { maxWidth: 230 },
-  rows: { paddingTop: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 68, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: look.line },
+  head: { paddingBottom: 22 },
+  circle: { position: 'absolute', backgroundColor: look.money },
+  rows: { paddingTop: 2 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: look.line },
   ring: { width: 34, height: 34, borderRadius: 17, borderWidth: 2, borderColor: look.ring },
   ringOn: { borderColor: look.tealDeep, backgroundColor: look.tealDeep },
   hint: { marginTop: 14, padding: 16, borderRadius: 18, backgroundColor: look.sunWash, gap: 6 },
   hintGo: { minHeight: 24 },
-  foot: { marginTop: 'auto', paddingTop: 18, gap: 12 },
+  foot: { marginTop: 'auto', paddingTop: 12, gap: 8 },
   mid: { textAlign: 'center' },
   not: { alignSelf: 'center', minHeight: 44, paddingHorizontal: 20, justifyContent: 'center' },
 });

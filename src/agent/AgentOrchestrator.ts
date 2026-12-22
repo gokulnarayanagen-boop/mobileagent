@@ -3,6 +3,7 @@ import { ActivityLog, describeToolRun } from '../activity/ActivityLog';
 import { buildAgenda, PlansStore } from '../plans/PlansStore';
 import { parseTaskRequest } from '../plans/ScheduledTasks';
 import { buildAgendaSurface, buildReminderSurface, buildTodoSurface } from '../plans/planSurfaces';
+import { DayStore } from '../day/DayStore';
 import { isTodoDone, todosForRange, TodoStore } from '../plans/TodoStore';
 import { parseTodoRequest, todosFromNote } from '../plans/voiceTodos';
 import {
@@ -2474,6 +2475,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           return list
             .filter(m => m.isInbox)
             .map(m => ({ sender: m.contactName || m.address }));
+        },
+        // As on People: banks, groups and answered chats left out.
+        waiting: async () => {
+          await DayStore.refresh();
+          const { access, waiting } = DayStore.get();
+          return access.sms || access.chats ? waiting.map(p => p.name) : null;
         },
       },
     );

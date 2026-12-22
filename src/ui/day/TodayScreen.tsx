@@ -7,9 +7,9 @@ import { RefreshControl, StyleSheet, View } from 'react-native';
 import { AlarmClock, ChevronRight, IndianRupee, Mic, Moon, Pause, Play } from 'lucide-react-native';
 import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
-import { clock, type PlanLine } from '../../day/dayPlan';
-import { dayHeadline, eveningHeadline, speakingSeconds, spokenDay } from '../../day/headline';
-import { midnight, rupees, totalOf } from '../../day/spending';
+import { dayTime, type PlanLine } from '../../day/dayPlan';
+import { cap, dayHeadline, eveningHeadline, inSentence, inWords, speakingSeconds, spokenDay } from '../../day/headline';
+import { midnight, rupees, shopName, totalOf } from '../../day/spending';
 import { howLong } from '../../day/waiting';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { TodoStore, type TodoItem } from '../../plans/TodoStore';
@@ -252,7 +252,8 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
   const today = data.week[data.week.length - 1];
   const biggest = [...today.items].sort((a, b) => b.amount - a.amount)[0];
   const first = data.tomorrow.find(p => p.timed && p.kind !== 'bill');
-  const wake = first && new Date(first.at).getHours() >= 6 ? first.at - 3.5 * 3600000 : null;
+  const hour = first ? new Date(first.at).getHours() : 0;
+  const wake = first && hour >= 6 && hour < 12 ? first.at - 3.5 * 3600000 : null;
   const wakeAt = wake === null ? null : new Date(Math.min(Math.max(wake, midnight(first!.at) + 5.5 * 3600000), midnight(first!.at) + 8 * 3600000));
   const [alarm, setAlarm] = useState(false);
   return (
@@ -295,19 +296,23 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
           </View>
           {biggest ? (
             <Txt l={22} c={night.text} numberOfLines={2} style={styles.nightDetail}>
-              {`${rupees(biggest.amount)} ${biggest.merchant}`}
+              {`${rupees(biggest.amount)} ${shopName(biggest.merchant)}`}
               {today.items.length > 1 ? `\n${rupees(today.total - biggest.amount)} everything else` : ''}
             </Txt>
           ) : null}
         </Tap>
         <View style={styles.tomorrow}>
-          <View style={base.flex}>
-            <Txt w="bold" s={18} l={23} c={night.text}>{first ? `Tomorrow, ${first.what} at ${clock(first.at)}` : 'Nothing planned for tomorrow morning'}</Txt>
-            {wakeAt ? <Txt c={night.soft}>{alarm ? 'The alarm is in your Clock app' : `Wake you at ${clock(wakeAt.getTime())}?`}</Txt> : null}
-          </View>
+          <Tap label="Your plans" onPress={() => onTab('plans')} style={base.flex}>
+            <Txt w="bold" s={18} l={23} c={night.text}>
+              {first
+                ? `Tomorrow, ${inSentence(first.what)} at ${dayTime(first.at)}`
+                : data.tomorrow.length ? `${cap(inWords(data.tomorrow.length))} ${data.tomorrow.length === 1 ? 'thing' : 'things'} tomorrow` : 'Nothing planned for tomorrow'}
+            </Txt>
+            {wakeAt ? <Txt c={night.soft}>{alarm ? 'The alarm is in your Clock app' : `Wake you at ${dayTime(wakeAt.getTime())}?`}</Txt> : null}
+          </Tap>
           {wakeAt ? (
             alarm ? (
-              <Txt w="bold" c={night.teal}>{clock(wakeAt.getTime())}</Txt>
+              <Txt w="bold" c={night.teal}>{dayTime(wakeAt.getTime())}</Txt>
             ) : (
               <Pill
                 text="Set alarm" size={16} height={44} bg={night.button} color={night.text}

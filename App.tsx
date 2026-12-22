@@ -1759,6 +1759,7 @@ function AppShell() {
           bottomInset={insets.bottom}
           isTablet={isTablet}
           talkNow={talkNow}
+          covered={chatCovered}
           onCloseChat={() => goTab('today')}
           onOpenMemory={() => openPage('memory')}
           onUpdateSession={handleUpdateSession}

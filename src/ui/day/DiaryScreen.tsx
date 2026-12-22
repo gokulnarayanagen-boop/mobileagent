@@ -1,6 +1,6 @@
 /** The night diary: a minute of talking, and a moon that fills while you do. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, TextInput, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { Mic, Square } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { dateName } from '../../day/bills';
@@ -17,7 +17,7 @@ import type { VoiceSettings } from '../../types/ui';
 import { face, ink, night } from './look';
 import { useSay } from './SayBox';
 import type { DayPage } from './TodayScreen';
-import { Page, Pill, styles as base, Tap, Title, TopLine, Txt } from './parts';
+import { Box, Page, Pill, styles as base, Tap, Title, TopLine, Txt } from './parts';
 
 const MINUTE = 60;
 /** A crescent at the start, full after a minute. `p` from 0 to 1. */
@@ -95,7 +95,7 @@ export const DiaryScreen: React.FC<DiaryProps> = ({ top, bottom, voice, onPage, 
   const bed = hour >= 19 || hour < 4;
   const busy = say.phase === 'starting' || say.phase === 'writing';
   const headline = kept ? (bed ? 'Got it. Sleep well.' : 'Got it.') : talking ? 'Dex is listening' : say.phase === 'writing' ? 'One moment' : 'How was today?';
-  const words = kept || say.heard || (say.error && !busy && !talking ? say.error : '') || (failed ? 'That could not be kept. Try once more.' : 'Tap the moon and talk for a minute. What went well, what was hard, what matters tomorrow.');
+  const words = kept || say.heard || (say.error && !busy && !talking ? say.error : '') || (failed ? 'That could not be kept. Try once more.' : `${typing ? '' : 'Tap the moon and talk for a minute. '}What went well, what was hard, what matters tomorrow.`);
   const live = !!kept || !!say.heard;
   const p = kept ? 1 : 0.12 + 0.88 * ((talking || say.phase === 'writing' ? sec : 0) / MINUTE);
 
@@ -121,7 +121,7 @@ export const DiaryScreen: React.FC<DiaryProps> = ({ top, bottom, voice, onPage, 
         </View>
         {typing && !kept ? (
           <View style={styles.type}>
-            <TextInput accessibilityLabel="Write about today" autoFocus multiline value={draft} onChangeText={setDraft} placeholder="Write about today" placeholderTextColor={night.soft} selectionColor={TEAL} maxFontSizeMultiplier={1.25} style={styles.box} />
+            <Box accessibilityLabel="Write about today" autoFocus multiline value={draft} onChangeText={setDraft} placeholder="Write about today" placeholderTextColor={night.soft} selectionColor={TEAL} style={styles.box} />
             <Pill text="Keep it" bg={TEAL} color={ink} disabled={!draft.trim()} onPress={() => save(draft.trim())} />
           </View>
         ) : (
@@ -221,7 +221,7 @@ export const DiaryPagesScreen: React.FC<Omit<DiaryProps, 'voice'>> = ({ top, bot
       <View style={styles.headGap}>
         <TopLine onClose={onClose} color="#FFFFFF" />
         <Txt w="semi" s={17} l={22} c={night.text}>{dateName(nightOf(e.at))}</Txt>
-        <Title color={night.text}>{e.extra || moodLine(e.body)}</Title>
+        <View style={styles.besideMoon}><Title color={night.text}>{e.extra || moodLine(e.body)}</Title></View>
       </View>
     }>
       <View style={styles.page}>
@@ -229,7 +229,7 @@ export const DiaryPagesScreen: React.FC<Omit<DiaryProps, 'voice'>> = ({ top, bot
           {draft === null ? (
             <Txt s={19} l={28} c={night.text} selectable>{e.body}</Txt>
           ) : (
-            <TextInput accessibilityLabel="Edit what Dex wrote" autoFocus multiline value={draft} onChangeText={setDraft} selectionColor={TEAL} maxFontSizeMultiplier={1.25} style={styles.box} />
+            <Box accessibilityLabel="Edit what Dex wrote" autoFocus multiline value={draft} onChangeText={setDraft} selectionColor={TEAL} style={styles.box} />
           )}
           <View style={styles.acts}>
             <Tap label={draft === null ? 'Edit' : 'Done'} style={styles.small} onPress={async () => {
@@ -313,7 +313,7 @@ const styles = StyleSheet.create({
   clock: { height: 52, paddingTop: 12 },
   write: { height: 52, justifyContent: 'center', paddingHorizontal: 16 },
   type: { gap: 14 },
-  box: { minHeight: 170, maxHeight: 320, paddingVertical: 12, paddingHorizontal: 16, borderWidth: 2, borderColor: TEAL, borderRadius: 16, backgroundColor: '#131B22', color: night.text, fontFamily: face.regular, fontSize: 18, lineHeight: 25, textAlignVertical: 'top' },
+  box: { minHeight: 150, maxHeight: 320, paddingVertical: 12, paddingHorizontal: 16, borderWidth: 2, borderColor: TEAL, borderRadius: 16, backgroundColor: '#131B22', color: night.text, fontFamily: face.regular, fontSize: 18, lineHeight: 25, textAlignVertical: 'top' },
   week: { gap: 12 },
   mid: { textAlign: 'center' },
   nights: { flexDirection: 'row' },
@@ -323,6 +323,7 @@ const styles = StyleSheet.create({
   left: { alignSelf: 'flex-start', paddingHorizontal: 28 },
   pageHead: { paddingBottom: 26 },
   headGap: { gap: 6 },
+  besideMoon: { paddingRight: 72 },
   pageMoon: { position: 'absolute', right: -34, bottom: -42, width: 112, height: 112, borderRadius: 56, backgroundColor: night.moon },
   page: { paddingTop: 18, gap: 22 },
   acts: { flexDirection: 'row', gap: 12, marginLeft: -10 },

@@ -30,9 +30,20 @@ test('free now, or after the plan going on', () => {
 });
 
 test('what the plans say about it', () => {
-  expect(noteFor('Are we still on for 11?', plans, NOW)).toBe('Call with Priya is in your plans at 11:00');
+  expect(noteFor('Are we still on for 11?', plans, NOW)).toBe('Call with Priya is in your plans at 11 am');
   expect(noteFor('Call me', plans, NOW)).toBe('You are free at 11:30');
   expect(noteFor('The parcel came', plans, NOW)).toBeNull();
+});
+
+test('at night nobody is offered a call now', () => {
+  const night = new Date(2026, 11, 22, 23, 7).getTime();
+  expect(draftReplies('Call me when you are free', [], night)[0]).toBe('It is late now, I will call you in the morning.');
+  expect(noteFor('Call me when you are free', [], night)).toBeNull();
+});
+
+test('the way out fits the day they asked about', () => {
+  expect(draftReplies('Are we meeting at 7 pm tomorrow at Third Wave?', [], NOW)).toEqual(['Yes, see you at 7 pm.', 'Can we do it a little later?', 'Not that day, sorry. Another day?']);
+  expect(draftReplies('Are we meeting at 7 pm?', [], NOW)[2]).toBe('Not today, sorry. Tomorrow?');
 });
 
 test('a reply from the model is cleaned, or not used', () => {

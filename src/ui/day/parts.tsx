@@ -1,8 +1,8 @@
 /** The pieces the day screens are made of. */
-import React from 'react';
+import React, { useContext, useEffect, useRef } from 'react';
 import {
-  Pressable, ScrollView, StatusBar, StyleSheet, Text, View,
-  type PressableProps, type StyleProp, type TextProps, type TextStyle, type ViewStyle,
+  Keyboard, Pressable, ScrollView, StatusBar, StyleSheet, Text, TextInput, View,
+  type PressableProps, type StyleProp, type TextInputProps, type TextProps, type TextStyle, type ViewStyle,
 } from 'react-native';
 import { ArrowLeft, Calendar, ChevronRight, IndianRupee, MessageCircle, Sun, User, X, type LucideIcon } from 'lucide-react-native';
 import type { Piece } from '../../day/headline';
@@ -24,6 +24,39 @@ export const Txt: React.FC<TxtProps> = ({ w = 'regular', s = 16, l, c = day.text
     style={[{ fontFamily: face[w], fontSize: s, lineHeight: l ?? Math.round(s * 1.3), color: c, includeFontPadding: false }, style]}
   />
 );
+
+/** True for what lies under another page. */
+export const Covered = React.createContext(false);
+
+/**
+ * A box to write in. When one goes away, Android gives the cursor to the next box
+ * in the window, even one under this page: so covered boxes are off, and the
+ * keyboard closes together with the box that had it.
+ */
+export const Box: React.FC<TextInputProps> = ({ editable = true, onFocus, onBlur, ...rest }) => {
+  const covered = useContext(Covered);
+  const mine = useRef(false);
+  useEffect(() => () => {
+    if (mine.current) Keyboard.dismiss();
+  }, []);
+  return (
+    <TextInput
+      maxFontSizeMultiplier={1.25}
+      selectionColor={day.tealDeep}
+      placeholderTextColor={day.quiet}
+      {...rest}
+      editable={editable && !covered}
+      onFocus={e => {
+        mine.current = true;
+        onFocus?.(e);
+      }}
+      onBlur={e => {
+        mine.current = false;
+        onBlur?.(e);
+      }}
+    />
+  );
+};
 
 /** Anything that can be tapped: dims a little, and says it is a button. */
 export const Tap: React.FC<PressableProps & { style?: StyleProp<ViewStyle>; label?: string }> = ({ style, label, disabled, ...rest }) => (
@@ -166,8 +199,8 @@ export const TopLine: React.FC<{ onClose: () => void; color?: string; close?: bo
 
 /** A page: a coloured head that fills the top, and the rest below it. */
 export const Page: React.FC<{
-  head: string; headContent: React.ReactNode; children: React.ReactNode; top: number; bottom?: number; bg?: string; light?: boolean; scroll?: boolean; headStyle?: StyleProp<ViewStyle>; behindHead?: React.ReactNode; refreshControl?: React.ComponentProps<typeof ScrollView>['refreshControl'];
-}> = ({ head, headContent, children, top, bottom = 16, bg = day.bg, light, scroll = true, headStyle, behindHead, refreshControl }) => {
+  head: string; headContent: React.ReactNode; children: React.ReactNode; top: number; bottom?: number; bg?: string; light?: boolean; scroll?: boolean; headStyle?: StyleProp<ViewStyle>; behindHead?: React.ReactNode; refreshControl?: React.ComponentProps<typeof ScrollView>['refreshControl']; scrollRef?: React.RefObject<ScrollView | null>;
+}> = ({ head, headContent, children, top, bottom = 16, bg = day.bg, light, scroll = true, headStyle, behindHead, refreshControl, scrollRef }) => {
   const header = (
     <View style={[styles.head, { backgroundColor: head, paddingTop: top + 16 }, headStyle]}>
       {behindHead}
@@ -178,9 +211,9 @@ export const Page: React.FC<{
     <View style={[styles.flex, { backgroundColor: bg }]}>
       <StatusBar barStyle={light ? 'light-content' : 'dark-content'} translucent backgroundColor="transparent" />
       {scroll ? (
-        <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={[styles.grow, { paddingBottom: bottom }]} refreshControl={refreshControl}>
+        <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={[styles.grow, { paddingBottom: bottom }]} refreshControl={refreshControl}>
           {header}
-          <View style={[styles.column, styles.body]}>{children}</View>
+          <View style={[styles.column, styles.body, styles.grow]}>{children}</View>
         </ScrollView>
       ) : (
         <>
@@ -188,6 +221,8 @@ export const Page: React.FC<{
           <View style={[styles.column, styles.body, styles.flex, { paddingBottom: bottom }]}>{children}</View>
         </>
       )}
+      {/* The clock and battery stay readable when the page scrolls under them. */}
+      <View pointerEvents="none" style={[styles.statusBar, { height: top, backgroundColor: head }]} />
     </View>
   );
 };
@@ -281,6 +316,7 @@ export const styles = StyleSheet.create({
   back: { width: 44, height: 44, marginLeft: -10 },
   topPill: { height: 44, paddingHorizontal: 18, borderRadius: 22, flexDirection: 'row', alignItems: 'center', gap: 8 },
   value: { flexShrink: 1, maxWidth: '46%', textAlign: 'right' },
+  statusBar: { position: 'absolute', left: 0, right: 0, top: 0 },
   head: { overflow: 'hidden', paddingHorizontal: GUTTER, paddingBottom: 20 },
   column: { width: '100%', maxWidth: PAGE, alignSelf: 'center' },
   body: { paddingHorizontal: GUTTER },

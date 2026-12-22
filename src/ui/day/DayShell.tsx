@@ -1,9 +1,10 @@
 /** The day places, and the pages that open over them. Ask is the chat screen, which lies under this layer. */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AppState, BackHandler, Keyboard, KeyboardAvoidingView, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Keyboard, StyleSheet, View } from 'react-native';
 import { useDay } from '../../day/DayStore';
 import { RuleStore, useRules } from '../../day/rules';
 import type { BriefSettings, VoiceSettings } from '../../types/ui';
+import { KeyboardPad, useKeyboardUp } from '../components/KeyboardPad';
 import { BriefScreen } from './BriefScreen';
 import { DiaryPagesScreen, DiaryScreen } from './DiaryScreen';
 import { FocusScreen } from './FocusScreen';
@@ -19,7 +20,7 @@ import { SpendScreen } from './SpendScreen';
 import { StartScreen } from './StartScreen';
 import { TodayScreen, type DayPage } from './TodayScreen';
 import { YouScreen, type YouInfo, type YouSheet } from './YouScreen';
-import { BottomBar, type Tab } from './parts';
+import { BottomBar, Covered, type Tab } from './parts';
 
 export interface Place {
   tab: Tab;
@@ -45,11 +46,16 @@ const AWAY_MS = 30 * 60000;
 
 /** Where the app is, and the ways to move. */
 export function usePlace() {
-  const [place, setPlace] = useState<Place>({ tab: 'today', pages: [] });
-  const goTab = useCallback((tab: Tab, person?: string) => setPlace({ tab, pages: [], person }), []);
+  const [place, move] = useState<Place>({ tab: 'today', pages: [] });
+  // The page left behind stays mounted, so its box would keep the keyboard up.
+  const setPlace = useCallback((next: React.SetStateAction<Place>) => {
+    Keyboard.dismiss();
+    move(next);
+  }, []);
+  const goTab = useCallback((tab: Tab, person?: string) => setPlace({ tab, pages: [], person }), [setPlace]);
   // Opened again from a page over it: it comes to the front instead of stacking.
-  const openPage = useCallback((p: DayPage) => setPlace(s => ({ ...s, pages: [...s.pages.filter(x => x !== p), p] })), []);
-  const closePage = useCallback(() => setPlace(s => ({ ...s, pages: s.pages.slice(0, -1) })), []);
+  const openPage = useCallback((p: DayPage) => setPlace(s => ({ ...s, pages: [...s.pages.filter(x => x !== p), p] })), [setPlace]);
+  const closePage = useCallback(() => setPlace(s => ({ ...s, pages: s.pages.slice(0, -1) })), [setPlace]);
 
   // Back after a while: the day comes first again.
   useEffect(() => {
@@ -62,7 +68,7 @@ export function usePlace() {
       }
     });
     return () => sub.remove();
-  }, []);
+  }, [setPlace]);
   // Back: the page, then the tab, then out of the app. Sheets take it before this.
   const canGoBack = place.pages.length > 0 || place.tab !== 'today';
   useEffect(() => {
@@ -72,9 +78,9 @@ export function usePlace() {
       return true;
     });
     return () => sub.remove();
-  }, [canGoBack]);
+  }, [canGoBack, setPlace]);
 
-  return useMemo(() => ({ place, setPlace, goTab, openPage, closePage }), [closePage, goTab, openPage, place]);
+  return useMemo(() => ({ place, setPlace, goTab, openPage, closePage }), [closePage, goTab, openPage, place, setPlace]);
 }
 
 export const isEvening = (now = Date.now()): boolean => {
@@ -101,11 +107,9 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
   const { place, goTab, openPage, closePage } = at;
   const data = useDay();
   const { rules } = useRules();
-  const [typing, setTyping] = useState(false);
+  const typing = useKeyboardUp();
   useEffect(() => {
     RuleStore.load();
-    const subs = [Keyboard.addListener('keyboardDidShow', () => setTyping(true)), Keyboard.addListener('keyboardDidHide', () => setTyping(false))];
-    return () => subs.forEach(s => s.remove());
   }, []);
 
   const evening = place.tab === 'today' && isEvening(data.now);
@@ -143,19 +147,19 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
   };
   const covered = pages.length > 0;
   return (
-    <KeyboardAvoidingView behavior="padding" style={StyleSheet.absoluteFill}>
+    <KeyboardPad style={StyleSheet.absoluteFill}>
       <View style={styles.fill}>
         {place.tab !== 'ask' && !first ? (
           <View style={StyleSheet.absoluteFill} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
-            <View style={styles.fill}>{tab()}</View>
+            <View style={styles.fill}><Covered.Provider value={covered}>{tab()}</Covered.Provider></View>
             {typing ? null : <BottomBar tab={place.tab} bottom={bottom} dark={evening} waiting={data.waiting.length} onTab={goTab} onHoldAsk={onTalk} />}
           </View>
         ) : null}
         {pages.map((p, i) => (
-          <View key={p} style={StyleSheet.absoluteFill} importantForAccessibility={i < pages.length - 1 ? 'no-hide-descendants' : 'auto'}>{page(p)}</View>
+          <View key={p} style={StyleSheet.absoluteFill} importantForAccessibility={i < pages.length - 1 ? 'no-hide-descendants' : 'auto'}><Covered.Provider value={i < pages.length - 1}>{page(p)}</Covered.Provider></View>
         ))}
       </View>
-    </KeyboardAvoidingView>
+    </KeyboardPad>
   );
 };
 

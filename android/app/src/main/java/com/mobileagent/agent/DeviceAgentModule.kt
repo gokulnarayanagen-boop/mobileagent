@@ -357,9 +357,20 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 } else {
                     Intent(Settings.ACTION_SETTINGS)
                 }
-                "notification_listener" -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                "notification_listener" -> direct(
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(
+                            Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            ComponentName(reactApplicationContext, AgentNotificationListenerService::class.java).flattenToString()
+                        )
+                    } else null,
+                    Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS
+                )
                 "accessibility" -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                "usage_access" -> Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                "usage_access" -> direct(
+                    Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${reactApplicationContext.packageName}")),
+                    Settings.ACTION_USAGE_ACCESS_SETTINGS
+                )
                 "overlay" -> Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:${reactApplicationContext.packageName}")
@@ -414,6 +425,10 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             promise.reject("OPEN_SETTING_ERROR", e.message, e)
         }
     }
+
+    /** Dex's own switch when the phone has a page for it, else the list of all apps. */
+    private fun direct(own: Intent?, list: String): Intent =
+        own?.takeIf { reactApplicationContext.packageManager.resolveActivity(it, 0) != null } ?: Intent(list)
 
     @ReactMethod
     fun getDeviceStatus(promise: Promise) {
