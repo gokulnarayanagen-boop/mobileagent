@@ -507,7 +507,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     },
     {
       label: 'Translate',
-      sub: 'Into your language',
+      sub: 'Into English',
       icon: Languages,
       tint: 'violet',
       run: () =>
@@ -519,7 +519,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
     },
     {
       label: 'Send to someone',
-      sub: 'With a short note',
+      sub: 'As a message',
       icon: Send,
       tint: 'green',
       run: () =>
