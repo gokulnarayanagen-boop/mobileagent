@@ -85,15 +85,16 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
     defaultConfirm: false,
     execute: async (args, device) => {
       const query = String(args.query ?? args.app ?? '');
+      // A nickname, or misheard: "insta", "brae" for Brave.
+      const apps = await device.listInstalledApps().catch(() => []);
+      const match = Array.isArray(apps) && apps.length > 0 ? findInstalledApp(query, apps) : null;
+      if (match && 'choices' in match) throw new Error(`Did you mean ${match.choices.join(' or ')}?`);
+      if (match) return device.openApp(match.app.packageName);
       try {
         return await device.openApp(query);
       } catch (err) {
         if ((err as { code?: string })?.code !== 'APP_NOT_FOUND') throw err;
-        // A nickname, or misheard: "insta", "brae" for Brave.
-        const match = findInstalledApp(query, await device.listInstalledApps());
-        if (!match) throw new Error(`I couldn't find an app called "${query}" on this device.`);
-        if ('choices' in match) throw new Error(`Did you mean ${match.choices.join(' or ')}?`);
-        return device.openApp(match.app.packageName);
+        throw new Error(`I couldn't find an app called "${query}" on this device.`);
       }
     },
   },

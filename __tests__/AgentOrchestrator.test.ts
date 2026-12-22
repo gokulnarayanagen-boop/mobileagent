@@ -1634,7 +1634,8 @@ describe('AgentOrchestrator', () => {
 
       const timerSpy = makeCallbacks();
       await orchestrator.runAgentTurn('Set a 15 minute timer', [], makeContext(), { cancelled: false }, timerSpy.callbacks);
-      expect(timerSpy.deltas[timerSpy.deltas.length - 1]).toContain('15m');
+      expect(timerSpy.deltas[timerSpy.deltas.length - 1]).toBe('✓ Timer started for 15 minutes.');
+      expect(device.setTimer).toHaveBeenCalledWith(900, 'Dex');
 
       const alarmSpy = makeCallbacks();
       await orchestrator.runAgentTurn('Set alarm for 7:30 am', [], makeContext(), { cancelled: false }, alarmSpy.callbacks);

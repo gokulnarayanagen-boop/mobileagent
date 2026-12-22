@@ -9,12 +9,12 @@ import {
   parseDayRange,
   parseReminderRequest,
   parseWhen,
-  REMINDER_INTENT,
+  type RepeatKind,
   repeatLabel,
   whenLabel,
 } from '../plans/timeParser';
+import { bestTitle, parsePlanRequest } from '../plans/planRequests';
 import type { A2UIMessage, A2UIUserAction } from '../a2ui/types';
-import { timerSurface } from '../demo/a2uiPresets';
 import {
   llamaEngine,
   type LlamaEngineInterface,
@@ -76,7 +76,7 @@ import {
   DEFAULT_CLOUD,
   looksHard,
 } from '../cloud/CloudEngine';
-import { matchAppName } from './AppNames';
+import { findInstalledApp } from './AppNames';
 import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, type FoundVideo, searchUrl, type AppSearch } from './AppSearch';
 import { parseScreenControl } from './ScreenControl';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
@@ -149,6 +149,7 @@ import {
   buildRealMessageDraftSurface,
   buildRealScreenSummarySurface,
   buildRealUiElementsSurface,
+  buildToolApprovalSurface,
 } from './RealSurfaceBuilder';
 import { briefCity, buildMorningBrief, isBriefRequest } from '../brief/MorningBrief';
 import {
@@ -157,10 +158,17 @@ import {
   describeTime,
   describeTimeElsewhere,
   evaluateMathQuestion,
+  parseOpenRequest,
   parseQuickActionIntent,
   parseTimeQuestion,
   type QuickActionIntent,
 } from './LocalAnswers';
+import { stripWake, tidyRequest } from './Normalize';
+import { clockLabel, durationWords, parseClock, parseDuration } from './Numbers';
+import { claimsDone, keepsToFacts, wantsAction } from './Honest';
+import { splitRequests, understands } from './Understand';
+import { checkToolArgs, doneInWords, fitResult } from '../tools/ToolArgs';
+import { callKey } from '../tools/ToolCalls';
 import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
 import { selectTools } from '../tools/ToolSelection';
 import { Needle } from '../llm/Needle';
@@ -173,6 +181,7 @@ import {
   parseExpenseIntent,
   parseOtpIntent,
   type ExpensePeriod,
+  type ExpenseQuestion,
   type ExpenseSummary,
   type ExtractedOtp,
 } from './OtpAndExpenses';
@@ -198,7 +207,10 @@ import {
   looksLikePhoneNumber,
   numberCameFromUser,
   parseCallRequest,
+  type CallRequest,
+  parseCannotSend,
   parseMessageRequest,
+  type MessageRequest,
   stripHonorifics,
   rankContacts,
   relationAliases,
@@ -324,22 +336,115 @@ function summarizeScreenTextToBullets(rawText: string): string[] {
   return lines.slice(0, 4).map(l => (l.length > 120 ? `${l.slice(0, 117)}…` : l));
 }
 
-const WAKE_PREFIX_RE = /^(?:(?:hey|ok|okay|hi)\s+dex[\s,:.-]+|dex[,:;-]\s+)/i;
-
 /** Strip spoken wake-words like "Hey Dex, ..." or "Dex: ..." when a command follows. */
-export function stripWakePrefix(prompt: string): string {
-  const trimmed = prompt.trim();
-  const stripped = trimmed.replace(WAKE_PREFIX_RE, '').trim();
-  return stripped.length > 0 ? stripped : trimmed;
+export const stripWakePrefix = stripWake;
+
+/** "today at 7:00 PM", for the middle of a sentence. */
+const whenInWords = (at: number): string =>
+  whenLabel(at)
+    .replace(' · ', ' at ')
+    .replace(/^Today/, 'today')
+    .replace(/^Tomorrow/, 'tomorrow')
+    .replace(/^(?=[A-Z][a-z]{2}\b)/, 'on ');
+
+const AND_AFTER: Record<RepeatKind, string> = {
+  none: '',
+  daily: ' and every day after that',
+  weekdays: ' and every weekday after that',
+  weekly: ' and every week after that',
+};
+
+const ALARM_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+/** [2, 3, 4, 5, 6] → "on weekdays" (1 is Sunday, as Android counts). */
+function alarmDays(days: number[]): string {
+  const key = [...days].sort((a, b) => a - b).join('');
+  if (key === '1234567') return 'every day';
+  if (key === '23456') return 'on weekdays';
+  if (key === '17') return 'on weekends';
+  return `every ${days.map(d => ALARM_DAYS[d - 1]).join(' and ')}`;
 }
+
+/** Questions whose answer depends on what time it is. */
+const NEEDS_CLOCK = /\b(?:now|today|tonight|tomorrow|hours?|minutes?|mins?|until|till|left|late|early|morning|afternoon|evening|night|what\s+time|currently)\b/i;
+/** More than one thing was asked: the first action done is not the whole of it. */
+const MORE_TO_DO = /\b(?:and|then|also|after\s+that|what|which|how|why|tell\s+me)\b|,/i;
+
+const plainWords = (t: string) => ` ${t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+/** The model named something the user said themselves. */
+const saidByUser = (words: string, prompt: string): boolean =>
+  !!words.trim() && plainWords(prompt).includes(plainWords(words));
+
+const NEVER_MIND = /^(?:no|nope|cancel(?:\s+(?:it|that))?|never\s?mind|stop|leave\s+it|forget\s+it|nothing|don'?t|not\s+now|skip(?:\s+it)?)$/i;
+const YES = /^(?:yes|yeah|yep|yup|ya|sure|ok|okay|do\s+it|go\s+ahead|confirm|delete(?:\s+(?:them|all))?|please\s+do|haan?)(?:\s+(?:please|delete(?:\s+(?:them|all))?|do\s+it))?$/i;
+
+/** What an answer to Dex's question turns into: a full request, or the thing itself. */
+type Completed = string | null | ((callbacks: AgentTurnCallbacks, token: AgentCancelToken) => Promise<void>);
 
 export function createAgentOrchestrator(deps: AgentDeps) {
   /** > 0 while running a step the user explicitly approved. */
   let approvalDepth = 0;
   const { llm, device, maxSteps = 5 } = deps;
 
+  /**
+   * A question Dex just asked ("For how long?"), so a bare "10 minutes"
+   * finishes the request instead of starting a new one.
+   */
+  let pending: { question: string; at: number; complete: (answer: string) => Completed | Promise<Completed> } | null = null;
+  const PENDING_MS = 3 * 60000;
+
+  function askBack(
+    question: string,
+    chips: string[],
+    callbacks: AgentTurnCallbacks,
+    complete: (answer: string) => Completed | Promise<Completed>,
+  ): void {
+    pending = { question, at: Date.now(), complete };
+    callbacks.onTextDelta(question);
+    if (chips.length > 0) callbacks.onFollowUps?.(chips);
+  }
+
+  /** The waiting question, if this message comes straight after it. */
+  function takePending(history: ChatMessage[]): typeof pending {
+    const waiting = pending;
+    pending = null;
+    if (!waiting || Date.now() - waiting.at > PENDING_MS) return null;
+    // Another chat, or something was said in between.
+    const last = [...history].reverse().find(m => m.role === 'assistant');
+    return last && !(last.text ?? '').includes(waiting.question) ? null : waiting;
+  }
+
   /** The app Dex last opened, so "click the Asha profile" knows where. */
   let lastApp: { label: string; packageName: string; at: number } | null = null;
+  const LAST_APP_MS = 30 * 60000;
+
+  /** "Open insta": the installed app that name means. False only with `sure` and no such app. */
+  async function openNamedApp(
+    query: string,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    sure = true,
+  ): Promise<boolean> {
+    const apps = await device.listInstalledApps().catch(() => []);
+    if (token.cancelled) return true;
+    const found = apps.length > 0 ? findInstalledApp(query, apps) : null;
+    if (!found && !sure) return false;
+    if (found && 'choices' in found) {
+      askBack(`Which one: ${found.choices.join(' or ')}?`, found.choices.map(c => `Open ${c}`), callbacks, a =>
+        findInstalledApp(a, apps) ? `open ${a}` : null,
+      );
+      return true;
+    }
+    if (apps.length > 0 && !found) {
+      callbacks.onTextDelta(`I couldn't find an app called “${query}” on this phone.`);
+      callbacks.onFollowUps?.([`Search ${query} in Play Store`]);
+      return true;
+    }
+    const res = await executeToolWithTrace('open_app', { query: found ? found.app.packageName : query }, callbacks);
+    if (token.cancelled) return true;
+    const label = (res.result as { label?: string } | null)?.label ?? found?.app.label ?? query;
+    callbacks.onTextDelta(res.ok ? `Opened ${label}.` : res.error ?? `Could not open ${label}.`);
+    return true;
+  }
 
   const NEEDS_ACCESSIBILITY =
     'To see and tap inside other apps, Dex needs **Accessibility** on that device:\n\n1. Open **Settings → Accessibility → Installed apps** (or Downloaded apps) and turn on **Dex**.\n2. If Android says it was denied: **Settings → Apps → Dex → ⋮ → Allow restricted settings**, then try step 1 again.\n\nIt only looks at the screen when you ask.';
@@ -356,17 +461,6 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   ): Promise<boolean> {
     if (remote) {
       const quick = parseQuickActionIntent(prompt);
-      if (quick?.kind === 'set_timer') {
-        const res = await executeToolWithTrace(
-          'set_timer',
-          { seconds: quick.seconds, label: 'Dex' },
-          callbacks,
-        );
-        callbacks.onTextDelta(
-          res.ok ? `Started a ${quick.durationLabel} timer.` : res.error ?? 'Could not start the timer.',
-        );
-        return true;
-      }
       if (quick?.kind === 'read_screen') {
         const res = await executeToolWithTrace('read_screen_text', {}, callbacks);
         if (token.cancelled) return true;
@@ -922,7 +1016,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     let names: string[] = [];
     let want: string | null = null;
     if (appName) {
-      const named = matchAppName(appName, await device.listInstalledApps().catch(() => []));
+      const named = findInstalledApp(appName, await device.listInstalledApps().catch(() => []));
       if (named && 'app' in named) {
         want = named.app.label;
         if ((await look()).appName !== want) {
@@ -971,19 +1065,27 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     let where = screen.appName;
     let app: { label: string; packageName: string } | null = null;
     if (cmd.app) {
-      const named = matchAppName(cmd.app, await device.listInstalledApps().catch(() => []));
+      const named = findInstalledApp(cmd.app, await device.listInstalledApps().catch(() => []));
       if (named && 'app' in named) app = named.app;
       else {
         callbacks.onTextDelta(`I couldn't find an app called "${cmd.app}" on this device.`);
         return;
       }
     } else if (screen.elements.length === 0) {
-      if (lastApp && Date.now() - lastApp.at < 30 * 60000) app = lastApp;
+      if (lastApp && Date.now() - lastApp.at < LAST_APP_MS) app = lastApp;
       else {
-        callbacks.onTextDelta(
+        askBack(
           cmd.kind === 'tap'
             ? `Which app is it in? Say, for example, "click ${cmd.target} in Netflix".`
             : 'Which app? Say, for example, "scroll down in Netflix".',
+          [],
+          callbacks,
+          async a => {
+            const name = a.replace(/^(?:in|on|it'?s\s+in|the)\s+/i, '').replace(/\s+app$/i, '');
+            const known = findInstalledApp(name, await device.listInstalledApps().catch(() => []));
+            if (!known) return null;
+            return cmd.kind === 'tap' ? `click ${cmd.target} in ${name}` : `scroll ${cmd.direction} in ${name}`;
+          },
         );
         return;
       }
@@ -1040,7 +1142,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     if ('choices' in found) {
-      callbacks.onTextDelta(`Which one in **${where}**: ${found.choices.join(' or ')}?`);
+      const { choices } = found;
+      askBack(`Which one in **${where}**: ${choices.join(' or ')}?`, choices.filter(c => c.length <= 30).map(c => `Click ${c}`), callbacks, a =>
+        findOnScreen(a, choices.map((label, index) => ({ index, label }))) ? `click ${a}` : null,
+      );
       return;
     }
     if (isRiskyTap(found.item.label)) {
@@ -1346,6 +1451,45 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           res.ok
             ? `✓ Set brightness to ${cmd.percent}%.`
             : `I couldn't change brightness: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'volume_step': {
+        const now = await device.getDeviceStatus().catch(() => null);
+        if (token.cancelled) return;
+        const level = { media: now?.mediaVolumePct, ring: now?.ringVolumePct, alarm: now?.alarmVolumePct, notification: now?.notificationVolumePct }[cmd.stream];
+        const name = cmd.stream[0].toUpperCase() + cmd.stream.slice(1);
+        if (typeof level !== 'number') {
+          askBack(`What should the ${cmd.stream} volume be, from 0 to 100%?`, ['30%', '50%', '80%'], callbacks, a =>
+            /\d/.test(a) ? `set ${cmd.stream} volume to ${a}` : null,
+          );
+          return;
+        }
+        const percent = Math.max(0, Math.min(100, level + (cmd.up ? cmd.by : -cmd.by)));
+        if (percent === level) {
+          callbacks.onTextDelta(`${name} volume is already ${cmd.up ? 'at its highest' : 'at 0%'}.`);
+          return;
+        }
+        const res = await executeToolWithTrace('set_volume', { stream: cmd.stream, percent }, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok ? `✓ ${name} volume is now ${percent}%.` : `I couldn't change the volume: ${res.error ?? 'unknown error'}.`,
+        );
+        return;
+      }
+      case 'brightness_step': {
+        const now = await device.getDeviceStatus().catch(() => null);
+        if (token.cancelled) return;
+        const level = now?.brightnessPct ?? 50;
+        const percent = Math.max(5, Math.min(100, level + (cmd.up ? cmd.by : -cmd.by)));
+        if (percent === level) {
+          callbacks.onTextDelta(`Brightness is already at its ${cmd.up ? 'highest' : 'lowest'}.`);
+          return;
+        }
+        const res = await executeToolWithTrace('set_brightness', { percent }, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok ? `✓ Brightness is now ${percent}%.` : `I couldn't change brightness: ${res.error ?? 'unknown error'}.`,
         );
         return;
       }
@@ -1814,7 +1958,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   }
 
   async function runExpenseRoute(
-    period: ExpensePeriod,
+    { period, category }: ExpenseQuestion,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
@@ -1831,8 +1975,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const summary = res.result as ExpenseSummary;
     if (summary.debitCount === 0 && summary.creditCount === 0) {
       callbacks.onTextDelta(
-        `No bank or UPI transaction SMS alerts found for **${summary.periodLabel.toLowerCase()}**.`,
+        `No spending found for **${summary.periodLabel.toLowerCase()}**. I count bank and UPI messages that came after Dex was installed, and anything you add, like “add 50 for tea”.`,
       );
+      return;
+    }
+    // "How much on food today?": that figure first.
+    if (category) {
+      const part = summary.byCategory.find(c => c.category === category);
+      callbacks.onTextDelta(
+        `**${summary.periodLabel}:** ${part ? `**${formatMoney(part.amount, summary.currency)}**` : 'nothing'} on ${category}, out of ${formatMoney(summary.totalSpent, summary.currency)} spent in all.`,
+      );
+      const card = nextAgentId('surf_exp');
+      callbacks.onA2UIMessages(buildExpenseSummarySurface(card, summary), card);
       return;
     }
     const top = summary.byCategory[0];
@@ -2498,9 +2652,15 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   ): Promise<void> {
     const latest = (await noticesFrom(to)).find(n => n.canReply);
     if (token.cancelled) return;
+    if (!body.trim()) {
+      askBack(`What should I reply to ${to}?`, [], callbacks, a => `reply to ${to}: ${a}`);
+      return;
+    }
     if (latest) {
       const who = latest.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '');
-      if (autoSend) {
+      // Without a card only when it is clearly them, not a name that looks close.
+      const sure = rankContacts(to, [{ name: who, phoneNumber: '0' }], relationAliases(to)).some(r => r.score <= 3);
+      if (autoSend && sure) {
         const res = await executeToolWithTrace(
           'reply_to_notification',
           { key: latest.key, message: body, recipient: who, appName: latest.appName },
@@ -2535,17 +2695,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     );
   }
 
-  /** "reply: ok" with no name: whoever the last read or reply was about. */
+  /** "reply: ok", "call him": whoever the last read, reply, message or call was about. */
   function lastPerson(history: ChatMessage[]): string | null {
     for (let i = history.length - 1; i >= 0; i--) {
       const m = history[i];
       if (m.role !== 'user') continue;
-      const read = parseReadRequest(m.text ?? '');
-      if (read) return read.from;
-      const reply = parseReplyRequest(m.text ?? '');
-      if (reply?.to) return reply.to;
-      const msg = parseMessageRequest(m.text ?? '');
-      if (msg) return msg.recipient;
+      const said = tidyRequest(m.text ?? '');
+      const who =
+        parseReadRequest(said)?.from ??
+        parseReplyRequest(said)?.to ??
+        (parseMessageRequest(said)?.recipient || null) ??
+        (parseCallRequest(said)?.emergency ? null : parseCallRequest(said)?.recipient || null);
+      if (who) return who;
     }
     return null;
   }
@@ -2570,7 +2731,35 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     await runLocalLlmMode(prompt, history, ctx, token, callbacks, {
       extraContext: `${facts}\nAnswer the user naturally and briefly from these facts only. Do not call any tools.`,
       maxTokens: 160,
+      facts,
+      fallback,
     });
+  }
+
+  /** "Read my WhatsApp messages": that app's alerts only, no texts mixed in. */
+  async function runAppNoticesRoute(
+    app: string,
+    all: CapturedNotificationInfo[],
+    problem: string | null,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    if (problem) {
+      callbacks.onTextDelta(`I can't see ${app} messages yet. Turn on **App notifications** for Dex in Phone access & safety, then ask again.`);
+      return;
+    }
+    const theirs = all.filter(n => `${n.appName} ${n.packageName}`.toLowerCase().includes(app.toLowerCase()) || (app === 'Gmail' && /\bmail\b/i.test(n.appName)));
+    if (theirs.length === 0) {
+      callbacks.onTextDelta(`No new ${app} ${app === 'Gmail' ? 'mail' : 'messages'} in your notifications right now. Ones you already opened don't show here.`);
+      return;
+    }
+    const lines = theirs.slice(0, 5).map(n => {
+      const who = n.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '');
+      const text = (n.text || '').replace(/\s+/g, ' ').trim();
+      return `• **${who}** (${ago(n.timestamp)}): ${text.length > 160 ? `${text.slice(0, 159)}…` : text}`;
+    });
+    callbacks.onTextDelta(`${theirs.length} from ${app}:\n\n${lines.join('\n')}`);
+    const sid = nextAgentId('surf_inbox');
+    callbacks.onA2UIMessages(buildRealInboxSurface(sid, theirs.slice(0, 8), []), sid);
   }
 
   async function runInboxOrSmsRoute(
@@ -2590,6 +2779,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       notifications = Array.isArray(notifRes.result)
         ? (notifRes.result as CapturedNotificationInfo[])
         : [];
+      if (req.app) {
+        await runAppNoticesRoute(req.app, notifications, notifRes.ok ? null : notifRes.error ?? 'no access', callbacks);
+        return;
+      }
     }
 
     const smsArgs: Record<string, unknown> = {
@@ -2729,25 +2922,47 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
   /** "Call Yugendher sir": find them, then the card to check and call. */
   async function draftCall(
-    recipient: string,
+    req: CallRequest,
     userTexts: string[],
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
     lead?: string,
     autoCall = false,
   ): Promise<void> {
+    if (req.emergency) {
+      // An app can't place this one: the dialer opens, ready to press.
+      const res = await executeToolWithTrace('make_call', { phoneNumber: '112', contactName: req.emergency }, callbacks);
+      callbacks.onTextDelta(
+        res.ok
+          ? '**112** is ready in your phone app. Press the call button now. It reaches police, ambulance and fire.'
+          : 'I couldn’t open the phone app. Dial **112** now: it reaches police, ambulance and fire.',
+      );
+      return;
+    }
+    const recipient = req.recipient;
     const who = await resolveRecipient({ name: recipient }, userTexts, callbacks);
     if (token.cancelled) return;
-    if (autoCall && who.certain && who.number) {
+    const note =
+      req.how === 'whatsapp'
+        ? 'I can only start normal phone calls, not WhatsApp calls.'
+        : req.how === 'video'
+          ? 'I can only start normal phone calls, not video calls.'
+          : req.how === 'speaker'
+            ? 'Tap Speaker once the call starts: I can’t switch that on for you.'
+            : '';
+    if (autoCall && who.certain && who.number && (!req.how || req.how === 'speaker')) {
       const res = await executeToolWithTrace('make_call', { phoneNumber: who.number, contactName: who.name }, callbacks);
       if (res.ok) {
-        callbacks.onTextDelta(`📞 Calling ${who.name} (${who.number}).`);
+        const dialer = (res.result as { mode?: string } | null)?.mode === 'dialer';
+        callbacks.onTextDelta(
+          `${dialer ? `${who.name} (${who.number}) is ready in your phone app. Press the call button.` : `📞 Calling ${who.name} (${who.number}).`}${note ? ` ${note}` : ''}`,
+        );
         return;
       }
     }
     const text = who.number
-      ? `${lead ? `${lead}\n\n` : ''}Call ${who.name} (${who.number})? Tap Call Now.${who.note ? `\n\n${who.note}` : ''}`
-      : who.note;
+      ? `${[lead, note].filter(Boolean).map(t => `${t}\n\n`).join('')}Call ${who.name} (${who.number})? Tap Call Now.${who.note ? `\n\n${who.note}` : ''}`
+      : who.note.replace('Who should I send it to?', 'Who should I call?').replace(' in To', '');
     callbacks.onTextDelta(text);
     const sid = nextAgentId('surf_call');
     callbacks.onA2UIMessages(
@@ -2839,6 +3054,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const who = await resolveRecipient({ name: req.recipient, number: req.number }, userTexts, callbacks);
     if (token.cancelled) return;
     const channel = req.channel ?? 'SMS';
+    if (who.number && !req.body.trim()) {
+      const app = channel === 'SMS' ? 'text' : `${channel} message`;
+      askBack(`What should the ${app} to ${who.name} say?`, [], callbacks, a => `send a ${app === 'text' ? 'text message' : app} to ${req.recipient || who.name} saying ${a}`);
+      if (lead || who.note) callbacks.onTextDelta([lead, `What should the ${app} to ${who.name} say?`, who.note].filter(Boolean).join('\n\n'));
+      const card = nextAgentId('surf_draft');
+      callbacks.onA2UIMessages(
+        buildRealMessageDraftSurface(card, { recipient: who.name || req.recipient, phoneNumber: who.number, channel, body: '', matches: who.matches }),
+        card,
+      );
+      return;
+    }
     // Asking is off and it's clearly this person: just send.
     if (autoSend && who.certain && who.number && req.body.trim()) {
       if (await sendNow(who, req.body.trim(), channel, callbacks)) return;
@@ -2863,6 +3089,77 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }),
       sid,
     );
+  }
+
+  /** "Send hi to Amma", with everything a sentence can ask for besides. */
+  async function runMessageRoute(
+    req: MessageRequest,
+    history: ChatMessage[],
+    prompt: string,
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<boolean> {
+    // "text ravi meeting postponed": only if there is a Ravi.
+    if (req.unsure) {
+      const known = await device.searchContacts(req.recipient, 3).catch(() => [] as ContactLike[]);
+      if (rankContacts(req.recipient, Array.isArray(known) ? known : [], relationAliases(req.recipient)).length === 0) return false;
+    }
+    const to = req.refersBack ? lastPerson(history) : req.recipient;
+    if (!to) {
+      askBack('Who should I send it to?', [], callbacks, a => `send a message to ${a} saying ${req.body}`);
+      return true;
+    }
+    const lead = req.otherApp
+      ? `I can't write in ${req.otherApp} for you. Here it is as a normal message: pick WhatsApp, SMS or Telegram on the card.`
+      : req.reworded
+        ? 'I put it this way. Change anything you like.'
+        : undefined;
+    const texts = userTextsOf(history, prompt);
+    // "Ravi and Priya": one card each, unless that is one contact's name.
+    const names = to.split(/\s*(?:,|&|\band\b)\s*/i).map(n => n.trim()).filter(Boolean);
+    if (names.length > 1 && req.body.trim()) {
+      const whole = await device.searchContacts(to, 3).catch(() => [] as ContactLike[]);
+      if (token.cancelled) return true;
+      if (rankContacts(to, Array.isArray(whole) ? whole : []).length === 0) {
+        const quiet = { ...callbacks, onTextDelta: () => undefined };
+        for (const name of names.slice(0, 3)) {
+          await draftMessage({ ...req, recipient: name }, texts, token, quiet);
+          if (token.cancelled) return true;
+        }
+        callbacks.onTextDelta(`${lead ? `${lead}\n\n` : ''}One message each for ${names.slice(0, 3).join(' and ')}. Check them, then tap Send Now on each.`);
+        return true;
+      }
+    }
+    await draftMessage(
+      { ...req, recipient: to },
+      texts,
+      token,
+      callbacks,
+      lead,
+      !req.reworded && !req.otherApp && !req.refersBack && !requiresApproval('send_sms', ctx.toolPolicies),
+    );
+    return true;
+  }
+
+  /** "Send 500 to Ravi", "share my location": said plainly, with the next best thing. */
+  function runCannotSendRoute(what: NonNullable<ReturnType<typeof parseCannotSend>>, callbacks: AgentTurnCallbacks): void {
+    const to = what.to ? ` to ${what.to}` : '';
+    if (what.what === 'otp') {
+      callbacks.onTextDelta('I won’t send an OTP, PIN or password to anyone. Banks and companies never ask for these. If someone is asking you for it, it is very likely a scam.');
+      return;
+    }
+    if (what.what === 'money') {
+      callbacks.onTextDelta(`I can't send money. Only you should do that, with your own PIN. I can open your payment app.`);
+      callbacks.onFollowUps?.(['Open GPay', 'Open PhonePe', 'Open Paytm']);
+      return;
+    }
+    callbacks.onTextDelta(
+      what.what === 'location'
+        ? `I can't share your location${to}. In WhatsApp, open the chat, tap the clip and choose Location.`
+        : `I can't attach photos or files yet. Open the chat${what.to ? ` with ${what.to}` : ''} and attach it there.`,
+    );
+    callbacks.onFollowUps?.(['Open WhatsApp']);
   }
 
   function userTextsOf(history: ChatMessage[], prompt: string): string[] {
@@ -2901,18 +3198,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         status: 'success',
         resultSummary: `${repeatLabel(item.repeat)} · ${whenLabel(item.dueAt)}`,
       });
-      const when = whenLabel(item.dueAt)
-        .replace(' · ', ' at ')
-        .replace(/^Today/, 'today')
-        .replace(/^Tomorrow/, 'tomorrow');
-      const repeatText =
-        item.repeat === 'daily'
-          ? ' and every day after that'
-          : item.repeat === 'weekdays'
-          ? ' and every weekday after that'
-          : item.repeat === 'weekly'
-          ? ' and every week after that'
-          : '';
+      const when = whenInWords(item.dueAt);
+      const repeatText = AND_AFTER[item.repeat ?? 'none'];
       callbacks.onTextDelta(
         `Scheduled. I’ll run “${task.prompt}” ${when}${repeatText}, and send you the answer as a notification. ` +
           'It runs with the phone locked too. You’ll find it in Plans, where you can delete it.' +
@@ -3003,31 +3290,22 @@ export function createAgentOrchestrator(deps: AgentDeps) {
 
   async function runPlansRoute(
     prompt: string,
-    lower: string,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<boolean> {
-    const wantsReminder = REMINDER_INTENT.test(prompt);
-    const wantsList = /\b(my reminders|list (?:my )?reminders|show (?:my )?reminders|what reminders)\b/.test(lower);
-    const wantsCancel = /\b(cancel|delete|remove)\b.*\breminder\b/.test(lower);
-    const wantsEvent =
-      /\b(add|create|put|schedule|book)\b.*\b(event|meeting|appointment|calendar)\b/.test(lower);
-    const wantsCancelEvent =
-      /\b(cancel|delete|remove)\b.*\b(event|meeting|appointment)\b/.test(lower);
-    const wantsAgenda =
-      /\b(what'?s on|whats on|what is on|my (plans|schedule|agenda|calendar|day)|agenda|schedule|plans for|what do i have|anything (on|planned)|am i free|busy)\b/.test(
-        lower,
-      ) &&
-      !(
-        /\b(?:screen|clipboard|battery)\b/.test(lower) &&
-        !/\b(?:calendar|plans?|agenda|schedule|meetings?|events?|reminders?)\b/.test(lower)
-      );
+    const req = parsePlanRequest(prompt);
+    if (!req) return false;
+    const lower = prompt.toLowerCase();
 
-    if (wantsCancelEvent) {
-      const cleanedTitle = prompt
-        .replace(/\b(please|can you|cancel|delete|remove|my|the|calendar|event|meeting|appointment|today|tomorrow|this week|on|for)\b/gi, ' ')
+    if (req.kind === 'cancel_event') {
+      const cleanedTitle = parseWhen(prompt).rest
+        .replace(/\b(please|can you|cancel|delete|remove|my|the|calendar|event|meeting|appointment|today|tomorrow|this week|on|for|from|with)\b/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim();
+      if (!cleanedTitle) {
+        askBack('Which event should I delete?', [], callbacks, a => `delete the ${a} event`);
+        return true;
+      }
       const res = await executeToolWithTrace(
         'delete_calendar_event',
         { title: cleanedTitle, range: lower },
@@ -3042,11 +3320,37 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return true;
     }
 
-    if (wantsCancel) {
-      const q = prompt
-        .replace(/.*\breminder(?:s)?\b\s*(?:to|for|about)?/i, '')
-        .trim();
-      const res = await executeToolWithTrace('cancel_reminder', { title: q }, callbacks);
+    if (req.kind === 'cancel_reminder') {
+      await PlansStore.refresh();
+      const open = PlansStore.all().filter(r => !r.done);
+      if (token.cancelled) return true;
+      if (open.length === 0) {
+        callbacks.onTextDelta('You have no reminders to delete.');
+        return true;
+      }
+      if (req.all && open.length > 1) {
+        askBack(`Delete all ${open.length} reminders?`, ['Yes, delete all', 'No'], callbacks, a =>
+          YES.test(a.replace(/[.!,]+/g, ' ').replace(/\s+/g, ' ').trim())
+            ? async cbs => {
+                for (const r of open) await PlansStore.remove(r.id);
+                cbs.onTextDelta(`Deleted ${open.length} reminders.`);
+              }
+            : null,
+        );
+        return true;
+      }
+      const hit = req.title ? bestTitle(req.title, open) : open.length === 1 ? open[0] : null;
+      if (!hit) {
+        const names = open.slice(0, 5).map(r => r.title);
+        askBack(
+          `${req.title ? `I couldn’t find a reminder about “${req.title}”. ` : ''}Which one should I delete?`,
+          names.map(n => `Delete the reminder “${n}”`),
+          callbacks,
+          a => (bestTitle(a, open) ? `delete the reminder ${a}` : null),
+        );
+        return true;
+      }
+      const res = await executeToolWithTrace('cancel_reminder', { id: hit.id, title: hit.title }, callbacks);
       if (token.cancelled) return true;
       callbacks.onTextDelta(
         res.ok
@@ -3056,8 +3360,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return true;
     }
 
-    if (wantsReminder && !wantsList) {
+    if (req.kind === 'reminder') {
       const parsed = parseReminderRequest(prompt);
+      if (parsed.title === 'Reminder') {
+        askBack('What should I remind you about?', [], callbacks, a => `${prompt.replace(/[?.!,\s]+$/, '')} to ${a.replace(/^(?:to|about)\s+/i, '')}`);
+        return true;
+      }
       const res = await executeToolWithTrace(
         'create_reminder',
         { title: parsed.title, dueAt: parsed.dueAt, repeat: parsed.repeat },
@@ -3072,10 +3380,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       const item = PlansStore.find(r.id);
       if (item) {
         const sid = nextAgentId('surf_rem');
+        const cant = parsed.cantRepeat
+          ? ` I can’t repeat it ${parsed.cantRepeat}: reminders repeat every day, on weekdays or every week. This one rings once.`
+          : '';
         callbacks.onTextDelta(
-          parsed.hadTime
-            ? `Done. I’ll remind you ${whenLabel(item.dueAt).replace(' · ', ' at ').replace(/^Today/, 'today').replace(/^Tomorrow/, 'tomorrow')}.`
-            : `Done. I’ll remind you ${whenLabel(item.dueAt).replace(' · ', ' at ').replace(/^Today/, 'today').replace(/^Tomorrow/, 'tomorrow')}. You didn’t say when, so pick another time if you like.`,
+          `Done. I’ll remind you ${whenInWords(item.dueAt)}${AND_AFTER[item.repeat ?? 'none']}.${
+            parsed.hadTime ? '' : ' You didn’t say when, so pick another time if you like.'
+          }${cant}`,
         );
         callbacks.onA2UIMessages(
           buildReminderSurface(sid, item, { guessedTime: !parsed.hadTime }),
@@ -3088,15 +3399,22 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return true;
     }
 
-    if (wantsEvent) {
-      const { dueAt, rest } = parseWhen(prompt);
-      const title =
-        rest
-          .replace(/\b(add|create|put|schedule|book)\b/gi, ' ')
-          .replace(/\b(an?|the|my|to|in|on|calendar|event|meeting|appointment|called|named|for)\b/gi, ' ')
-          .replace(/\s+/g, ' ')
-          .trim() || 'Event';
-      const nice = title.charAt(0).toUpperCase() + title.slice(1);
+    if (req.kind === 'add_event') {
+      const { dueAt, hadTime, rest } = parseWhen(prompt);
+      const what = prompt.match(/\b(meeting|appointment|call|class|interview)\b/i)?.[1]?.toLowerCase();
+      const title = rest
+        .replace(/\b(?:add|create|put|schedule|book|make|set(?:\s+up)?|fix|block)\b/gi, ' ')
+        .replace(/\b(?:an?|the|my|to|in|on|at|calendar|event|called|named|for|titled)\b/gi, ' ')
+        .replace(/\b(?:meeting|appointment|call|class|interview)\b/i, ' ')
+        .replace(/[\s,.:;]+/g, ' ')
+        .trim();
+      // "A meeting with Ravi" → "Meeting with Ravi", "dentist appointment" → "Dentist appointment"
+      const full = !what ? title || 'Event' : /^with\b/i.test(title) ? `${what} ${title}` : title ? (what === 'meeting' ? title : `${title} ${what}`) : what;
+      const nice = full.charAt(0).toUpperCase() + full.slice(1);
+      if (!hadTime && dueAt - Date.now() < 26 * 3600000 && !/\b(?:today|tomorrow|tonight)\b/i.test(prompt)) {
+        askBack(`When is “${nice}”?`, ['Today at 5 PM', 'Tomorrow at 10 AM'], callbacks, a => `${prompt.replace(/[?.!,\s]+$/, '')} ${a}`);
+        return true;
+      }
       const res = await executeToolWithTrace(
         'add_calendar_event',
         { title: nice, when: prompt, durationMinutes: /meeting|standup|call/i.test(prompt) ? 30 : 60 },
@@ -3105,7 +3423,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (token.cancelled) return true;
       callbacks.onTextDelta(
         res.ok
-          ? `Added “${nice}” to your calendar for ${whenLabel(dueAt).replace(' · ', ' at ')}.`
+          ? `Added “${nice}” to your calendar for ${whenInWords(dueAt).replace(/^on /, '')}.${hadTime ? '' : ' You didn’t say a time, so change it in your calendar if you need to.'}`
           : res.error === 'Calendar access is off'
           ? 'I need calendar access to add events. Allow it and ask again.'
           : `I couldn’t add the event: ${res.error ?? 'unknown error'}.`,
@@ -3116,7 +3434,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return true;
     }
 
-    if (wantsList || wantsAgenda) {
+    if (req.kind === 'list_reminders' || req.kind === 'agenda') {
+      const wantsList = req.kind === 'list_reminders';
       const range = wantsList && !/\b(today|tomorrow|week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b/.test(lower)
         ? { ...parseDayRange('this week'), label: 'UPCOMING REMINDERS' }
         : parseDayRange(lower);
@@ -3199,18 +3518,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
     if (action.kind === 'open_app') {
-      const res = await executeToolWithTrace(
-        'open_app',
-        { query: action.query },
-        callbacks,
-      );
-      if (token.cancelled) return;
-      if (res.ok && res.result && typeof res.result === 'object') {
-        const app = res.result as { label?: string };
-        callbacks.onTextDelta(`Opened ${app.label ?? action.query}.`);
-      } else {
-        callbacks.onTextDelta(res.error ?? `Could not open ${action.query}.`);
-      }
+      await openNamedApp(action.query, token, callbacks);
       return;
     }
 
@@ -3262,25 +3570,63 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
 
-    if (action.kind === 'set_timer') {
-      callbacks.onTextDelta(
-        `Configured a ${action.durationLabel} countdown timer. Tap Start Timer below:`,
-      );
-      const sid = nextAgentId('surf_timer');
-      callbacks.onA2UIMessages(timerSurface(sid, action.durationLabel), sid);
+    if (action.kind === 'ask_timer') {
+      askBack('For how long?', ['5 minutes', '10 minutes', '15 minutes', '30 minutes'], callbacks, a => {
+        const bare = /^\s*\d{1,3}\s*$/.test(a) ? `${a.trim()} minutes` : a;
+        return parseDuration(bare) ? `set a timer for ${bare}` : null;
+      });
       return;
     }
 
-    if (action.kind === 'set_alarm') {
+    if (action.kind === 'ask_alarm') {
+      const what = action.label ? `${action.label} alarm` : 'alarm';
+      askBack('What time?', ['6:00 AM', '6:30 AM', '7:00 AM', '8:00 AM'], callbacks, a =>
+        parseClock(/^\s*\d{1,2}\s*$/.test(a) ? `at ${a}` : a) ? `set an ${what} for ${a}` : null,
+      );
+      return;
+    }
+
+    if (action.kind === 'set_timer') {
       const res = await executeToolWithTrace(
-        'set_alarm',
-        { hour: action.hour, minute: action.minute, label: action.label },
+        'set_timer',
+        { seconds: action.seconds, label: action.label ?? 'Dex' },
         callbacks,
       );
       if (token.cancelled) return;
       callbacks.onTextDelta(
         res.ok
-          ? `✓ Set an alarm for ${String(action.hour).padStart(2, '0')}:${String(action.minute).padStart(2, '0')}.`
+          ? `✓ ${action.label ? `${action.label} timer` : 'Timer'} started for ${durationWords(action.seconds).words}.`
+          : res.error ?? 'Could not start the timer.',
+      );
+      return;
+    }
+
+    if (action.kind === 'set_alarm') {
+      const at = clockLabel(action.hour, action.minute);
+      // Further off than the clock app can be set for: a reminder rings instead.
+      if (action.laterAt) {
+        const title = action.label === 'Dex' ? 'Alarm' : action.label;
+        const res = await executeToolWithTrace('create_reminder', { title, dueAt: action.laterAt }, callbacks);
+        if (token.cancelled) return;
+        callbacks.onTextDelta(
+          res.ok
+            ? `The clock app can't hold an alarm for that day, so I set a reminder ${whenInWords(action.laterAt)}. It rings as a notification, not as a full alarm.`
+            : res.error ?? 'Could not set alarm.',
+        );
+        return;
+      }
+      const res = await executeToolWithTrace(
+        'set_alarm',
+        { hour: action.hour, minute: action.minute, label: action.label, ...(action.days ? { days: action.days } : null) },
+        callbacks,
+      );
+      if (token.cancelled) return;
+      const next = new Date();
+      next.setHours(action.hour, action.minute, 0, 0);
+      const day = next.getTime() > Date.now() ? 'today' : 'tomorrow';
+      callbacks.onTextDelta(
+        res.ok
+          ? `✓ Alarm set for ${at} ${action.days ? alarmDays(action.days) : day}.`
           : res.error ?? 'Could not set alarm.',
       );
       return;
@@ -3311,7 +3657,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const style = ctx.preferences.responseStyle;
 
     // 0. Plans first: "remind me to call Mom" must not place a call.
-    if (await runPlansRoute(prompt, lower, token, callbacks)) {
+    if (await runPlansRoute(prompt, token, callbacks)) {
       return;
     }
 
@@ -3326,7 +3672,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const briefing =
       lower.includes('morning brief') ||
       lower.includes('briefing') ||
-      /\b(?:brief me|daily brief|evening brief|my day)\b/.test(lower);
+      /\b(?:brief me|daily brief|evening brief)\b/.test(lower);
     if (
       briefing ||
       lower.includes('unread') ||
@@ -3448,12 +3794,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
 
     // 3. Send Message / Reply
-    if (
-      lower.includes('send ') ||
-      lower.includes('text ') ||
-      lower.includes('reply ') ||
-      lower.includes('message ')
-    ) {
+    if (/^(?:send|text|message|reply|whatsapp)\s/.test(lower)) {
       const { recipient, body, channel } = extractRecipientAndBody(prompt);
       let phoneNumber = '';
       if (/^[+\d\s()-]{6,}$/.test(recipient)) {
@@ -3555,52 +3896,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
 
-    // 6. Timer / Alarm
-    if (lower.includes('timer')) {
-      const minMatch = prompt.match(/(\d+)\s*(?:min|minute|m)/i);
-      const duration = minMatch ? `${minMatch[1]}m` : '15m';
-      callbacks.onTextDelta(
-        `Configured a ${duration} countdown timer. Tap Start Timer below:`,
-      );
-      const sid = nextAgentId('surf_timer');
-      callbacks.onA2UIMessages(timerSurface(sid, duration), sid);
-      return;
-    }
-
-    if (lower.includes('alarm')) {
-      const timeMatch = prompt.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-      let hour = timeMatch ? Number(timeMatch[1]) : 7;
-      const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
-      const ampm = timeMatch?.[3]?.toLowerCase();
-      if (ampm === 'pm' && hour < 12) hour += 12;
-      if (ampm === 'am' && hour === 12) hour = 0;
-      const res = await executeToolWithTrace(
-        'set_alarm',
-        { hour, minute, label: 'Dex' },
-        callbacks,
-      );
-      callbacks.onTextDelta(
-        res.ok
-          ? `Set an alarm for ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}.`
-          : res.error ?? 'Could not set alarm.',
-      );
-      return;
-    }
-
-    // 7. Open App
-    if (lower.startsWith('open ')) {
-      const query = prompt.replace(/^open\s+/i, '').trim();
-      const res = await executeToolWithTrace('open_app', { query }, callbacks);
-      if (res.ok && res.result && typeof res.result === 'object') {
-        const app = res.result as { label?: string };
-        callbacks.onTextDelta(`Opened ${app.label ?? query}.`);
-      } else {
-        callbacks.onTextDelta(res.error ?? `Could not open ${query}.`);
-      }
-      return;
-    }
-
-    // 8. General conversation fallback when no GGUF model is loaded
+    // 6. General conversation fallback when no GGUF model is loaded
     callbacks.onTextDelta(
       'Direct device tools are live (try "Check battery & controls", "Summarize unread messages", "Open WhatsApp", or "Set a 15m timer"). To chat freely offline with full AI reasoning, download & load a local model in Local Models.',
     );
@@ -3626,6 +3922,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       maxTokens?: number;
       /** Tool calls already picked (by Needle): run these first, no generation. */
       presetCalls?: ParsedToolCall[];
+      /** What the reply may say, and what to say instead when it strays from it. */
+      facts?: string;
+      fallback?: string;
     } = {},
   ): Promise<void> {
     // Only the tools this request can need: a far shorter prompt, so the
@@ -3712,6 +4011,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const start = chatStart(ctx.preferences, !!ctx.temporary, plan.window, summaryText);
     // Facts already gathered: the model only has to word the answer.
     if (!extra.extraContext) {
+      // The clock changes every minute, so it goes only with questions that need it.
+      if (NEEDS_CLOCK.test(prompt)) userContent = `[Now: ${clockLabel(new Date().getHours(), new Date().getMinutes())}]\n${userContent}`;
       userContent = start.withTools(userContent, prompt, previousUser);
     }
 
@@ -3724,8 +4025,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       },
     ]);
 
-    for (let step = 0; step < maxSteps; step += 1) {
+    /** What was done, in words: the reply when the model doesn't write one. */
+    const done: string[] = [];
+    /** Ran already, so the same call again means the model is going in circles. */
+    const ran = new Set<string>();
+    let nudged = false;
+    const factsOnly = !!extra.extraContext;
+    const mustAct = !factsOnly && wantsAction(prompt);
+    const untrue = (text: string) => mustAct && done.length === 0 && claimsDone(text);
+
+    for (let step = 0; step <= maxSteps; step += 1) {
       if (token.cancelled) return;
+      // Out of steps: whatever it writes now is the reply.
+      const lastStep = step === maxSteps;
 
       const replyCap = extra.maxTokens ?? (ctx.fromVoice ? 240 : undefined);
       let streamedRaw = '';
@@ -3743,7 +4055,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           if (token.cancelled) return;
           streamedRaw += tok;
           const visible = stripRawTagsForStreaming(streamedRaw);
-          if (visible) {
+          // "I've turned it on" before anything was: held back, then put right.
+          if (visible && !untrue(visible)) {
             callbacks.onTextDelta(visible);
           }
         },
@@ -3752,13 +4065,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (token.cancelled) return;
 
       const rawOutput = genResult.content || genResult.text || streamedRaw;
-      const { cleanText, calls } = parseToolCalls(
-        rawOutput,
-        genResult.nativeToolCalls,
-      );
+      const parsed = parseToolCalls(rawOutput, genResult.nativeToolCalls);
+      const calls = factsOnly || lastStep ? [] : parsed.calls.filter(c => !ran.has(callKey(c)));
 
       const { cleanText: finalProse, messages: inlineA2UI } =
-        extractA2UIFromText(cleanText);
+        extractA2UIFromText(parsed.cleanText);
 
       if (inlineA2UI.length > 0) {
         const firstCreate = inlineA2UI.find(m => 'createSurface' in m);
@@ -3770,24 +4081,90 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
 
       if (calls.length === 0) {
-        const said = dropToolNames(finalProse);
+        let said = dropToolNames(finalProse);
+        // An action it doesn't have, one that can't be read, or one it only
+        // says it did: told once, and it tries again.
+        const wrong = parsed.unknown?.length
+          ? `There is no tool called ${parsed.unknown[0]}. Use a listed tool, or tell the user plainly that you can't do this.`
+          : parsed.broken && !said
+            ? 'That tool call could not be read. Write it again as <tool_call>{"name":"...","arguments":{...}}</tool_call>'
+            : untrue(said)
+              ? 'You have not done anything yet: only a tool call does it. Call the right tool now, or tell the user plainly that you can\'t.'
+              : null;
+        if (wrong && !nudged && !lastStep && !factsOnly) {
+          nudged = true;
+          messages.push({ role: 'assistant', content: rawOutput }, { role: 'user', content: wrong });
+          continue;
+        }
+        if (untrue(said)) said = '';
+        if (extra.fallback && (!said || !keepsToFacts(said, `${extra.facts ?? ''} ${prompt}`))) said = extra.fallback;
         callbacks.onTextDelta(
-          said || (finalProse ? "I didn't get that. Could you say it another way?" : 'Done.'),
+          said ||
+            (done.length > 0
+              ? done.join('\n')
+              : inlineA2UI.length > 0
+                ? 'Here you go.'
+                : mustAct
+                  ? 'I couldn’t work out how to do that. Could you say it another way?'
+                  : "I didn't get that. Could you say it another way?"),
         );
         return;
       }
 
       // Execute tool calls
       const observations: string[] = [];
-      const doneLines: string[] = [];
-      let pausedForConfirmation = false;
+      /** Texts shown so far in this reply; a card's own text is added to them. */
+      const shown: string[] = [];
+      const adding: AgentTurnCallbacks = {
+        ...callbacks,
+        onTextDelta: t => callbacks.onTextDelta([...shown, t].join('\n\n')),
+      };
+      let waiting = false;
+      /** Every call was a simple action that worked, with nothing left to say about it. */
+      let allPlain = true;
 
       for (const call of calls) {
         if (token.cancelled) return;
+        ran.add(callKey(call));
+
+        if (blocked.has(call.name)) {
+          allPlain = false;
+          observations.push(`Tool ${call.name} result: {"error": "Not available in this chat"}`);
+          continue;
+        }
+
+        // What it filled in is checked first: a missing time is asked for,
+        // never made up.
+        const checked = checkToolArgs(call.name, call.arguments, prompt);
+        if ('ask' in checked) {
+          waiting = true;
+          const base = prompt.replace(/[?.!,\s]+$/, '');
+          const to = String(call.arguments.recipient ?? call.arguments.contactName ?? '');
+          askBack(checked.ask, [], adding, a =>
+            checked.missing === 'message' && to ? `send a message to ${to} saying ${a}` : `${base} ${a}`,
+          );
+          shown.push(checked.ask);
+          continue;
+        }
+        call.arguments = checked.args;
+
+        // "Click gokul profile": found on the screen by its name, not by a number the model made up.
+        if (
+          call.name === 'perform_ui_action' &&
+          call.arguments.action === 'click' &&
+          typeof call.arguments.text === 'string' &&
+          saidByUser(call.arguments.text, prompt)
+        ) {
+          waiting = true;
+          await runTapRoute({ kind: 'tap', target: call.arguments.text }, token, { ...adding, onTextDelta: t => { shown.push(t); callbacks.onTextDelta(shown.join('\n\n')); } });
+          continue;
+        }
 
         if (requiresApproval(call.name, ctx.toolPolicies)) {
-          pausedForConfirmation = true;
+          waiting = true;
           const sid = nextAgentId('surf_confirm');
+          let text = '';
+          const card: AgentTurnCallbacks = { ...callbacks, onTextDelta: t => { text = t; callbacks.onTextDelta([...shown, t].join('\n\n')); } };
           if (
             call.name === 'send_sms' ||
             call.name === 'send_whatsapp' ||
@@ -3795,9 +4172,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           ) {
             await draftMessage(
               {
-                recipient: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
+                recipient: String(call.arguments.recipient ?? ''),
                 number: call.arguments.phoneNumber ? String(call.arguments.phoneNumber) : undefined,
-                body: String(call.arguments.message ?? call.arguments.body ?? ''),
+                body: String(call.arguments.message ?? ''),
                 channel:
                   call.name === 'send_whatsapp'
                     ? 'WhatsApp'
@@ -3807,19 +4184,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               },
               userTextsOf(history, prompt),
               token,
-              callbacks,
-              finalProse || undefined,
+              card,
+              claimsDone(finalProse) ? undefined : finalProse || undefined,
             );
           } else if (call.name === 'reply_to_notification') {
-            const recipient = String(
-              call.arguments.recipient ?? call.arguments.phoneNumber ?? 'Contact',
-            );
-            const body = String(
-              call.arguments.message ?? call.arguments.body ?? '',
-            );
-            callbacks.onTextDelta(
-              finalProse ||
-                `Review this message to ${recipient} below before sending:`,
+            const key = call.arguments.key ? String(call.arguments.key) : '';
+            const known = (await device.getRecentNotifications(undefined, 60).catch(() => [] as CapturedNotificationInfo[]));
+            const from = (Array.isArray(known) ? known : []).find(n => n.key === key);
+            const recipient = from
+              ? from.title.replace(/\s*\(\d+ (?:new )?messages?\)$/i, '')
+              : String(call.arguments.recipient ?? call.arguments.phoneNumber ?? '');
+            card.onTextDelta(
+              recipient ? `Review this message to ${recipient} below before sending:` : 'Who is this for? Choose them on the card, then send.',
             );
             callbacks.onA2UIMessages(
               buildRealMessageDraftSurface(sid, {
@@ -3827,25 +4203,23 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                 phoneNumber: call.arguments.phoneNumber
                   ? String(call.arguments.phoneNumber)
                   : '',
-                notificationKey: call.arguments.key
-                  ? String(call.arguments.key)
-                  : '',
-                channel: String(call.arguments.appName ?? 'WhatsApp'),
-                body,
+                notificationKey: from ? key : '',
+                channel: String(from?.appName ?? call.arguments.appName ?? 'WhatsApp'),
+                body: String(call.arguments.message ?? ''),
               }),
               sid,
             );
           } else if (call.name === 'make_call') {
             const who = await resolveRecipient(
               {
-                name: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
-                number: String(call.arguments.phoneNumber ?? call.arguments.number ?? ''),
+                name: String(call.arguments.recipient ?? ''),
+                number: String(call.arguments.phoneNumber ?? ''),
               },
               userTextsOf(history, prompt),
               callbacks,
             );
             if (token.cancelled) return;
-            callbacks.onTextDelta(
+            card.onTextDelta(
               who.number
                 ? `Call ${who.name} (${who.number})? Confirm below.${who.note ? `\n\n${who.note}` : ''}`
                 : who.note,
@@ -3859,9 +4233,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               appName: 'Active app',
               elements: [],
             }));
-            callbacks.onTextDelta(
-              finalProse || `Approve this on-screen action below:`,
-            );
+            card.onTextDelta(claimsDone(finalProse) || !finalProse ? 'Approve this on-screen action below:' : finalProse);
             callbacks.onA2UIMessages(
               buildRealUiElementsSurface(sid, els.appName, els.elements, {
                 action: String(call.arguments.action ?? 'click'),
@@ -3872,14 +4244,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               }),
               sid,
             );
+          } else {
+            // Any other action the user asked to be checked with first.
+            const what = TOOL_SPECS[call.name].description.split(/[.(]/)[0].trim();
+            card.onTextDelta(`Is it okay to do this? ${what}.`);
+            callbacks.onA2UIMessages(buildToolApprovalSurface(sid, { tool: call.name, what, args: call.arguments }), sid);
           }
-          break;
-        }
-
-        if (blocked.has(call.name)) {
-          observations.push(`Tool ${call.name} result: {"error": "Not available in this chat"}`);
+          shown.push(text);
           continue;
         }
+
         // Sending or calling without a check first: the number must still be
         // one the user typed or a contact's, never the model's.
         if (
@@ -3890,16 +4264,27 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         ) {
           const who = await resolveRecipient(
             {
-              name: String(call.arguments.recipient ?? call.arguments.contactName ?? call.arguments.name ?? ''),
-              number: String(call.arguments.phoneNumber ?? call.arguments.number ?? ''),
+              name: String(call.arguments.recipient ?? ''),
+              number: String(call.arguments.phoneNumber ?? ''),
             },
             userTextsOf(history, prompt),
             callbacks,
           );
-          if (!who.number) {
-            observations.push(
-              `Tool ${call.name} result: {"error": ${JSON.stringify(`${who.note} Ask the user; do not guess a number.`)}}`,
-            );
+          if (!who.number || !who.certain) {
+            // Not sure enough to act on its own: the card, to check first.
+            waiting = true;
+            let text = '';
+            const card: AgentTurnCallbacks = { ...callbacks, onTextDelta: t => { text = t; callbacks.onTextDelta([...shown, t].join('\n\n')); } };
+            if (call.name === 'make_call') await draftCall({ recipient: String(call.arguments.recipient ?? '') }, userTextsOf(history, prompt), token, card);
+            else {
+              await draftMessage(
+                { recipient: String(call.arguments.recipient ?? ''), body: String(call.arguments.message ?? ''), channel: call.name === 'send_whatsapp' ? 'WhatsApp' : call.name === 'send_telegram' ? 'Telegram' : 'SMS' },
+                userTextsOf(history, prompt),
+                token,
+                card,
+              );
+            }
+            shown.push(text);
             continue;
           }
           call.arguments = { ...call.arguments, phoneNumber: who.number, recipient: who.name };
@@ -3909,15 +4294,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           call.arguments,
           callbacks,
         );
-        doneLines.push(
-          exec.ok
-            ? `✓ ${summarizeToolResult(call.name, exec.result)}`
-            : `Couldn't do that: ${exec.error ?? 'unknown error'}.`,
+        const plain = exec.ok ? doneInWords(call.name, call.arguments, exec.result) : null;
+        if (!plain) allPlain = false;
+        const summary = exec.ok ? summarizeToolResult(call.name, exec.result) : '';
+        done.push(
+          !exec.ok
+            ? `I couldn't do that: ${(exec.error ?? 'unknown error').replace(/[.\s]+$/, '')}.`
+            : plain
+              ? `✓ ${plain}`
+              : summary !== 'Completed'
+                ? `✓ ${summary}`
+                : `✓ ${describeToolRun(call.name, call.arguments, { ok: true, result: exec.result, before: null }, false)?.title ?? 'Done'}`,
         );
-        const serialized = JSON.stringify(
-          exec.ok ? exec.result : { error: exec.error },
-        ).slice(0, 1400);
-        observations.push(`Tool ${call.name} result: ${serialized}`);
+        observations.push(`Tool ${call.name} result: ${fitResult(exec.ok ? exec.result : { error: exec.error }, 1400)}`);
 
         // Attach rich A2UI surface when applicable
         if (exec.ok && exec.result) {
@@ -3976,30 +4365,33 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               callbacks.onA2UIMessages(buildNowPlayingSurface(sid, info), sid);
             }
           } else if (call.name === 'get_expense_summary') {
-            const summary = exec.result as ExpenseSummary;
-            if (summary.debitCount > 0 || summary.creditCount > 0) {
+            const spent = exec.result as ExpenseSummary;
+            if (spent.debitCount > 0 || spent.creditCount > 0) {
               const sid = nextAgentId('surf_exp');
-              callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
+              callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, spent), sid);
             }
           }
         }
       }
 
-      if (pausedForConfirmation) {
+      // A card or a question is waiting for the user: the reply ends here,
+      // with what was already done on top.
+      if (waiting) {
+        if (done.length > 0) callbacks.onTextDelta([done.join('\n'), ...shown].filter(Boolean).join('\n\n'));
         return;
       }
 
-      // Needle picked the actions and there's no chat model to write a reply:
-      // say plainly what was done.
-      if (!llm.isLoaded()) {
-        callbacks.onTextDelta(doneLines.length ? doneLines.join('\n') : 'Done.');
+      // Say plainly what was done, without waiting for the model to word it:
+      // when there is no chat model, or the whole request was these actions.
+      if (!llm.isLoaded() || (allPlain && done.length > 0 && !MORE_TO_DO.test(prompt))) {
+        callbacks.onTextDelta(done.length ? done.join('\n') : 'Done.');
         return;
       }
 
       messages.push({ role: 'assistant', content: rawOutput });
       messages.push({
         role: 'user',
-        content: `${observations.join('\n')}\nNow answer the user concisely.`,
+        content: `${observations.join('\n')}\nNow answer the user in a sentence or two, using only these results. If something failed, say so plainly. Call another tool only if the request still needs one.`,
       });
     }
   }
@@ -4174,309 +4566,45 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
   ): Promise<void> {
-    const prompt = stripWakePrefix(rawPrompt);
     try {
-      // ✦ Smart answer: asked for, or "also for hard questions" with a key saved.
-      const cloud = { ...DEFAULT_CLOUD, ...(ctx.preferences.cloud ?? {}) };
-      const wantsCloud =
-        cloud.mode !== 'off' &&
-        (!!ctx.smart || (cloud.mode === 'auto' && !!cloud.keyHint && looksHard(prompt)));
-      let cbs = callbacks;
-      let cloudTried = false;
-      if (wantsCloud && ctx.attachments?.length) {
-        cloudTried = true;
-        const res = await runCloudRoute(prompt, history, ctx, token, callbacks);
-        if (res.answered) return;
-        cbs = withNote(callbacks, res.note);
-      }
-      // A photo or document: answer about it (read on the phone).
-      if (ctx.attachments?.length) {
-        await waitForModel(ctx, token);
-        if (token.cancelled) return;
-        await runAttachmentRoute(prompt, history, ctx, token, cbs);
-        return;
-      }
-      // "Remember that…" / "Forget…" work the same with or without a model.
-      if (await runMemoryRoute(prompt, ctx, token, callbacks)) {
-        return;
-      }
-      // The time, date or day: the phone knows; no search, no model.
-      const timeQ = parseTimeQuestion(prompt);
-      if (timeQ) {
-        if (timeQ.place) {
-          const web = { ...DEFAULT_WEB_SEARCH, ...(ctx.preferences.webSearch ?? {}) };
-          const there = web.enabled
-            ? await cityOffset(timeQ.place).catch(() => null)
-            : null;
-          if (there) logOutgoing(`Open-Meteo time zone: ${timeQ.place}`);
-          if (token.cancelled) return;
-          const plain = there
-            ? describeTimeElsewhere(there.name, there.offsetSeconds)
-            : `I couldn't find the time in ${timeQ.place}${web.enabled ? '' : ' (web search is off)'}. ${describeTime({ kind: 'time' })}`;
-          callbacks.onTextDelta(plain);
+      const said = stripWake(rawPrompt);
+      let request = rawPrompt;
+      const waiting = ctx.attachments?.length ? null : takePending(history);
+      if (waiting) {
+        const answer = said.trim();
+        if (NEVER_MIND.test(answer.replace(/[.!?,]+$/, ''))) {
+          callbacks.onTextDelta('Okay, leaving it.');
           return;
         }
-        const plain = describeTime(timeQ);
-        callbacks.onTextDelta(plain);
-        return;
-      }
-      // Instant offline calculator & unit conversions (no network, no model wait).
-      const instantAnswer = evaluateMathQuestion(prompt) ?? convertUnitsQuestion(prompt);
-      if (instantAnswer) {
-        callbacks.onTextDelta(instantAnswer);
-        return;
-      }
-      // Instant conversational greetings / thanks / identity (no model wait).
-      const greetingReply = answerInstantGreeting(prompt, ctx.preferences.displayName);
-      if (greetingReply) {
-        callbacks.onTextDelta(greetingReply);
-        return;
-      }
-      const past = parsePastChatIntent(prompt);
-      if (past) {
-        await waitForModel(ctx, token);
-        if (token.cancelled) return;
-      }
-      if (past && !llm.isLoaded()) {
-        if (ctx.temporary) {
-          callbacks.onTextDelta('Temporary chats don’t look at your other chats.');
+        // "Open YouTube" instead of an answer: the question is dropped.
+        const other = understands(tidyRequest(answer));
+        const next = other && ['device', 'open', 'timer', 'alarm', 'search', 'plan', 'call', 'message', 'expense', 'time'].includes(other) && !/^(?:in|at|for|to|on|by|the|a)\b/i.test(answer) && answer.split(/\s+/).length > 2
+          ? null
+          : await waiting.complete(answer);
+        if (typeof next === 'function') {
+          await next(callbacks, token);
           return;
         }
-        await runPastChatsRoute(past.query, past.range?.label ?? null, token, callbacks);
+        if (next) request = next;
+      }
+      // "Turn off Wi-Fi and set a timer": one after the other, in one reply.
+      const parts = ctx.attachments?.length || ctx.smart ? [request] : splitRequests(tidyRequest(request));
+      if (parts.length === 1) {
+        await answerOne(request, history, ctx, token, callbacks);
         return;
       }
-      if (await runTodoRoute(prompt, ctx, token, callbacks)) {
-        return;
-      }
-      // Scheduled tasks, reminders and "what's on tomorrow" are answered the
-      // same reliable way with or without a model.
-      if (await runTaskRoute(prompt, ctx, token, callbacks)) {
-        return;
-      }
-      if (await runPlansRoute(prompt, prompt.toLowerCase(), token, callbacks)) {
-        return;
-      }
-      if (isBriefRequest(prompt)) {
-        await runBriefRoute(prompt, history, ctx, token, callbacks);
-        return;
-      }
-      if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'early')) {
-        return;
-      }
-      if (await runScreenControlRoute(prompt, Boolean(ctx.skipMeshForward), token, callbacks)) {
-        return;
-      }
-      if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
-        return;
-      }
-      // Asked from the phone, about the app open here.
-      const asked = ctx.skipMeshForward ? parseScreenQuestion(prompt, true) : null;
-      if (asked) {
-        await runChoicesRoute(asked.app, token, callbacks);
-        return;
-      }
-      const pick = parsePick(prompt);
-      if (pick && (await playOffered(pick, token, callbacks))) {
-        return;
-      }
-      const appSearch = parseAppSearch(prompt);
-      if (appSearch) {
-        await runAppSearchRoute(appSearch, token, callbacks, Boolean(ctx.skipMeshForward));
-        return;
-      }
-      const tap = parseTapCommand(prompt);
-      if (tap) {
-        await runTapRoute(tap, token, callbacks);
-        return;
-      }
-      // "What did Amma say?" / "Reply to Amma: …" — straight from notifications.
-      const readReq = parseReadRequest(prompt);
-      if (readReq) {
-        await runReadFromRoute(prompt, history, ctx, readReq.from, token, callbacks);
-        return;
-      }
-      const replyReq = parseReplyRequest(prompt);
-      if (replyReq) {
-        const to = replyReq.to ?? lastPerson(history);
-        if (!to) {
-          callbacks.onTextDelta('Who should I reply to? Say, for example, "reply to Amma: I\'ll call soon".');
-          return;
-        }
-        await runReplyRoute(
-          to,
-          replyReq.body,
-          userTextsOf(history, prompt),
-          token,
-          callbacks,
-          !requiresApproval('reply_to_notification', ctx.toolPolicies),
-        );
-        return;
-      }
-      // "Send hi to Amma on WhatsApp": read straight from the words, so no
-      // model guesses who or which number.
-      const msgReq = parseMessageRequest(prompt);
-      if (msgReq) {
-        await draftMessage(
-          msgReq,
-          userTextsOf(history, prompt),
-          token,
-          callbacks,
-          undefined,
-          !requiresApproval('send_sms', ctx.toolPolicies),
-        );
-        return;
-      }
-      // "Call Yugendher sir": the same, for calls.
-      const callReq = parseCallRequest(prompt);
-      if (callReq) {
-        await draftCall(
-          callReq.recipient,
-          userTextsOf(history, prompt),
-          token,
-          callbacks,
-          undefined,
-          !requiresApproval('make_call', ctx.toolPolicies),
-        );
-        return;
-      }
-      const otpReq = parseOtpIntent(prompt);
-      if (otpReq) {
-        await runOtpRoute(otpReq.copy, token, callbacks);
-        return;
-      }
-      // "Clear all those expenses": the ones added by hand. Bank SMS ones
-      // can't be deleted (they're the bank's messages), only hidden.
-      const clearExpenses = parseClearExpenses(prompt);
-      if (clearExpenses) {
-        const since =
-          clearExpenses.period === 'all' ? 0 : periodCutoffMs(clearExpenses.period).sinceMs;
-        const removed = await ManualExpenses.clear(since);
-        const when =
-          clearExpenses.period === 'all'
-            ? ''
-            : clearExpenses.period === 'today'
-              ? ' from today'
-              : clearExpenses.period === 'week'
-                ? ' from this week'
-                : ' from this month';
-        const total = removed.reduce((acc, t) => acc + t.amount, 0);
-        callbacks.onTextDelta(
-          removed.length
-            ? `✓ Cleared ${removed.length} expense${removed.length === 1 ? '' : 's'} you added${when} (${formatMoney(total, '₹')}). Expenses from bank messages stay; tap **Not mine** on any of them in the summary to leave it out.`
-            : `There are no expenses you added${when} to clear. Expenses from bank messages can't be deleted, but you can tap **Not mine** on any of them in the summary to leave it out.`,
-        );
-        return;
-      }
-      // "Add 30rs for tea": a cash or other expense without a bank SMS.
-      const addExpense = parseAddExpense(prompt);
-      if (addExpense) {
-        const tx = await ManualExpenses.add(addExpense);
-        const res = await executeToolWithTrace('get_expense_summary', { period: 'month' }, callbacks);
+      const texts: string[] = [];
+      for (const part of parts) {
         if (token.cancelled) return;
-        const what = `${formatMoney(tx.amount, tx.currency)}${tx.merchant !== 'Cash' ? ` for ${tx.merchant.toLowerCase()}` : ''}`;
-        if (!res.ok) {
-          // Saved either way; the SMS side may just need permission.
-          callbacks.onTextDelta(`✓ Added ${what} (${tx.category}).`);
-          return;
-        }
-        const summary = res.result as ExpenseSummary;
-        callbacks.onTextDelta(
-          `✓ Added ${what} (${tx.category}). ${summary.periodLabel}: **${formatMoney(summary.totalSpent, summary.currency)}** spent.`,
-        );
-        const sid = nextAgentId('surf_exp');
-        callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
-        return;
-      }
-      const expenseReq = parseExpenseIntent(prompt);
-      if (expenseReq) {
-        await runExpenseRoute(expenseReq.period, token, callbacks);
-        return;
-      }
-      const deviceCmd = parseDeviceCommand(prompt, {
-        tvBrand: ctx.preferences.mesh?.defaultTvBrand,
-        acBrand: ctx.preferences.mesh?.defaultAcBrand,
-      });
-      if (deviceCmd) {
-        await runDeviceCommandRoute(deviceCmd, token, callbacks);
-        return;
-      }
-      const inboxReq = parseInboxOrSmsIntent(prompt);
-      if (inboxReq) {
-        await runInboxOrSmsRoute(inboxReq, ctx, token, callbacks);
-        return;
-      }
-      const quickAction = parseQuickActionIntent(prompt);
-      if (quickAction) {
-        await runQuickActionRoute(quickAction, token, callbacks);
-        return;
-      }
-      // Everything above is answered at once. From here on the model matters,
-      // so a message sent while it loads waits instead of getting a basic reply.
-      if (!wantsCloud) {
-        await waitForModel(ctx, token);
-        if (token.cancelled) return;
-      }
-      if (wantsCloud && !cloudTried) {
-        const res = await runCloudRoute(prompt, history, ctx, token, callbacks);
-        if (res.answered) return;
-        // Couldn't reach the cloud: answer on the phone, with a note.
-        const local = withNote(callbacks, res.note);
-        await waitForModel(ctx, token);
-        if (token.cancelled) return;
-        if (llm.isLoaded()) {
-          await runLocalLlmMode(prompt, history, ctx, token, local);
-        } else {
-          await runDirectNativeMode(prompt, ctx, token, local);
-        }
-        return;
-      }
-      // Web search only for current-events questions or when 🌐 is on.
-      const webSettings: WebSearchSettings = {
-        ...DEFAULT_WEB_SEARCH,
-        ...(ctx.preferences.webSearch ?? {}),
-      };
-      // Live prices: Sensex, Nifty, shares, currencies.
-      const quoteReq = webSettings.enabled ? parseQuoteRequest(prompt) : null;
-      if (quoteReq && (await runQuoteRoute(prompt, history, quoteReq, ctx, token, callbacks))) {
-        return;
-      }
-      // Without a model, "who is…" questions get Wikipedia's answer instead of none.
-      const factWithoutModel = !llm.isLoaded() && isFactQuestion(prompt);
-      if (
-        ctx.forceWebSearch ||
-        (webSettings.enabled && !past && (needsWebSearch(prompt) || factWithoutModel))
-      ) {
-        if (!webSettings.enabled) {
-          callbacks.onTextDelta(
-            'Web search is turned off. Turn it on in Phone access & safety › Web search.',
-          );
-          return;
-        }
-        await runWebRoute(prompt, history, ctx, webSettings, token, callbacks);
-        return;
-      }
-      // Needle picks the actions when there's no chat model, or the model is
-      // one that calls tools poorly (Gemma, the tiny ones).
-      if (Needle.isReady() && (!llm.isLoaded() || weakAtTools(llm.getLoadedModelPath()))) {
-        const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
-        const blockedNow = blockedTools(ctx.preferences, !!ctx.temporary);
-        const candidates = selectTools(prompt, previousUser, {
-          memory: !!ctx.preferences.memoryEnabled && !ctx.temporary,
-          available: name => !!TOOL_SPECS[name] && !blockedNow.has(name),
+        let text = '';
+        await answerOne(part, history, ctx, token, {
+          ...callbacks,
+          onTextDelta: t => {
+            text = t;
+            callbacks.onTextDelta([...texts, t].join('\n'));
+          },
         });
-        const picked = candidates.length ? await pickWithNeedle(prompt, candidates, callbacks) : [];
-        if (token.cancelled) return;
-        if (picked.length > 0) {
-          await runLocalLlmMode(prompt, history, ctx, token, callbacks, { presetCalls: picked });
-          return;
-        }
-      }
-      if (llm.isLoaded()) {
-        await runLocalLlmMode(prompt, history, ctx, token, callbacks);
-      } else if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'fallback')) {
-        return;
-      } else {
-        await runDirectNativeMode(prompt, ctx, token, callbacks);
+        if (text) texts.push(text);
       }
     } catch (e: unknown) {
       if (!token.cancelled) {
@@ -4485,6 +4613,332 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
     } finally {
       callbacks.onComplete();
+    }
+  }
+
+  /** One request, from the quickest way to answer it to the slowest. */
+  async function answerOne(
+    rawPrompt: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    // As the user put it, for the model; and tidied, for everything that
+    // looks for a command in it ("hey dex can you please open what's app").
+    const said = stripWake(rawPrompt);
+    let prompt = tidyRequest(rawPrompt);
+    // "Remember to call the bank", "don't forget to buy milk at 6"
+    const toDo = prompt.match(/^(?:remember|(?:do\s+not|don['’]?t)\s+(?:let\s+me\s+)?forget|make\s+sure\s+i(?:\s+remember)?)\s+to\s+(.{3,})$/i);
+    if (toDo) prompt = parseWhen(toDo[1]).hadTime ? `remind me to ${toDo[1]}` : `add ${toDo[1].replace(/[.!]+$/, '')} to my to-do list`;
+    // ✦ Smart answer: asked for, or "also for hard questions" with a key saved.
+    const cloud = { ...DEFAULT_CLOUD, ...(ctx.preferences.cloud ?? {}) };
+    const wantsCloud =
+      cloud.mode !== 'off' &&
+      (!!ctx.smart || (cloud.mode === 'auto' && !!cloud.keyHint && looksHard(prompt)));
+    let cbs = callbacks;
+    let cloudTried = false;
+    if (wantsCloud && ctx.attachments?.length) {
+      cloudTried = true;
+      const res = await runCloudRoute(said, history, ctx, token, callbacks);
+      if (res.answered) return;
+      cbs = withNote(callbacks, res.note);
+    }
+    // A photo or document: answer about it (read on the phone).
+    if (ctx.attachments?.length) {
+      await waitForModel(ctx, token);
+      if (token.cancelled) return;
+      await runAttachmentRoute(said, history, ctx, token, cbs);
+      return;
+    }
+    // "Remember that…" / "Forget…" work the same with or without a model.
+    if (await runMemoryRoute(prompt, ctx, token, callbacks)) {
+      return;
+    }
+    // The time, date or day: the phone knows; no search, no model.
+    const timeQ = parseTimeQuestion(prompt);
+    if (timeQ) {
+      if (timeQ.place) {
+        const web = { ...DEFAULT_WEB_SEARCH, ...(ctx.preferences.webSearch ?? {}) };
+        const there = web.enabled
+          ? await cityOffset(timeQ.place).catch(() => null)
+          : null;
+        if (there) logOutgoing(`Open-Meteo time zone: ${timeQ.place}`);
+        if (token.cancelled) return;
+        const plain = there
+          ? describeTimeElsewhere(there.name, there.offsetSeconds)
+          : `I couldn't find the time in ${timeQ.place}${web.enabled ? '' : ' (web search is off)'}. ${describeTime({ kind: 'time' })}`;
+        callbacks.onTextDelta(plain);
+        return;
+      }
+      const plain = describeTime(timeQ);
+      callbacks.onTextDelta(plain);
+      return;
+    }
+    // Instant offline calculator & unit conversions (no network, no model wait).
+    const instantAnswer = evaluateMathQuestion(prompt) ?? convertUnitsQuestion(prompt);
+    if (instantAnswer) {
+      callbacks.onTextDelta(instantAnswer);
+      return;
+    }
+    // Instant conversational greetings / thanks / identity (no model wait).
+    const greetingReply = answerInstantGreeting(prompt, ctx.preferences.displayName);
+    if (greetingReply) {
+      callbacks.onTextDelta(greetingReply);
+      return;
+    }
+    const past = parsePastChatIntent(prompt);
+    if (past) {
+      await waitForModel(ctx, token);
+      if (token.cancelled) return;
+    }
+    if (past && !llm.isLoaded()) {
+      if (ctx.temporary) {
+        callbacks.onTextDelta('Temporary chats don’t look at your other chats.');
+        return;
+      }
+      await runPastChatsRoute(past.query, past.range?.label ?? null, token, callbacks);
+      return;
+    }
+    if (await runTodoRoute(prompt, ctx, token, callbacks)) {
+      return;
+    }
+    // Scheduled tasks, reminders and "what's on tomorrow" are answered the
+    // same reliable way with or without a model.
+    if (await runTaskRoute(prompt, ctx, token, callbacks)) {
+      return;
+    }
+    if (await runPlansRoute(prompt, token, callbacks)) {
+      return;
+    }
+    if (isBriefRequest(prompt)) {
+      await runBriefRoute(prompt, history, ctx, token, callbacks);
+      return;
+    }
+    if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'early')) {
+      return;
+    }
+    if (await runScreenControlRoute(prompt, Boolean(ctx.skipMeshForward), token, callbacks)) {
+      return;
+    }
+    if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
+      return;
+    }
+    // "What profiles are there in Netflix?": asked from the phone, or here
+    // about an app on this phone or the one Dex just opened.
+    const asked = parseScreenQuestion(prompt, Boolean(ctx.skipMeshForward));
+    if (asked) {
+      const recent = lastApp && Date.now() - lastApp.at < LAST_APP_MS ? lastApp.label : undefined;
+      const apps = asked.app && !ctx.skipMeshForward ? await device.listInstalledApps().catch(() => []) : [];
+      const known = asked.app ? findInstalledApp(asked.app, apps) : null;
+      if (ctx.skipMeshForward || known || (!asked.app && recent)) {
+        await runChoicesRoute(asked.app ?? (ctx.skipMeshForward ? undefined : recent), token, callbacks);
+        return;
+      }
+    }
+    const pick = parsePick(prompt);
+    if (pick && (await playOffered(pick, token, callbacks))) {
+      return;
+    }
+    const appSearch = parseAppSearch(prompt);
+    if (appSearch) {
+      await runAppSearchRoute(appSearch, token, callbacks, Boolean(ctx.skipMeshForward));
+      return;
+    }
+    const tap = parseTapCommand(prompt);
+    if (tap) {
+      await runTapRoute(tap, token, callbacks);
+      return;
+    }
+    // "What did Amma say?" / "Reply to Amma: …" — straight from notifications.
+    const readReq = parseReadRequest(prompt);
+    if (readReq) {
+      await runReadFromRoute(prompt, history, ctx, readReq.from, token, callbacks);
+      return;
+    }
+    const replyReq = parseReplyRequest(prompt);
+    if (replyReq) {
+      const to = replyReq.to ?? lastPerson(history);
+      if (!to) {
+        askBack('Who should I reply to? Say, for example, "reply to Amma: I\'ll call soon".', [], callbacks, a => `reply to ${a.replace(/^(?:to|reply\s+to)\s+/i, '')}: ${replyReq.body}`);
+        return;
+      }
+      await runReplyRoute(
+        to,
+        replyReq.body,
+        userTextsOf(history, prompt),
+        token,
+        callbacks,
+        !requiresApproval('reply_to_notification', ctx.toolPolicies),
+      );
+      return;
+    }
+    // "Send hi to Amma on WhatsApp": read straight from the words, so no
+    // model guesses who or which number.
+    const cannot = parseCannotSend(prompt);
+    if (cannot) {
+      runCannotSendRoute(cannot, callbacks);
+      return;
+    }
+    const msgReq = parseMessageRequest(prompt);
+    if (msgReq && (await runMessageRoute(msgReq, history, prompt, ctx, token, callbacks))) {
+      return;
+    }
+    // "Call Yugendher sir": the same, for calls.
+    const callReq = parseCallRequest(prompt);
+    if (callReq) {
+      const recipient = callReq.refersBack ? lastPerson(history) : callReq.recipient;
+      if (!recipient) {
+        askBack('Who should I call?', [], callbacks, a => `call ${a.replace(/^call\s+/i, '')}`);
+        return;
+      }
+      await draftCall(
+        { ...callReq, recipient },
+        userTextsOf(history, prompt),
+        token,
+        callbacks,
+        undefined,
+        !callReq.refersBack && !requiresApproval('make_call', ctx.toolPolicies),
+      );
+      return;
+    }
+    const otpReq = parseOtpIntent(prompt);
+    if (otpReq) {
+      await runOtpRoute(otpReq.copy, token, callbacks);
+      return;
+    }
+    // "Clear all those expenses": the ones added by hand. Bank SMS ones
+    // can't be deleted (they're the bank's messages), only hidden.
+    const clearExpenses = parseClearExpenses(prompt);
+    if (clearExpenses) {
+      const span = clearExpenses.period === 'all' ? null : periodCutoffMs(clearExpenses.period);
+      const removed = await ManualExpenses.clear(span?.sinceMs ?? 0, span?.untilMs);
+      const when = { all: '', today: ' from today', yesterday: ' from yesterday', week: ' from this week', month: ' from this month' }[
+        clearExpenses.period
+      ];
+      const total = removed.reduce((acc, t) => acc + t.amount, 0);
+      callbacks.onTextDelta(
+        removed.length
+          ? `✓ Cleared ${removed.length} expense${removed.length === 1 ? '' : 's'} you added${when} (${formatMoney(total, '₹')}). Expenses from bank messages stay; tap **Not mine** on any of them in the summary to leave it out.`
+          : `There are no expenses you added${when} to clear. Expenses from bank messages can't be deleted, but you can tap **Not mine** on any of them in the summary to leave it out.`,
+      );
+      return;
+    }
+    // "Add 30rs for tea": a cash or other expense without a bank SMS.
+    const addExpense = parseAddExpense(prompt);
+    if (addExpense) {
+      const tx = await ManualExpenses.add(addExpense, Date.now() - (addExpense.yesterday ? 86400000 : 0));
+      const res = await executeToolWithTrace('get_expense_summary', { period: 'month' }, callbacks);
+      if (token.cancelled) return;
+      const what = `${formatMoney(tx.amount, tx.currency)}${tx.merchant !== 'Cash' ? ` for ${tx.merchant.toLowerCase()}` : ''}${addExpense.yesterday ? ' yesterday' : ''}`;
+      if (!res.ok) {
+        // Saved either way; the SMS side may just need permission.
+        callbacks.onTextDelta(`✓ Added ${what} (${tx.category}).`);
+        return;
+      }
+      const summary = res.result as ExpenseSummary;
+      callbacks.onTextDelta(
+        `✓ Added ${what} (${tx.category}). ${summary.periodLabel}: **${formatMoney(summary.totalSpent, summary.currency)}** spent.`,
+      );
+      const sid = nextAgentId('surf_exp');
+      callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
+      return;
+    }
+    const expenseReq = parseExpenseIntent(prompt);
+    if (expenseReq) {
+      await runExpenseRoute(expenseReq, token, callbacks);
+      return;
+    }
+    const deviceCmd = parseDeviceCommand(prompt, {
+      tvBrand: ctx.preferences.mesh?.defaultTvBrand,
+      acBrand: ctx.preferences.mesh?.defaultAcBrand,
+    });
+    if (deviceCmd) {
+      await runDeviceCommandRoute(deviceCmd, token, callbacks);
+      return;
+    }
+    const inboxReq = parseInboxOrSmsIntent(prompt);
+    if (inboxReq) {
+      await runInboxOrSmsRoute(inboxReq, ctx, token, callbacks);
+      return;
+    }
+    const quickAction = parseQuickActionIntent(prompt);
+    if (quickAction) {
+      await runQuickActionRoute(quickAction, token, callbacks);
+      return;
+    }
+    // "Go to Instagram", "start Netflix", "open my photos": if it is an app here.
+    const openReq = parseOpenRequest(prompt);
+    if (openReq && (await openNamedApp(openReq.query, token, callbacks, false))) {
+      return;
+    }
+    // Everything above is answered at once. From here on the model matters,
+    // so a message sent while it loads waits instead of getting a basic reply.
+    if (!wantsCloud) {
+      await waitForModel(ctx, token);
+      if (token.cancelled) return;
+    }
+    if (wantsCloud && !cloudTried) {
+      const res = await runCloudRoute(said, history, ctx, token, callbacks);
+      if (res.answered) return;
+      // Couldn't reach the cloud: answer on the phone, with a note.
+      const local = withNote(callbacks, res.note);
+      await waitForModel(ctx, token);
+      if (token.cancelled) return;
+      if (llm.isLoaded()) {
+        await runLocalLlmMode(said, history, ctx, token, local);
+      } else {
+        await runDirectNativeMode(prompt, ctx, token, local);
+      }
+      return;
+    }
+    // Web search only for current-events questions or when 🌐 is on.
+    const webSettings: WebSearchSettings = {
+      ...DEFAULT_WEB_SEARCH,
+      ...(ctx.preferences.webSearch ?? {}),
+    };
+    // Live prices: Sensex, Nifty, shares, currencies.
+    const quoteReq = webSettings.enabled ? parseQuoteRequest(prompt) : null;
+    if (quoteReq && (await runQuoteRoute(prompt, history, quoteReq, ctx, token, callbacks))) {
+      return;
+    }
+    // Without a model, "who is…" questions get Wikipedia's answer instead of none.
+    const factWithoutModel = !llm.isLoaded() && isFactQuestion(prompt);
+    if (
+      ctx.forceWebSearch ||
+      (webSettings.enabled && !past && (needsWebSearch(prompt) || factWithoutModel))
+    ) {
+      if (!webSettings.enabled) {
+        callbacks.onTextDelta(
+          'Web search is turned off. Turn it on in Phone access & safety › Web search.',
+        );
+        return;
+      }
+      await runWebRoute(prompt, history, ctx, webSettings, token, callbacks);
+      return;
+    }
+    // Needle picks the actions when there's no chat model, or the model is
+    // one that calls tools poorly (Gemma, the tiny ones).
+    if (Needle.isReady() && (!llm.isLoaded() || weakAtTools(llm.getLoadedModelPath()))) {
+      const previousUser = [...history].reverse().find(m => m.role === 'user')?.text ?? null;
+      const blockedNow = blockedTools(ctx.preferences, !!ctx.temporary);
+      const candidates = selectTools(prompt, previousUser, {
+        memory: !!ctx.preferences.memoryEnabled && !ctx.temporary,
+        available: name => !!TOOL_SPECS[name] && !blockedNow.has(name),
+      });
+      const picked = candidates.length ? await pickWithNeedle(prompt, candidates, callbacks) : [];
+      if (token.cancelled) return;
+      if (picked.length > 0) {
+        await runLocalLlmMode(said, history, ctx, token, callbacks, { presetCalls: picked });
+        return;
+      }
+    }
+    if (llm.isLoaded()) {
+      await runLocalLlmMode(said, history, ctx, token, callbacks);
+    } else if (await tryRunMeshRoute(prompt, ctx, token, callbacks, 'fallback')) {
+      return;
+    } else {
+      await runDirectNativeMode(prompt, ctx, token, callbacks);
     }
   }
 
@@ -4831,6 +5285,19 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           return;
         }
 
+        case 'approve_tool': {
+          const tool = String(context.tool ?? '');
+          const args = (context.args && typeof context.args === 'object' ? context.args : {}) as Record<string, unknown>;
+          const res = await executeToolWithTrace(tool, args, callbacks);
+          if (!res.ok) {
+            callbacks.onTextDelta(`I couldn't do that: ${res.error ?? 'unknown error'}.`);
+            return;
+          }
+          callbacks.onA2UIMessages([{ updateDataModel: { surfaceId, path: '/status', value: 'Done ✓' } }]);
+          callbacks.onTextDelta(doneInWords(tool, args, res.result) ?? 'Done.');
+          return;
+        }
+
         case 'approve_ui_step': {
           const action = String(context.action ?? 'click');
           const elementIndex = Number(context.elementIndex ?? 1);
@@ -4912,6 +5379,14 @@ export function createAgentOrchestrator(deps: AgentDeps) {
                   toolName: 'perform_ui_action',
                   title: 'An on-screen action',
                   detail: 'You stopped it before it ran',
+                  outcome: 'stopped',
+                }
+              : reason === 'user_cancelled_tool'
+              ? {
+                  category: 'phone',
+                  toolName: 'approve_tool',
+                  title: 'An action Dex asked about',
+                  detail: 'You said no',
                   outcome: 'stopped',
                 }
               : {
@@ -5003,7 +5478,7 @@ function chatStart(
         : system,
     },
     ...window.map(m =>
-      m.role === 'user' ? { ...m, content: withTools(m.content, m.content, null) } : m,
+      m.role === 'user' ? { ...m, content: withTools(stripWake(m.content), m.content, null) } : m,
     ),
   ];
   return { messages, withTools };

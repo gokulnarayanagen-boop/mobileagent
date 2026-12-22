@@ -153,7 +153,14 @@ export function splitNameBody(rest: string, strict = false): { name: string; bod
     if (/[,:]$/.test(w[i])) return { name: w.slice(from, i + 1).join(' ').replace(/[,:]+$/, ''), body: w.slice(i + 1).join(' ') };
   }
   if (CLAUSE.test(w[from]) && !BACK.test(w[from])) return null;
-  for (let i = from + 1; i <= Math.min(from + 3, w.length - 1); i += 1) {
+  let most = from + 3;
+  for (let i = from + 1; i <= Math.min(most, w.length - 1); i += 1) {
+    // "Ravi and Priya I'm home": two people, then the message.
+    if (/^(?:and|&)$/i.test(w[i]) && w[i + 2] && !CLAUSE.test(w[i + 1])) {
+      i += 1;
+      most = i + 2;
+      continue;
+    }
     if (CLAUSE.test(w[i].replace(/[,.!?]+$/, ''))) return { name: w.slice(from, i).join(' '), body: w.slice(i).join(' ') };
   }
   if (strict || from === 1) return null;
@@ -254,6 +261,8 @@ export function parseMessageRequest(prompt: string): MessageRequest | null {
   if (NOT_A_MESSAGE.test(text) || parseCannotSend(text)) return null;
   if (/^(?:write|drop|shoot|share|forward|update|convey)\b/i.test(text) && !/^(?:write|drop|shoot)\s+(?:\S+\s+){0,3}?(?:message|text|msg|note|line)\b/i.test(text) && !/^convey\b/i.test(text)) return null;
   if (/\s(?:by|via|on|through)\s+(?:e-?mail|gmail|mail)[.!?]*$/i.test(text)) return null;
+  // "Write a message for my boss about leave": words to use, not a message to send.
+  if (/^(?:write|draft)\b/i.test(text) && /\bfor\b/i.test(text) && !/\bto\s+\S+/i.test(text)) return null;
   // "Tell me a joke", "ask me anything", "let me know": for Dex, not for someone.
   if (/^(?:tell|ask|inform|let|say|wish|write|notify|update|share|send|text)\s+(?:me|us|it|you)\b/i.test(text)) return null;
 

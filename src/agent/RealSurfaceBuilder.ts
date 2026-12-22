@@ -1050,3 +1050,35 @@ export function buildNowPlayingSurface(
     },
   ];
 }
+
+/** "Is it okay to do this?" for any action the user wants to be asked about. */
+export function buildToolApprovalSurface(
+  surfaceId: string,
+  ask: { tool: string; what: string; args: Record<string, unknown> },
+): A2UIMessage[] {
+  const details = Object.entries(ask.args)
+    .filter(([, v]) => typeof v !== 'object' && String(v).trim() !== '')
+    .slice(0, 5)
+    .map(([k, v]) => `${k.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ').toLowerCase()}: ${String(v)}`)
+    .join('\n');
+  return [
+    { createSurface: { surfaceId, rootId: 'root' } },
+    { updateDataModel: { surfaceId, path: '/', value: { status: 'Waiting for you' } } },
+    {
+      updateComponents: {
+        surfaceId,
+        rootId: 'root',
+        components: [
+          { id: 'root', component: 'Card', tone: 'warning', children: ['top_row', ...(details ? ['details'] : []), 'btn_row'] },
+          { id: 'top_row', component: 'Row', justify: 'between', children: ['title', 'badge'] },
+          { id: 'title', component: 'Text', variant: 'title', text: ask.what },
+          { id: 'badge', component: 'Badge', label: '@path:/status', tone: 'warning' },
+          ...(details ? [{ id: 'details', component: 'Text', variant: 'body', tone: 'secondary', text: details } as A2UIComponentNode] : []),
+          { id: 'btn_row', component: 'Row', gap: 8, children: ['cancel_btn', 'approve_btn'] },
+          { id: 'cancel_btn', component: 'Button', label: 'Cancel', variant: 'ghost', flex: true, action: { name: 'cancel_action', payload: { reason: 'user_cancelled_tool' } } },
+          { id: 'approve_btn', component: 'Button', label: 'Do it', variant: 'primary', flex: true, action: { name: 'approve_tool', payload: { tool: ask.tool, args: ask.args } } },
+        ],
+      },
+    },
+  ];
+}

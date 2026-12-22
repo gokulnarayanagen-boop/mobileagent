@@ -58,6 +58,7 @@ const SPELLINGS: Array<[RegExp, string]> = [
   [/\bface\s+book\b/gi, 'Facebook'],
   [/\bdo\s+not\s+disturb(?:ed|ing|ance)\b/gi, 'do not disturb'],
   [/\bto\s+do\s+list\b/gi, 'to-do list'],
+  [/\b(in|on)\s?(tab|tablet)\b(?!\s+\w+\s+(?:bar|key))/gi, '$1 $2'],
   [/\b(?:aero\s?plane|flight)\s+mode\b/gi, 'airplane mode'],
 ];
 

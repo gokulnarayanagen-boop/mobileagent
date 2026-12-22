@@ -4,7 +4,7 @@
  * No search, no model.
  */
 
-import { digits, parseClock, parseDuration, percents } from './Numbers';
+import { clockTimes, digits, parseClock, parseDuration, percents } from './Numbers';
 
 export interface TimeQuestion {
   kind: 'time' | 'date' | 'day';
@@ -639,7 +639,7 @@ function parseAlarm(clean: string, now: Date): QuickActionIntent | null {
   if (/\balarm\s+(?:volume|sound|tone|clock|app|settings?)\b|\bfalse\s+alarm\b/i.test(clean)) return null;
   if (/\b(?:show|view|see|list|dismiss|stop|cancel|delete|remove|snooze|turn\s+off|switch\s+off|disable|change|edit|what|which|when|did|is|do|my\s+alarms)\b/i.test(clean)) return null;
   const at = resolveAlarm(clean, now);
-  const label = labelFrom(clean);
+  const label = labelFrom(clockTimes(clean));
   if (at) return { kind: 'set_alarm', label: label ?? 'Dex', ...at };
   // "Wake me when we get there": not something a clock can do.
   if (wakes && /\bwhen\b|\bonce\b|\bif\b/i.test(clean)) return null;
