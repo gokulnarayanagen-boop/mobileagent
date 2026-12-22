@@ -1,0 +1,267 @@
+/** Money: what went out in the last seven days, by day or by type, and the bills still to come. */
+import React, { useEffect, useMemo, useState } from 'react';
+import { Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { ChevronRight, Plus, X } from 'lucide-react-native';
+import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
+import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
+import { dateName, dayName, dueLabel, type Bill } from '../../day/bills';
+import { DayStore, type Day } from '../../day/DayStore';
+import { useSafeSpend } from '../../day/safeSpend';
+import { midnight, rupees, spendTypes, totalOf } from '../../day/spending';
+import { PlansStore, useReminders } from '../../plans/PlansStore';
+import { formatTime } from '../../plans/timeParser';
+import { day as look, face, ink } from './look';
+import type { DayPage } from './TodayScreen';
+import { Page, Pill, RoundButton, styles as base, Tap, Txt } from './parts';
+
+const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** Under the total: against the week before, or since when Dex has counted. */
+export function versusLine(data: Pick<Day, 'week' | 'weekBefore' | 'since' | 'now' | 'access'>): string {
+  if (!data.access.sms && totalOf(data.week) === 0) return 'Let Dex read new SMS to fill this in';
+  if (data.weekBefore !== null) {
+    const gap = Math.round(data.weekBefore - totalOf(data.week));
+    return gap === 0 ? 'Same as the week before' : `${rupees(Math.abs(gap))} ${gap > 0 ? 'less' : 'more'} than the week before`;
+  }
+  if (!data.since) return 'From your bank messages';
+  if (midnight(data.since) === midnight(data.now)) return 'Counted from today on';
+  return `Counted since ${data.since > midnight(data.now, -6) ? dayName(data.since) : dateName(data.since, false)}`;
+}
+
+/** When to ring for a bill: 7 in the evening before it is due, or tonight. */
+export function remindAt(b: Pick<Bill, 'dueDay'>, now = Date.now()): number {
+  const evening = (day: number) => day + 19 * 3600000;
+  const before = evening(midnight(b.dueDay, -1));
+  if (before > now) return before;
+  return evening(b.dueDay) > now ? evening(b.dueDay) : now + 30 * 60000;
+}
+
+const reminderFor = (b: Bill) => `Pay the ${b.name.charAt(0).toLowerCase()}${b.name.slice(1)}${b.amount ? `, ${rupees(b.amount)}` : ''}`;
+
+interface MoneyProps {
+  data: Day;
+  top: number;
+  onPage: (p: DayPage) => void;
+}
+
+export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
+  const last = data.week.length - 1;
+  // Yesterday is the first full day; today when there is nothing before it.
+  const [picked, setPicked] = useState<number | null>(null);
+  const sel = picked ?? (data.firstDay || data.week[last - 1].total === 0 ? last : last - 1);
+  const [byType, setByType] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [wrong, setWrong] = useState(false);
+  const safe = useSafeSpend(data);
+  const day = data.week[sel];
+  const most = Math.max(...data.week.map(d => d.total), 1);
+  const types = useMemo(() => spendTypes(data.week), [data.week]);
+  const nameOf = (i: number) => (i === last ? 'Today' : i === last - 1 ? 'Yesterday' : dateName(data.week[i].day).split(' ').slice(0, 2).join(' '));
+  const items = [...day.items, ...day.left].sort((a, b) => b.timestamp - a.timestamp);
+
+  const add = async () => {
+    const text = draft.trim();
+    if (!text) return;
+    const n = parseAddExpense(/^\s*(?:add|spent|paid)\b/i.test(text) ? text : `add ${text}`);
+    if (!n) {
+      setWrong(true);
+      return;
+    }
+    await ManualExpenses.add(n);
+    setDraft('');
+    setAdding(false);
+    setPicked(last);
+    Keyboard.dismiss();
+    DayStore.refresh();
+  };
+
+  return (
+    <Page
+      top={top}
+      head={look.money}
+      headStyle={styles.head}
+      headContent={
+        <View style={styles.headGap}>
+          <View style={styles.topLine}>
+            <Txt w="semi" s={18} l={24} c={ink} style={base.flex}>Last 7 days</Txt>
+            <Tap label={safe.limit ? `${rupees(safe.today)} left today. Safe to spend` : 'Set a monthly limit'} onPress={() => onPage('spend')} style={styles.safe}>
+              <Txt w="bold" c={ink}>{safe.limit ? `${rupees(safe.today)} left today` : 'Set a limit'}</Txt>
+              <ChevronRight size={18} color={ink} strokeWidth={2.4} />
+            </Tap>
+            <RoundButton label={adding ? 'Close' : 'Add cash spending'} onPress={() => setAdding(a => !a)}>
+              {adding ? <X size={22} color="#FFFFFF" /> : <Plus size={22} color="#FFFFFF" strokeWidth={2.4} />}
+            </RoundButton>
+          </View>
+          <View>
+            <Txt w="bold" s={62} l={64} c={ink} accessibilityRole="header" adjustsFontSizeToFit numberOfLines={1} style={styles.total}>{rupees(totalOf(data.week))}</Txt>
+            <Txt s={18} l={23} c={ink}>{versusLine(data)}</Txt>
+          </View>
+          <View style={styles.pick} accessibilityRole="tablist">
+            {(['By day', 'By type'] as const).map((name, i) => {
+              const on = byType === (i === 1);
+              return (
+                <Pressable key={name} accessibilityRole="tab" accessibilityState={{ selected: on }} onPress={() => setByType(i === 1)} style={[base.center, styles.pickItem, on && { backgroundColor: ink }]}>
+                  <Txt w="semi" s={17} c={on ? '#FFFFFF' : ink}>{name}</Txt>
+                </Pressable>
+              );
+            })}
+          </View>
+          {byType ? (
+            <View style={styles.types}>
+              {types.length ? types.map(t => (
+                <View key={t.name} accessible accessibilityLabel={`${t.name}: ${rupees(t.total)}`} style={styles.type}>
+                  <View style={styles.typeLine}>
+                    <Txt w="semi" c={ink}>{t.name}</Txt>
+                    <Txt w="semi" c={ink}>{rupees(t.total)}</Txt>
+                  </View>
+                  <View style={[styles.typeBar, { width: `${Math.max(2, Math.round((t.total / types[0].total) * 100))}%` }]} />
+                </View>
+              )) : <Txt s={18} l={24} c={ink}>Nothing to sort yet.</Txt>}
+            </View>
+          ) : (
+            <View style={styles.days}>
+              {data.week.map((d, i) => (
+                <Pressable key={d.day} accessibilityRole="button" accessibilityState={{ selected: i === sel }} accessibilityLabel={`${nameOf(i)}, ${rupees(d.total)}`} onPress={() => setPicked(i)} style={styles.dayCol}>
+                  <Txt w="bold" s={15} l={20} c={ink} numberOfLines={1} style={styles.dayTop}>{i === sel ? rupees(d.total) : ''}</Txt>
+                  <View style={[styles.dayBar, { height: Math.max(2, Math.round((d.total / most) * 96)), backgroundColor: i === sel ? look.tomato : ink }]} />
+                  <View style={styles.dayName}><Txt w={i === sel ? 'extra' : 'medium'} s={15} l={19} c={ink} style={styles.mid}>{i === last ? 'Today' : WEEK[new Date(d.day).getDay()]}</Txt></View>
+                </Pressable>
+              ))}
+            </View>
+          )}
+        </View>
+      }>
+      <View style={styles.body}>
+        <View>
+          {adding ? (
+            <View style={styles.adding}>
+              <View style={styles.addRow}>
+                <TextInput
+                  autoFocus
+                  accessibilityLabel="What did you spend?"
+                  placeholder="30 for tea"
+                  placeholderTextColor={look.quiet}
+                  value={draft}
+                  onChangeText={t => {
+                    setDraft(t);
+                    setWrong(false);
+                  }}
+                  onSubmitEditing={add}
+                  returnKeyType="done"
+                  selectionColor={look.tealDeep}
+                  style={styles.box}
+                />
+                <Pill text="Add" size={17} height={48} onPress={add} />
+              </View>
+              {wrong ? <Txt s={15} c={look.tomatoDeep}>Write the amount and what for, like “30 for tea”.</Txt> : null}
+            </View>
+          ) : null}
+          <View style={styles.dayHead}>
+            <Txt w="bold" s={20} l={26} accessibilityRole="header">{nameOf(sel)}</Txt>
+            <Txt w="bold" s={20} l={26}>{rupees(day.total)}</Txt>
+          </View>
+          {items.map(t => <Payment key={t.id} t={t} off={day.left.includes(t)} />)}
+          {items.length === 0 ? (
+            <Txt c={look.soft} l={22} style={styles.none}>
+              {data.access.sms ? (sel === last ? 'Nothing spent yet. Bank and UPI messages show up here by themselves.' : 'Nothing spent.') : 'Bank and UPI messages show up here by themselves, once Dex can read new SMS.'}
+            </Txt>
+          ) : null}
+          {!data.access.sms ? <Pill text="Turn it on" size={17} height={48} onPress={() => onPage('start')} style={styles.turnOn} /> : null}
+        </View>
+        {data.bills.length ? (
+          <View>
+            <Txt w="bold" s={20} l={26} accessibilityRole="header">Coming up</Txt>
+            {data.bills.slice(0, 5).map((b, i, all) => <BillRow key={b.id} bill={b} now={data.now} last={i === Math.min(all.length, 5) - 1} />)}
+          </View>
+        ) : null}
+      </View>
+    </Page>
+  );
+};
+
+/** One payment, with a way to leave it out of the count. */
+const Payment: React.FC<{ t: ParsedTransaction; off: boolean }> = ({ t, off }) => {
+  const line = off ? styles.struck : undefined;
+  return (
+    <View style={styles.payment}>
+      <Txt s={17} l={22} style={[base.flex, line]} numberOfLines={1}>{cap(t.merchant || 'Payment')}</Txt>
+      <Tap
+        label={off ? `Count ${t.merchant} again` : `${t.merchant} is not mine`}
+        onPress={async () => {
+          await (off ? ExpenseExclusions.include(t.id) : ExpenseExclusions.exclude(t.id));
+          DayStore.refresh();
+        }}
+        style={styles.flip}>
+        <Txt w="semi" s={15} c={look.quiet}>{off ? 'Count it' : 'Not mine'}</Txt>
+      </Tap>
+      <Txt w="bold" s={17} l={22} style={[styles.sum, line]}>{rupees(t.amount)}</Txt>
+    </View>
+  );
+};
+
+const BillRow: React.FC<{ bill: Bill; now: number; last: boolean }> = ({ bill, now, last }) => {
+  const title = reminderFor(bill);
+  const set = useReminders().find(r => !r.done && r.title === title);
+  const near = bill.dueDay <= midnight(now, 1);
+  const at = set ? new Date(set.dueAt) : null;
+  const when = at ? `Set for ${set!.dueAt < midnight(now, 1) ? '' : `${WEEK[at.getDay()]} `}${formatTime(set!.dueAt).replace(':00', '')}` : '';
+  useEffect(() => {
+    PlansStore.refresh();
+  }, []);
+  return (
+    <View style={[styles.bill, last && base.rowLast]}>
+      <View style={base.flex}>
+        <Txt w="semi" s={17} l={22}>{bill.name}{bill.amount ? `, ${rupees(bill.amount)}` : ''}</Txt>
+        <Txt s={15} l={19} c={near ? look.tomatoDeep : look.quiet}>{dueLabel(bill, now)}</Txt>
+      </View>
+      <Tap label="Paid" onPress={() => DayStore.tick(`bill_${bill.id}`, true)} style={styles.paid}><Txt w="semi" s={15} c={look.quiet}>Paid</Txt></Tap>
+      <Pill
+        text={set ? when : 'Remind me'}
+        label={set ? `Reminder ${when.toLowerCase()}. Remove it` : `Remind me about the ${bill.name}`}
+        size={16}
+        height={44}
+        bg={set ? '#B5F0E7' : look.sunMid}
+        color={ink}
+        onPress={() => {
+          if (set) PlansStore.remove(set.id);
+          else PlansStore.add({ title, dueAt: remindAt(bill, Date.now()) });
+        }}
+      />
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  head: { paddingBottom: 14 },
+  headGap: { gap: 12 },
+  topLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  safe: { height: 44, paddingLeft: 18, paddingRight: 12, borderRadius: 22, backgroundColor: '#FFFFFF', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  total: { letterSpacing: -1 },
+  pick: { flexDirection: 'row', padding: 3, borderRadius: 25, backgroundColor: '#FFFFFF' },
+  pickItem: { flex: 1, height: 44, borderRadius: 22 },
+  types: { height: 148, justifyContent: 'space-evenly' },
+  type: { gap: 4 },
+  typeLine: { flexDirection: 'row', justifyContent: 'space-between' },
+  typeBar: { height: 9, borderTopRightRadius: 4, borderBottomRightRadius: 4, backgroundColor: ink },
+  days: { height: 148, flexDirection: 'row' },
+  dayCol: { flex: 1, alignItems: 'center', justifyContent: 'flex-end' },
+  dayTop: { marginHorizontal: -16 },
+  dayBar: { width: 24, borderTopLeftRadius: 4, borderTopRightRadius: 4 },
+  dayName: { alignSelf: 'stretch', borderTopWidth: 1, borderTopColor: ink, paddingTop: 5 },
+  mid: { textAlign: 'center' },
+  body: { flexGrow: 1, justifyContent: 'space-between', gap: 24, paddingTop: 14 },
+  adding: { gap: 6, paddingBottom: 12 },
+  addRow: { flexDirection: 'row', gap: 8 },
+  box: { flex: 1, height: 48, paddingHorizontal: 16, paddingVertical: 0, borderWidth: 2, borderColor: ink, borderRadius: 24, color: look.text, fontFamily: face.regular, fontSize: 17, includeFontPadding: false },
+  dayHead: { flexDirection: 'row', justifyContent: 'space-between' },
+  payment: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 46, borderBottomWidth: 1, borderBottomColor: look.line },
+  flip: { height: 44, paddingHorizontal: 10, justifyContent: 'center' },
+  sum: { minWidth: 48, textAlign: 'right' },
+  struck: { textDecorationLine: 'line-through', color: look.quiet },
+  none: { marginTop: 8 },
+  turnOn: { alignSelf: 'flex-start', marginTop: 14, paddingHorizontal: 24 },
+  bill: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 58, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: look.line },
+  paid: { height: 44, paddingHorizontal: 12, justifyContent: 'center' },
+});

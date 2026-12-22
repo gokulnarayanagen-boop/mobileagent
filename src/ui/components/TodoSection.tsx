@@ -3,7 +3,7 @@
  * the phone, and the list under it can be ticked, edited and removed.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Bell, Check, Lock, Mic, Plus, Square, X } from 'lucide-react-native';
 import { VoiceIO } from '../../native/NativeBridges';
 import { noteLlm } from '../../plans/noteLlm';
@@ -19,6 +19,7 @@ import {
 } from '../../voice/VoiceService';
 import { colors, tints } from '../theme';
 import { SmallButton } from './Sheet';
+import { Text, TextInput } from '../Text';
 
 type NotePhase = 'idle' | 'starting' | 'listening' | 'transcribing' | 'sorting';
 
@@ -519,7 +520,7 @@ const styles = StyleSheet.create({
     height: 22,
     borderRadius: 7,
     borderWidth: 2,
-    borderColor: 'rgba(148, 163, 184, 0.45)',
+    borderColor: 'rgba(166, 217, 209, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },

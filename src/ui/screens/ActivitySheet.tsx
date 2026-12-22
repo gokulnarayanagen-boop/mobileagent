@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, TouchableOpacity, View } from 'react-native';
 import {
   Bell,
   MessageSquare,
@@ -15,6 +15,7 @@ import { PlansStore } from '../../plans/PlansStore';
 import type { ActivityCategory, ActivityEntry } from '../../types/ui';
 import { colors, tints, type TintName } from '../theme';
 import { BottomSheet, Section, SmallButton } from '../components/Sheet';
+import { Text } from '../Text';
 
 type Filter = 'all' | ActivityCategory;
 
@@ -37,7 +38,7 @@ const LOOK: Record<ActivityCategory, { icon: typeof Bell; tint: TintName }> = {
 
 const STATUS = {
   approved: { label: 'You approved', bg: 'rgba(45, 212, 191, 0.14)', fg: '#5EEAD4' },
-  automatic: { label: 'Automatic', bg: 'rgba(148, 163, 184, 0.12)', fg: '#A9B6C0' },
+  automatic: { label: 'Automatic', bg: 'rgba(166, 217, 209, 0.12)', fg: '#A6D9D1' },
   stopped: { label: 'You stopped it', bg: 'rgba(251, 191, 36, 0.14)', fg: '#FCD34D' },
   failed: { label: 'Failed', bg: 'rgba(251, 113, 133, 0.14)', fg: '#FDA4AF' },
 } as const;
@@ -167,7 +168,7 @@ export const ActivitySheet: React.FC<ActivitySheetProps> = ({ visible, onClose }
               const look = LOOK[it.category] ?? LOOK.apps;
               const Icon = look.icon;
               const status = it.undone
-                ? { label: 'Undone', bg: 'rgba(148, 163, 184, 0.12)', fg: '#A9B6C0' }
+                ? { label: 'Undone', bg: 'rgba(166, 217, 209, 0.12)', fg: '#A6D9D1' }
                 : STATUS[it.outcome];
               return (
                 <View key={it.id} style={[styles.item, i > 0 && styles.itemDivider]}>

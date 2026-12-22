@@ -4,6 +4,7 @@
  * straight from the phone's calendar.
  */
 import { useSyncExternalStore } from 'react';
+import { noteKind } from '../day/noteKind';
 import { DeviceAgent } from '../native/DeviceAgent';
 import { PlansNativeApi } from '../native/NativeBridges';
 import type { CalendarEventItem, ReminderItem } from '../types/ui';
@@ -154,7 +155,8 @@ export async function buildAgenda(
   const calendarConnected = await hasCalendarAccess();
   const events = calendarConnected ? await getCalendarEvents(start, end) : [];
   await PlansStore.refresh();
-  const rems = PlansStore.all().filter(r => r.dueAt >= start && r.dueAt < end);
+  // Dex's own morning and evening notes are not the user's plans.
+  const rems = PlansStore.all().filter(r => r.dueAt >= start && r.dueAt < end && !noteKind(r.prompt));
   const items: AgendaItem[] = [
     ...events.map(e => ({
       id: e.id,

@@ -1,0 +1,148 @@
+/** The first minutes: what Dex may read, one permission at a time, and any of them can wait. */
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, StyleSheet, View } from 'react-native';
+import { Check } from 'lucide-react-native';
+import { dateName } from '../../day/bills';
+import { DayStore, type Day } from '../../day/DayStore';
+import { midnight } from '../../day/spending';
+import { DayNative } from '../../native/DayNative';
+import { DeviceAgent, type NativePermissionStatus } from '../../native/DeviceAgent';
+import { day as look, ink } from './look';
+import { Orb, Page, Pill, styles as base, Tap, Title, Txt } from './parts';
+
+type Step = 'sms' | 'chats' | 'shots' | 'note';
+
+const STEPS: Array<{ id: Step; name: string; what: string; button: string; help: string }> = [
+  { id: 'sms', name: 'SMS', what: 'For bills, spending and OTPs', button: 'Allow SMS', help: 'Android asks for messages and contacts. Tap Allow.' },
+  { id: 'chats', name: 'WhatsApp and Telegram', what: 'So nobody is left waiting', button: 'Allow WhatsApp and Telegram', help: 'Android opens a list. Turn on Dex in it, then come back.' },
+  { id: 'shots', name: 'Screenshots', what: 'So you can find things later', button: 'Allow screenshots', help: 'Choose Allow all. Dex keeps only the words in them.' },
+  { id: 'note', name: 'A note at 7:30', what: 'Your day in one sentence', button: 'Allow the morning note', help: 'You can change the time later, in You.' },
+];
+
+const has = (s: NativePermissionStatus | null, id: Step): boolean =>
+  !!s && (id === 'sms' ? s.smsRead : id === 'chats' ? s.notificationListener : id === 'shots' ? !!s.photos : s.postNotifications);
+
+interface StartProps {
+  data: Day;
+  top: number;
+  bottom: number;
+  /** The morning note was allowed here. */
+  onMorning: () => void;
+  onDone: () => void;
+}
+
+export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning, onDone }) => {
+  const [status, setStatus] = useState<NativePermissionStatus | null>(null);
+  const [later, setLater] = useState<Step[]>([]);
+  const [tried, setTried] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const check = useCallback(async () => {
+    const s = await DeviceAgent.getPermissionStatus().catch(() => null);
+    setStatus(s);
+    return s;
+  }, []);
+  useEffect(() => {
+    check();
+    const sub = AppState.addEventListener('change', s => {
+      if (s === 'active') check().then(() => DayStore.refresh());
+    });
+    return () => sub.remove();
+  }, [check]);
+
+  const next = STEPS.find(s => !has(status, s.id) && !later.includes(s.id));
+  const done = !!status && !next;
+  const any = has(status, 'sms') || has(status, 'chats') || has(status, 'shots');
+  const today = !data.since || midnight(data.since) === midnight(data.now);
+
+  const allow = async (id: Step) => {
+    if (id === 'chats') {
+      await DeviceAgent.openSystemSetting('notification_listener').catch(() => undefined);
+      // The hint about "Restricted setting" is for those who come back without it.
+      setTimeout(() => setTried(true), 1500);
+      return;
+    }
+    setBusy(true);
+    const began = Date.now();
+    const s = await DeviceAgent.requestRuntimePermissions([id === 'sms' ? 'sms_contacts' : id === 'shots' ? 'photos' : 'notifications']).catch(() => null);
+    setBusy(false);
+    if (s) setStatus(s);
+    if (has(s, id)) {
+      if (id === 'shots') DayNative.readScreenshots(4).catch(() => undefined);
+      if (id === 'note') onMorning();
+      DayStore.refresh();
+    } else if (Date.now() - began < 350) {
+      // Refused too often before: Android shows nothing, only Settings can change it.
+      DeviceAgent.openSystemSetting('app_details').catch(() => undefined);
+    }
+  };
+
+  return (
+    <Page
+      top={top + 24}
+      bottom={bottom + 26}
+      head={look.today}
+      headStyle={styles.head}
+      behindHead={<View pointerEvents="none" style={styles.circle} />}
+      headContent={
+        <View style={styles.headGap}>
+          <Orb />
+          <Title size={44}>
+            {done
+              ? any ? 'Done. Dex is reading from now on.' : 'Okay. Dex will not read anything.'
+              : today ? 'Hi. Dex reads your messages from today on.' : `Hi. Dex reads messages from ${dateName(midnight(data.since), false)} on.`}
+          </Title>
+          <Txt s={19} l={25} c={ink} style={styles.sub}>
+            {done ? (any ? 'It starts with the next message you get.' : 'You can turn it on in You, any time.') : `Nothing ${today ? 'older' : 'from before you installed it'}. It stays on this phone.`}
+          </Txt>
+        </View>
+      }>
+      <View style={styles.rows}>
+        {STEPS.map(s => {
+          const on = has(status, s.id);
+          return (
+            <View key={s.id} accessible accessibilityLabel={`${s.name}: ${on ? 'on' : 'off'}`} style={styles.row}>
+              <View style={base.flex}>
+                <Txt w="bold" s={20} l={25}>{s.name}</Txt>
+                <Txt c={look.soft}>{on ? 'On' : later.includes(s.id) ? 'Not now' : s.what}</Txt>
+              </View>
+              <View style={[base.center, styles.ring, on && styles.ringOn]}>{on ? <Check size={18} color="#FFFFFF" strokeWidth={3.2} /> : null}</View>
+            </View>
+          );
+        })}
+      </View>
+      {next?.id === 'chats' && tried ? (
+        <Tap label="Open App info" onPress={() => DeviceAgent.openSystemSetting('app_details').catch(() => undefined)} style={styles.hint}>
+          <Txt>
+            <Txt w="bold">It says “Restricted setting”? </Txt>
+            Open App info, tap the three dots on top, then Allow restricted settings. After that, try again.
+          </Txt>
+          <Txt w="bold" c={look.tealInk} style={styles.hintGo}>Open App info</Txt>
+        </Tap>
+      ) : null}
+      <View style={styles.foot}>
+        <Txt c={look.soft} style={styles.mid}>{done ? 'You can change all of it in You.' : next?.help ?? ''}</Txt>
+        {next ? <Pill text={next.button} size={20} height={60} disabled={busy} onPress={() => allow(next.id)} /> : <Pill text="See my day" size={20} height={60} disabled={!status} onPress={onDone} />}
+        {next ? (
+          <Tap label={`Not now: ${next.name}`} onPress={() => setLater(l => [...l, next.id])} style={styles.not}><Txt w="bold" s={17} c={look.tealInk}>Not now</Txt></Tap>
+        ) : null}
+      </View>
+    </Page>
+  );
+};
+
+const styles = StyleSheet.create({
+  head: { paddingBottom: 26 },
+  circle: { position: 'absolute', right: -44, bottom: -112, width: 232, height: 232, borderRadius: 116, backgroundColor: look.money },
+  headGap: { gap: 14 },
+  sub: { maxWidth: 230 },
+  rows: { paddingTop: 8 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 68, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: look.line },
+  ring: { width: 34, height: 34, borderRadius: 17, borderWidth: 2, borderColor: look.ring },
+  ringOn: { borderColor: look.tealDeep, backgroundColor: look.tealDeep },
+  hint: { marginTop: 14, padding: 16, borderRadius: 18, backgroundColor: look.sunWash, gap: 6 },
+  hintGo: { minHeight: 24 },
+  foot: { marginTop: 'auto', paddingTop: 18, gap: 12 },
+  mid: { textAlign: 'center' },
+  not: { alignSelf: 'center', minHeight: 44, paddingHorizontal: 20, justifyContent: 'center' },
+});

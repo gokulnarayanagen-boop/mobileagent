@@ -1,7 +1,8 @@
 import React, { useId } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Defs, LinearGradient, Stop } from 'react-native-svg';
 import { colors, palette, typography } from '../theme';
+import { Text } from '../Text';
 
 interface RadialGaugeProps {
   value: number; // 0..100
@@ -41,7 +42,7 @@ export const RadialGauge: React.FC<RadialGaugeProps> = ({
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            stroke="rgba(148, 163, 184, 0.12)"
+            stroke="rgba(166, 217, 209, 0.12)"
             strokeWidth={strokeWidth}
             fill="none"
           />

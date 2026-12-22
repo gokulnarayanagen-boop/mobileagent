@@ -36,6 +36,7 @@ function makeDeviceMock(
 ): typeof DeviceAgent {
   return {
     isAvailable: jest.fn(() => true),
+    readingSince: jest.fn(async () => 0),
     getPermissionStatus: jest.fn(async () => ({
       smsRead: true,
       smsSend: true,

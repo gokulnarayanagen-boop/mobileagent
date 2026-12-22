@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { Linking, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Check, Globe, KeyRound, ShieldCheck } from 'lucide-react-native';
 import type { WebSearchProvider, WebSearchSettings as Settings } from '../../types/ui';
 import { colors, tints } from '../theme';
 import { SegmentedControl } from './Sheet';
 import { ToggleSwitch } from './ToggleSwitch';
+import { Text, TextInput } from '../Text';
 
 interface Props {
   settings: Settings;

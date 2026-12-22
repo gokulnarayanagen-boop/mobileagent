@@ -1,8 +1,9 @@
 import React from 'react';
-import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Globe } from 'lucide-react-native';
 import { colors } from '../theme';
 import type { SourceLink } from '../../types/ui';
+import { Text } from '../Text';
 
 /** Numbered chips for the web pages a reply used; tap to open in the browser. */
 export const SourcesRow: React.FC<{ sources: SourceLink[] }> = ({ sources }) => (

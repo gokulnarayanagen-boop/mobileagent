@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -39,6 +37,7 @@ import { TodoSection, useDayNote } from '../components/TodoSection';
 import { startListening, type ListenSession } from '../../voice/VoiceService';
 import { colors, tints } from '../theme';
 import { BottomSheet, SegmentedControl, SmallButton } from '../components/Sheet';
+import { Text, TextInput } from '../Text';
 
 type Tab = 'today' | 'tomorrow' | 'upcoming';
 
@@ -641,7 +640,7 @@ const styles = StyleSheet.create({
     height: 22,
     borderRadius: 7,
     borderWidth: 2,
-    borderColor: 'rgba(148, 163, 184, 0.45)',
+    borderColor: 'rgba(166, 217, 209, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },

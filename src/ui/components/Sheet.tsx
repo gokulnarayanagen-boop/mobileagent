@@ -14,7 +14,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   type StyleProp,
@@ -23,6 +22,7 @@ import {
 import { ChevronRight, type LucideIcon, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radii, shadows, tints, type TintName } from '../theme';
+import { Text } from '../Text';
 
 interface BottomSheetProps {
   visible: boolean;
@@ -385,7 +385,7 @@ export const StatusPill: React.FC<{
       ? { bg: colors.statusDangerSoft, fg: colors.statusDanger }
       : tone === 'accent'
       ? { bg: colors.accentSoft, fg: colors.accentBright }
-      : { bg: 'rgba(148, 163, 184, 0.12)', fg: colors.textSecondary };
+      : { bg: 'rgba(166, 217, 209, 0.12)', fg: colors.textSecondary };
   return (
     <View style={[styles.pill, { backgroundColor: look.bg }]}>
       {Icon ? <Icon size={12} color={look.fg} strokeWidth={2.5} /> : null}

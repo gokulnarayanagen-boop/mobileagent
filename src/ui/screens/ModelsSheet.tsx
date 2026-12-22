@@ -3,8 +3,6 @@ import {
   Alert,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -35,6 +33,7 @@ import {
 } from '../components/Sheet';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { colors, tints } from '../theme';
+import { Text, TextInput } from '../Text';
 
 interface ModelsSheetProps {
   visible: boolean;
@@ -117,7 +116,7 @@ const Ring: React.FC<{ free: number; color: string }> = ({ free, color }) => {
         cx={size / 2}
         cy={size / 2}
         r={r}
-        stroke="rgba(148, 163, 184, 0.14)"
+        stroke="rgba(166, 217, 209, 0.14)"
         strokeWidth={stroke}
         fill="none"
       />

@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { LucideIcon } from 'lucide-react-native';
-import { tints, type TintName } from '../theme';
+import { cardTints, tints, type TintName } from '../theme';
 
 interface IconChipProps {
   icon: LucideIcon;
@@ -9,6 +9,8 @@ interface IconChipProps {
   size?: number;
   iconSize?: number;
   style?: StyleProp<ViewStyle>;
+  /** On a white card in the chat. */
+  onCard?: boolean;
 }
 
 /** A soft, color-tinted rounded square holding an icon. */
@@ -18,8 +20,9 @@ export const IconChip: React.FC<IconChipProps> = ({
   size = 34,
   iconSize,
   style,
+  onCard,
 }) => {
-  const t = tints[tint];
+  const t = (onCard ? cardTints : tints)[tint];
   return (
     <View
       style={[

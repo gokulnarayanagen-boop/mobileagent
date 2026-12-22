@@ -4,6 +4,8 @@
  * if one is already loaded, otherwise Basic mode.
  */
 import { runAgentTurn } from '../agent/AgentOrchestrator';
+import { sendNote } from '../day/note';
+import { noteKind } from '../day/noteKind';
 import { PlansNativeApi } from '../native/NativeBridges';
 import { PlansStore } from './PlansStore';
 import { runScheduledTask, type TaskRunData } from './ScheduledTasks';
@@ -36,6 +38,12 @@ export const DEFAULT_AGENT_CTX = {
 
 export async function scheduledTaskHeadless(data: TaskRunData): Promise<void> {
   try {
+    // The morning and evening notes need no model and no chat.
+    const note = noteKind(data.prompt);
+    if (note) {
+      await sendNote(note);
+      return;
+    }
     await runScheduledTask(data, {
       runAgentTurn: (prompt, history, ctx, token, callbacks) =>
         runAgentTurn(prompt, history, ctx, token, callbacks),

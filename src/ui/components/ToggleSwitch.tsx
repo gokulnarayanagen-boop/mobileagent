@@ -1,12 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, Pressable, StyleSheet } from 'react-native';
-import { colors } from '../theme';
+import { card, colors } from '../theme';
 
 interface ToggleSwitchProps {
   value: boolean;
   onValueChange: (next: boolean) => void;
   disabled?: boolean;
   accessibilityLabel?: string;
+  /** On a white card in the chat. */
+  onCard?: boolean;
 }
 
 export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
@@ -14,6 +16,7 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
   onValueChange,
   disabled = false,
   accessibilityLabel,
+  onCard = false,
 }) => {
   const anim = useRef(new Animated.Value(value ? 1 : 0)).current;
 
@@ -33,17 +36,17 @@ export const ToggleSwitch: React.FC<ToggleSwitchProps> = ({
 
   const trackBg = anim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['#243039', colors.accent],
+    outputRange: onCard ? [card.textDim, card.accent] : [colors.track, colors.accent],
   });
 
   const trackBorder = anim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['#243039', colors.accent],
+    outputRange: onCard ? [card.textDim, card.accent] : [colors.track, colors.accent],
   });
 
   const thumbBg = anim.interpolate({
     inputRange: [0, 1],
-    outputRange: ['#A9B6C0', '#FFFFFF'],
+    outputRange: [onCard ? '#FFFFFF' : colors.textMuted, '#FFFFFF'],
   });
 
   return (

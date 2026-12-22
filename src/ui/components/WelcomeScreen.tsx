@@ -5,8 +5,6 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -15,6 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DexMesh } from '../../mesh/DexMesh';
 import { colors } from '../theme';
 import { BreathingMark } from './BreathingMark';
+import { Text, TextInput } from '../Text';
 
 interface WelcomeScreenProps {
   visible: boolean;

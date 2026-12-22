@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Check, CircleDot, Home, Lightbulb, ScanEye, Share2, Sparkles, Type } from 'lucide-react-native';
 import { AppLaunch } from '../../native/NativeBridges';
 import { DeviceAgent } from '../../native/DeviceAgent';
@@ -14,6 +14,7 @@ import {
   SmallButton,
   StatusPill,
 } from '../components/Sheet';
+import { Text } from '../Text';
 
 interface ShortcutsSheetProps {
   visible: boolean;

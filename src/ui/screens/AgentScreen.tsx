@@ -11,8 +11,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -20,28 +18,18 @@ import {
   ArrowDown,
   ArrowUp,
   AudioLines,
-  BatteryCharging,
-  Bell,
   Brain,
-  CalendarClock,
   Check,
-  ChevronDown,
-  ChevronRight,
-  Clock,
   Copy,
   CornerDownRight,
   type LucideIcon,
   Ghost,
   Globe,
-  ListTodo,
-  Menu,
-  MessageSquareText,
+  History,
   Pencil,
   Mic,
   Plus,
   RotateCcw,
-  ScanEye,
-  SlidersHorizontal,
   Sparkles,
   Square,
   SquarePen,
@@ -75,7 +63,6 @@ import type {
   ChatMessage,
   ChatSession,
   PersonalizeTab,
-  ProactiveSummary,
   ResponseStyleId,
   RuntimeConfig,
   SourceLink,
@@ -113,54 +100,40 @@ import { Files, isCancel, type PickedFile } from '../../native/Files';
 import { cloudModelLabel, DEFAULT_CLOUD } from '../../cloud/CloudEngine';
 import { StepTimelinePill, stepLabel } from '../components/StepTimelinePill';
 import { VoiceOverlay } from '../components/VoiceOverlay';
-import {
-  accentFill,
-  colors,
-  shadows,
-  spacing,
-  tints,
-  type TintName,
-  typography,
-} from '../theme';
+import { face, ink } from '../day/look';
+import { colors, shadows, spacing, tints } from '../theme';
+import { Text, TextInput } from '../Text';
 
-const PROACTIVE_LOOK: Record<
-  NonNullable<ProactiveSummary['kind']>,
-  { icon: LucideIcon; tint: TintName; dot: string }
-> = {
-  ready: { icon: Sparkles, tint: 'teal', dot: colors.accent },
-  messages: { icon: Bell, tint: 'pink', dot: colors.statusLive },
-  device: { icon: BatteryCharging, tint: 'green', dot: colors.statusLive },
-  plans: { icon: CalendarClock, tint: 'amber', dot: colors.statusWarn },
-};
-
-/** One light row of suggestions above the composer on the home screen. */
-const SUGGESTIONS: Array<{
-  label: string;
-  prompt?: string;
-  sheet?: ActiveSheet;
-  icon: LucideIcon;
-  tint: TintName;
-}> = [
-  { label: 'Catch me up', prompt: 'Summarize my unread messages', icon: MessageSquareText, tint: 'green' },
-  { label: 'Read my screen', prompt: 'Summarize what is on my screen', icon: ScanEye, tint: 'blue' },
-  { label: 'Remind me', sheet: 'plans', icon: Bell, tint: 'amber' },
-  { label: 'Phone controls', prompt: 'Check battery and device controls', icon: SlidersHorizontal, tint: 'violet' },
-  { label: '15-min timer', prompt: 'Set a 15 minute timer', icon: Clock, tint: 'pink' },
+/** One light row above the box while the chat is empty. */
+const SUGGESTIONS: Array<{ label: string; prompt: string }> = [
+  { label: 'My OTP', prompt: 'What is my latest OTP?' },
+  { label: 'Brief me', prompt: 'Brief me' },
+  { label: 'Torch on', prompt: 'Turn on the torch' },
+  { label: '15 minute timer', prompt: 'Set a 15 minute timer' },
+  { label: 'Phone controls', prompt: 'Check battery and device controls' },
 ];
+
+/** Answers are read, not skimmed: large, and a little softer than the question. */
+const ANSWER = { fontSize: 19, lineHeight: 27, color: '#D8F1EC' } as const;
+/** Longer questions are set smaller, so the answer stays on the screen. */
+const LONG_QUESTION = 90;
 
 interface AgentScreenProps {
   session: ChatSession;
   preferences: UserPreferences;
   runtimeConfig: RuntimeConfig;
   toolPolicies: ToolPolicyItem[];
-  proactiveSummary: ProactiveSummary;
   loadedModelName: string | null;
   /** The model being loaded now, 0–1. */
   modelLoading?: { name: string; progress: number } | null;
-  /** To-dos and reminders still open today. */
-  plansLeftToday?: number;
   bottomInset: number;
   isTablet?: boolean;
+  /** Goes up each time the middle button is held: start listening. */
+  talkNow?: number;
+  /** Back to the day. */
+  onCloseChat?: () => void;
+  /** Search what the phone has seen. */
+  onOpenMemory?: () => void;
   onUpdateSession: (
     sessionId: string,
     updater: (prev: ChatSession) => ChatSession,
@@ -172,48 +145,13 @@ interface AgentScreenProps {
   onOpenGallery: () => void;
   onSelectStyle: (style: ResponseStyleId) => void;
   onSelectRoutine: (routineId: string) => void;
-  onOpenSheet?: (sheet: ActiveSheet, opts?: { add?: boolean }) => void;
+  onOpenSheet?: (sheet: ActiveSheet) => void;
   /** Start a temporary chat (not saved, no memory). */
   onNewTemporaryChat?: () => void;
   voiceSettings: VoiceSettings;
   /** A prompt handed over from the assist panel, a notification, etc. */
   pendingPrompt?: { id: string; text: string; sharedFile?: PickedFile } | null;
   onPendingPromptConsumed?: () => void;
-}
-
-function getDateEyebrow(): string {
-  const now = new Date();
-  const days = [
-    'SUNDAY',
-    'MONDAY',
-    'TUESDAY',
-    'WEDNESDAY',
-    'THURSDAY',
-    'FRIDAY',
-    'SATURDAY',
-  ];
-  const months = [
-    'JANUARY',
-    'FEBRUARY',
-    'MARCH',
-    'APRIL',
-    'MAY',
-    'JUNE',
-    'JULY',
-    'AUGUST',
-    'SEPTEMBER',
-    'OCTOBER',
-    'NOVEMBER',
-    'DECEMBER',
-  ];
-  return `${days[now.getDay()]}, ${now.getDate()} ${months[now.getMonth()]}`;
-}
-
-function getTimeGreeting(): string {
-  const hr = new Date().getHours();
-  if (hr < 12) return 'Good morning';
-  if (hr < 17) return 'Good afternoon';
-  return 'Good evening';
 }
 
 /** A tool switched on for the next message, shown above the composer. */
@@ -261,6 +199,7 @@ const AssistantBody: React.FC<{
           text={streaming ? parts.answer : readableReply(parts.answer)}
           streaming={streaming && thinkingDone}
           sources={sources}
+          baseStyle={ANSWER}
         />
       ) : null}
     </>
@@ -277,12 +216,13 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   preferences,
   runtimeConfig,
   toolPolicies,
-  proactiveSummary,
   loadedModelName,
   modelLoading = null,
-  plansLeftToday = 0,
   bottomInset,
   isTablet = false,
+  talkNow = 0,
+  onCloseChat,
+  onOpenMemory,
   onUpdateSession,
   onOpenDrawer,
   onNewChat,
@@ -331,7 +271,6 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [openThinkingId, setOpenThinkingId] = useState<string | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const [inputFocused, setInputFocused] = useState(false);
 
   const [voiceTurnId, setVoiceTurnId] = useState<string | null>(null);
   const speakStopRef = useRef<(() => void) | null>(null);
@@ -901,7 +840,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       switch (name) {
         case 'open_sheet': {
           const sheet = String(context.sheet ?? 'plans') as ActiveSheet;
-          onOpenSheet?.(sheet, { add: Boolean(context.add) });
+          onOpenSheet?.(sheet);
           return true;
         }
         case 'connect_calendar': {
@@ -1258,18 +1197,15 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
 
   const hasSendText = inputText.trim().length > 0;
   const isEmpty = session.messages.length === 0;
-  const displayName = preferences.displayName.trim() || 'there';
   const loadingPct =
     modelLoading && modelLoading.progress > 0
       ? ` ${Math.min(99, Math.round(modelLoading.progress * 100))}%`
       : '…';
-  const modelName = modelLoading?.name ?? loadedModelName ?? 'Basic mode';
   const modelLabel = modelLoading
     ? `Loading ${modelLoading.name}${loadingPct}`
     : loadedModelName
     ? `${loadedModelName} · on-device`
     : 'Basic mode · no AI model';
-  const proactiveLook = PROACTIVE_LOOK[proactiveSummary.kind ?? 'ready'];
   const lastAssistantIdx = session.messages.reduce(
     (acc, m, i) => (m.role === 'assistant' ? i : acc),
     -1,
@@ -1337,14 +1273,24 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         })
       : null;
 
-  const GlanceIcon = proactiveLook.icon;
-  const runGlance = () => {
-    if (proactiveSummary.kind === 'plans' && onOpenSheet) {
-      onOpenSheet('plans');
-    } else {
-      executePrompt(proactiveSummary.actionPrompt);
-    }
+  const openVoice = () => {
+    speakStopRef.current?.();
+    speakStopRef.current = null;
+    setSpeakingMsgId(null);
+    setIsDictating(false);
+    setVoiceTurnId(null);
+    setVoiceOpen(true);
+    readChatEarly();
   };
+  const openVoiceRef = useRef(openVoice);
+  openVoiceRef.current = openVoice;
+  useEffect(() => {
+    if (talkNow) openVoiceRef.current();
+  }, [talkNow]);
+
+  const canSend = !isBusy && !readingLabel;
+  const toSend = hasSendText || pendingAtts.length > 0;
+  const heardNothing = dictStatus === 'transcribing' || (dictStatus === 'error' && !dictatedText.trim());
 
   return (
     <KeyboardAvoidingView
@@ -1352,102 +1298,34 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
       {/* Top bar */}
       <View style={styles.topBar}>
-        {!isTablet ? (
-          <TouchableOpacity
-            accessibilityLabel="Open chat history and menu"
-            activeOpacity={0.78}
-            style={styles.iconBtn}
-            onPress={onOpenDrawer}>
-            <Menu size={20} color={colors.textPrimary} />
+        {onCloseChat ? (
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close the chat" activeOpacity={0.7} style={styles.closeBtn} onPress={onCloseChat}>
+            <X size={26} color="#FFFFFF" strokeWidth={2.2} />
           </TouchableOpacity>
         ) : null}
-
-        {isEmpty ? (
-          <View style={styles.topCenter}>
-            <TouchableOpacity
-              accessibilityLabel={`AI model: ${modelLabel}. ${
-                loadedModelName || modelLoading ? 'Change model' : 'Load an AI model'
-              }`}
-              activeOpacity={0.78}
-              style={styles.modelPill}
-              onPress={onOpenModels}>
-              <View
-                style={[
-                  styles.liveDot,
-                  !loadedModelName && styles.nativeDot,
-                  !!modelLoading && styles.loadingDot,
-                ]}
-              />
-              <Text style={styles.modelPillText} numberOfLines={1}>
-                {modelName}
-              </Text>
-              <View style={styles.modelPillDivider} />
-              <Text style={styles.modelPillHint} numberOfLines={1}>
-                {modelLoading ? `Loading${loadingPct}` : loadedModelName ? 'On-device' : 'Load AI'}
-              </Text>
-              <ChevronDown size={14} color={colors.textMuted} />
-            </TouchableOpacity>
-          </View>
+        <View style={styles.flexOne} />
+        {onOpenMemory ? (
+          <TouchableOpacity accessibilityRole="button" activeOpacity={0.78} style={styles.topPill} onPress={onOpenMemory}>
+            <Text style={styles.topPillText}>Memory</Text>
+          </TouchableOpacity>
+        ) : null}
+        {isTablet ? null : isEmpty && !session.temporary ? (
+          <TouchableOpacity accessibilityRole="button" activeOpacity={0.78} style={styles.topPill} onPress={onOpenDrawer}>
+            <Text style={styles.topPillText}>Earlier chats</Text>
+          </TouchableOpacity>
         ) : (
-          <TouchableOpacity
-            accessibilityLabel={`${session.title}. ${modelLabel}. Change model`}
-            activeOpacity={0.78}
-            style={styles.threadHeaderCenter}
-            onPress={onOpenModels}>
-            <Text style={styles.threadHeaderTitle} numberOfLines={1}>
-              {session.title}
-            </Text>
-            <View style={styles.threadHeaderSubRow}>
-              <View
-                style={[
-                  styles.liveDot,
-                  !loadedModelName && styles.nativeDot,
-                  !!modelLoading && styles.loadingDot,
-                ]}
-              />
-              <Text style={styles.threadHeaderSub} numberOfLines={1}>
-                {modelLabel}
-              </Text>
-              <ChevronDown size={12} color={colors.textMuted} />
-            </View>
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Earlier chats" activeOpacity={0.78} style={styles.iconBtn} onPress={onOpenDrawer}>
+            <History size={20} color="#FFFFFF" />
           </TouchableOpacity>
         )}
-
-        {onOpenSheet ? (
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={
-              plansLeftToday ? `Plans, ${plansLeftToday} left today` : 'Plans and to-dos'
-            }
-            activeOpacity={0.78}
-            style={styles.iconBtn}
-            onPress={() => onOpenSheet('plans')}>
-            <ListTodo size={19} color={colors.textPrimary} />
-            {plansLeftToday ? (
-              <View style={styles.plansBadge}>
-                <Text style={styles.plansBadgeText}>
-                  {plansLeftToday > 9 ? '9+' : plansLeftToday}
-                </Text>
-              </View>
-            ) : null}
-          </TouchableOpacity>
-        ) : null}
-
         {isBusy ? (
-          <TouchableOpacity
-            accessibilityLabel="Stop response"
-            activeOpacity={0.8}
-            style={styles.stopPill}
-            onPress={stopGeneration}>
-            <Square
-              size={10}
-              color={colors.statusDanger}
-              fill={colors.statusDanger}
-            />
+          <TouchableOpacity accessibilityRole="button" accessibilityLabel="Stop response" activeOpacity={0.8} style={styles.stopPill} onPress={stopGeneration}>
+            <Square size={12} color={ink} fill={ink} />
             <Text style={styles.stopText}>Stop</Text>
           </TouchableOpacity>
-        ) : isEmpty && !session.temporary && onOpenSheet ? null : ( // already a new chat
+        ) : isEmpty && !session.temporary ? null : ( // already a new chat
           <TouchableOpacity
+            accessibilityRole="button"
             accessibilityLabel="New chat"
             activeOpacity={0.78}
             style={styles.iconBtn}
@@ -1455,7 +1333,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               stopGeneration();
               onNewChat();
             }}>
-            <SquarePen size={18} color={colors.textPrimary} />
+            <SquarePen size={20} color="#FFFFFF" />
           </TouchableOpacity>
         )}
       </View>
@@ -1467,7 +1345,6 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         contentContainerStyle={[
           styles.scrollContent,
           isTablet && styles.tabletColumn,
-          isEmpty && styles.scrollContentEmpty,
         ]}
         keyboardShouldPersistTaps="handled"
         onScroll={handleScroll}
@@ -1478,43 +1355,16 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         scrollEventThrottle={16}
         showsVerticalScrollIndicator={false}>
         {isEmpty ? (
-          <View style={styles.heroWrap}>
-            <BreathingMark state={markState} size={104} />
-            <View style={styles.greetingBlock}>
-              <Text style={styles.dateEyebrow}>{getDateEyebrow()}</Text>
-              <Text style={styles.greetingText}>
-                {getTimeGreeting()},{' '}
-                <Text style={styles.greetingName}>{displayName}</Text>
-              </Text>
-            </View>
-            {session.temporary ? (
-              <View style={styles.tempCard} accessibilityRole="summary">
-                <Ghost size={18} color={tints.pink.fg} />
-                <Text style={styles.tempCardText}>
-                  <Text style={styles.tempCardTitle}>Temporary chat</Text>
-                  {'\n'}Not saved, doesn’t use or add memories, and won’t show in your history.
-                </Text>
-              </View>
-            ) : (
-            <TouchableOpacity
-              accessibilityRole="button"
-              accessibilityLabel={`${proactiveSummary.title}. ${proactiveSummary.actionLabel}`}
-              activeOpacity={0.8}
-              style={styles.glancePill}
-              onPress={runGlance}>
-              <View
-                style={[
-                  styles.glanceIcon,
-                  { backgroundColor: tints[proactiveLook.tint].bg },
-                ]}>
-                <GlanceIcon size={15} color={tints[proactiveLook.tint].fg} />
-              </View>
-              <Text style={styles.glanceText} numberOfLines={1}>
-                {proactiveSummary.title}
-              </Text>
-              <ChevronRight size={16} color={colors.textMuted} />
-            </TouchableOpacity>
-            )}
+          <View style={styles.hello}>
+            <BreathingMark state={markState} size={92} />
+            <Text accessibilityRole="header" style={styles.helloText}>
+              {session.temporary ? 'This chat is not saved' : 'What do you need?'}
+            </Text>
+            <Text style={styles.helloSub}>
+              {session.temporary
+                ? 'It does not use or add memories, and it will not show in your earlier chats.'
+                : 'Ask, or tell Dex to do it: send a message, set an alarm, find something you were sent.'}
+            </Text>
           </View>
         ) : (
           <View style={styles.chatList}>
@@ -1552,11 +1402,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                       }}
                       delayLongPress={320}
                       onLongPress={() => setBubbleMenuId(curr => (curr === msg.id ? null : msg.id))}
-                      style={({ pressed }) => [
-                        styles.userBubble,
-                        (pressed || menuOpen || beingEdited) && styles.userBubbleActive,
-                      ]}>
-                      <Text style={styles.userBubbleText}>{msg.text}</Text>
+                      style={({ pressed }) => [styles.question, (pressed || menuOpen || beingEdited) && styles.questionActive]}>
+                      <Text style={[styles.questionText, msg.text.length > LONG_QUESTION && styles.questionLong]}>{msg.text}</Text>
                     </Pressable>
                     ) : null}
                     {msg.edited && !menuOpen ? (
@@ -1597,35 +1444,14 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 !msg.isStreaming &&
                 Array.isArray(msg.followUps) &&
                 msg.followUps.length > 0;
-              const metaLabel = msg.isStreaming
-                ? (msg.toolCalls ?? []).some(t => t.status === 'running')
-                  ? 'working…'
-                  : 'thinking…'
-                : typeof msg.durationMs === 'number'
-                ? `${(msg.durationMs / 1000).toFixed(1)} s`
-                : '';
-
               return (
                 <View key={msg.id} style={styles.assistantTurn}>
-                  <View style={styles.agentHeader}>
-                    <BreathingMark
-                      size={22}
-                      animated={!!msg.isStreaming}
-                      state={msg.isStreaming ? 'thinking' : 'idle'}
-                    />
-                    <Text style={styles.agentName}>Dex</Text>
-                    {msg.cloudModel ? (
-                      <View
-                        style={styles.cloudTag}
-                        accessibilityLabel={`Answered by ${msg.cloudModel} in the cloud`}>
-                        <Sparkles size={11} color={colors.accentBright} />
-                        <Text style={styles.cloudTagText}>{msg.cloudModel}</Text>
-                      </View>
-                    ) : null}
-                    {metaLabel ? (
-                      <Text style={styles.agentMeta}>· {metaLabel}</Text>
-                    ) : null}
-                  </View>
+                  {msg.cloudModel ? (
+                    <View style={styles.cloudTag} accessibilityLabel={`Answered by ${msg.cloudModel} in the cloud`}>
+                      <Sparkles size={12} color={colors.accentBright} />
+                      <Text style={styles.cloudTagText}>{msg.cloudModel}</Text>
+                    </View>
+                  ) : null}
 
                   {msg.toolCalls && msg.toolCalls.length > 0 ? (
                     <StepTimelinePill traces={msg.toolCalls} />
@@ -1644,14 +1470,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                   ) : msg.isStreaming &&
                     (!msg.toolCalls || msg.toolCalls.length === 0) ? (
                     <View style={styles.thinkingRow}>
-                      <View style={styles.thinkingDots}>
-                        <View style={styles.thinkingDot} />
-                        <View style={[styles.thinkingDot, styles.dotMid]} />
-                        <View style={[styles.thinkingDot, styles.dotEnd]} />
-                      </View>
-                      <Text style={styles.thinkingText}>
-                        {modelLoading ? `Loading your AI model${loadingPct}` : 'Thinking…'}
-                      </Text>
+                      <BreathingMark size={26} state="thinking" />
+                      <Text style={styles.thinkingText}>{modelLoading ? `Loading your AI model${loadingPct}` : 'Thinking'}</Text>
                     </View>
                   ) : null}
 
@@ -1734,60 +1554,14 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
 
                   {!msg.isStreaming && msg.text ? (
                     <View style={styles.msgActionsRow}>
-                      <TouchableOpacity
-                        accessibilityLabel="Copy reply"
-                        activeOpacity={0.75}
-                        style={[
-                          styles.msgActionBtn,
-                          isCopied && styles.msgActionBtnActive,
-                        ]}
-                        onPress={() => handleCopyMessage(msg.id, markdownToPlain(msg.text))}>
-                        {isCopied ? (
-                          <Check size={14} color={colors.statusLive} />
-                        ) : (
-                          <Copy size={14} color={colors.textMuted} />
-                        )}
-                        <Text
-                          style={[
-                            styles.msgActionText,
-                            isCopied && styles.msgActionTextActive,
-                          ]}>
-                          {isCopied ? 'Copied' : 'Copy'}
-                        </Text>
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel={isCopied ? 'Copied' : 'Copy reply'} activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleCopyMessage(msg.id, markdownToPlain(msg.text))}>
+                        {isCopied ? <Check size={20} color={colors.statusLive} strokeWidth={2.4} /> : <Copy size={19} color={colors.textMuted} />}
                       </TouchableOpacity>
-
-                      <TouchableOpacity
-                        accessibilityLabel="Retry this reply"
-                        activeOpacity={0.75}
-                        style={styles.msgActionBtn}
-                        onPress={() => handleRetryMessage(idx)}>
-                        <RotateCcw size={14} color={colors.textMuted} />
-                        <Text style={styles.msgActionText}>Retry</Text>
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel={isSpeaking ? 'Stop reading aloud' : 'Read reply aloud'} activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleSpeakMessage(msg.id, msg.text)}>
+                        {isSpeaking ? <Square size={16} color={colors.accentBright} fill={colors.accentBright} /> : <Volume2 size={20} color={colors.textMuted} />}
                       </TouchableOpacity>
-
-                      <TouchableOpacity
-                        accessibilityLabel={
-                          isSpeaking ? 'Stop reading aloud' : 'Read reply aloud'
-                        }
-                        activeOpacity={0.75}
-                        style={[
-                          styles.msgActionBtn,
-                          isSpeaking && styles.msgActionBtnActive,
-                        ]}
-                        onPress={() => handleSpeakMessage(msg.id, msg.text)}>
-                        <Volume2
-                          size={14}
-                          color={
-                            isSpeaking ? colors.accentBright : colors.textMuted
-                          }
-                        />
-                        <Text
-                          style={[
-                            styles.msgActionText,
-                            isSpeaking && styles.msgActionTextActive,
-                          ]}>
-                          {isSpeaking ? 'Speaking…' : 'Speak'}
-                        </Text>
+                      <TouchableOpacity accessibilityRole="button" accessibilityLabel="Try again" activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleRetryMessage(idx)}>
+                        <RotateCcw size={19} color={colors.textMuted} />
                       </TouchableOpacity>
                     </View>
                   ) : null}
@@ -1853,27 +1627,19 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             keyboardShouldPersistTaps="handled"
             style={styles.suggestScroll}
             contentContainerStyle={styles.suggestRow}>
-            {SUGGESTIONS.map(sug => {
-              const SugIcon = sug.icon;
-              return (
-                <TouchableOpacity
-                  key={sug.label}
-                  accessibilityRole="button"
-                  activeOpacity={0.8}
-                  style={styles.suggestChip}
-                  onPress={() =>
-                    sug.sheet && onOpenSheet
-                      ? onOpenSheet(sug.sheet, { add: true })
-                      : sug.prompt
-                        ? executePrompt(sug.prompt)
-                        : undefined
-                  }>
-                  <SugIcon size={15} color={tints[sug.tint].fg} />
-                  <Text style={styles.suggestText}>{sug.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
+            {SUGGESTIONS.map(sug => (
+              <TouchableOpacity key={sug.label} accessibilityRole="button" activeOpacity={0.8} style={styles.suggestChip} onPress={() => executePrompt(sug.prompt)}>
+                <Text style={styles.suggestText}>{sug.label}</Text>
+              </TouchableOpacity>
+            ))}
           </ScrollView>
+        ) : null}
+        {!loadedModelName && !modelLoading && !isDictating && !keyboardVisible ? (
+          <TouchableOpacity accessibilityRole="button" activeOpacity={0.8} style={styles.noModel} onPress={onOpenModels}>
+            <Text style={styles.noModelText}>
+              Without an AI model Dex can only do simple things. <Text style={styles.noModelLink}>Pick one</Text>
+            </Text>
+          </TouchableOpacity>
         ) : null}
 
         {editing || webNext || smartNext || pendingAtts.length > 0 || readingLabel ? (
@@ -1925,190 +1691,72 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         ) : null}
 
         {isDictating ? (
-          <View style={[styles.composerBar, styles.composerBarFocused]}>
-            <TouchableOpacity
-              accessibilityLabel="Cancel dictation"
-              style={styles.roundBtn}
-              onPress={() => setIsDictating(false)}>
-              <X size={18} color={colors.textSecondary} />
-            </TouchableOpacity>
-
-            <Pressable
-              style={styles.dictCenter}
-              onPress={() => {
-                if (dictStatus === 'error') {
-                  setDictRetryNonce(n => n + 1);
-                }
-              }}>
-              <View style={styles.dictWaveRow}>
-                {[0.4, 0.85, 0.6, 1, 0.7, 0.9, 0.5, 0.75].map((m, i) => {
-                  const h = waveAnim.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [4 + (i % 3) * 2, 7 + m * 14],
-                  });
-                  return (
-                    <Animated.View
-                      key={i}
-                      style={[
-                        styles.dictWaveBar,
-                        { height: dictStatus === 'listening' ? h : 4 },
-                        dictStatus !== 'listening' && styles.dimmed,
-                      ]}
-                    />
-                  );
-                })}
-                <Text style={styles.dictTimer}>{formattedDictTime}</Text>
-              </View>
-              <Text
-                style={[
-                  styles.dictPreview,
-                  dictStatus === 'error' && styles.dictErrorText,
-                ]}
-                numberOfLines={1}>
-                {dictStatus === 'transcribing'
-                  ? 'Transcribing…'
-                  : dictStatus === 'error'
-                    ? `${dictError} Tap to retry`
-                    : dictatedText || 'Listening…'}
-              </Text>
-            </Pressable>
-
-            {dictStatus === 'error' ? (
-              <TouchableOpacity
-                accessibilityLabel="Retry dictation"
-                style={styles.roundBtn}
-                onPress={() => setDictRetryNonce(n => n + 1)}>
-                <Mic size={18} color={colors.accentBright} />
+          <View style={styles.composerRow}>
+            <View style={styles.box}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Cancel dictation" style={styles.boxBtn} onPress={() => setIsDictating(false)}>
+                <X size={20} color={ink} />
               </TouchableOpacity>
-            ) : null}
-
-            <TouchableOpacity
-              accessibilityLabel="Insert dictated text"
-              disabled={
-                dictStatus === 'transcribing' ||
-                (dictStatus === 'error' && !dictatedText.trim())
-              }
-              style={[
-                styles.roundBtn,
-                (dictStatus === 'transcribing' ||
-                  (dictStatus === 'error' && !dictatedText.trim())) &&
-                  styles.dimmed,
-              ]}
-              onPress={acceptDictationIntoBox}>
-              <Check size={18} color={colors.textPrimary} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              accessibilityLabel="Send dictated command"
-              disabled={
-                dictStatus === 'transcribing' ||
-                (dictStatus === 'error' && !dictatedText.trim())
-              }
-              style={[
-                styles.sendBtn,
-                dictStatus === 'transcribing' ||
-                (dictStatus === 'error' && !dictatedText.trim())
-                  ? styles.sendBtnDisabled
-                  : styles.sendBtnActive,
-              ]}
-              onPress={sendDictationNow}>
-              <ArrowUp
-                size={19}
-                color={
-                  dictStatus === 'transcribing' ||
-                  (dictStatus === 'error' && !dictatedText.trim())
-                    ? colors.textMuted
-                    : colors.onAccent
-                }
-                strokeWidth={2.5}
-              />
+              <Pressable style={styles.dictCenter} onPress={() => dictStatus === 'error' && setDictRetryNonce(n => n + 1)}>
+                <Text style={[styles.dictPreview, dictStatus === 'error' && styles.dictErrorText]} numberOfLines={dictStatus === 'error' ? 2 : 1} ellipsizeMode={dictStatus === 'error' ? 'tail' : 'head'}>
+                  {dictStatus === 'transcribing' ? 'One moment' : dictStatus === 'error' ? `${dictError} Tap to try again` : dictatedText || 'Listening'}
+                </Text>
+                {dictStatus === 'listening' ? (
+                  <View style={styles.dictWaveRow} importantForAccessibility="no-hide-descendants">
+                    {[0.4, 0.85, 0.6, 1, 0.7, 0.9, 0.5, 0.75].map((m, i) => (
+                      <Animated.View key={i} style={[styles.dictWaveBar, { height: waveAnim.interpolate({ inputRange: [0, 1], outputRange: [3 + (i % 3), 5 + m * 9] }) }]} />
+                    ))}
+                    <Text style={styles.dictTimer}>{formattedDictTime}</Text>
+                  </View>
+                ) : null}
+              </Pressable>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Put the words in the box" disabled={heardNothing} style={[styles.boxBtn, heardNothing && styles.dimmed]} onPress={acceptDictationIntoBox}>
+                <Check size={22} color={ink} strokeWidth={2.4} />
+              </TouchableOpacity>
+            </View>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Send what you said" disabled={heardNothing} activeOpacity={0.82} style={[styles.bigBtn, heardNothing && styles.dimmed]} onPress={sendDictationNow}>
+              <ArrowUp size={26} color={ink} strokeWidth={2.4} />
             </TouchableOpacity>
           </View>
         ) : (
-          <View
-            style={[
-              styles.composerBar,
-              inputFocused && styles.composerBarFocused,
-            ]}>
-            <TouchableOpacity
-              accessibilityLabel="Quick actions"
-              activeOpacity={0.78}
-              style={styles.roundBtn}
-              onPress={() => setPlusOpen(true)}>
-              <Plus size={20} color={colors.textPrimary} />
-            </TouchableOpacity>
-
-            <TextInput
-              ref={inputRef}
-              style={styles.input}
-              value={inputText}
-              onChangeText={setInputText}
-              onFocus={() => {
-                setInputFocused(true);
-                readChatEarly();
-              }}
-              onBlur={() => setInputFocused(false)}
-              placeholder={
-                isEmpty ? 'Ask Dex anything…' : 'Reply or ask a follow-up…'
-              }
-              placeholderTextColor={colors.textMuted}
-              selectionColor={colors.accentBright}
-              cursorColor={colors.accentBright}
-              multiline
-              maxLength={1000}
-            />
-
-            <TouchableOpacity
-              accessibilityLabel="Dictate"
-              activeOpacity={0.78}
-              style={styles.micBtn}
-              onPress={() => setIsDictating(true)}>
-              <Mic size={19} color={colors.textSecondary} />
-            </TouchableOpacity>
-
-            {hasSendText || pendingAtts.length > 0 ? (
+          <View style={styles.composerRow}>
+            <View style={styles.box}>
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Add a photo, a file or a tool" activeOpacity={0.7} style={styles.boxBtn} onPress={() => setPlusOpen(true)}>
+                <Plus size={22} color={ink} />
+              </TouchableOpacity>
+              <TextInput
+                ref={inputRef}
+                accessibilityLabel="Ask Dex"
+                style={styles.input}
+                value={inputText}
+                onChangeText={setInputText}
+                onFocus={readChatEarly}
+                placeholder="Ask or tell Dex"
+                placeholderTextColor="#4C5F5C"
+                selectionColor="#0B7D70"
+                cursorColor="#0B7D70"
+                maxFontSizeMultiplier={1.25}
+                multiline
+                maxLength={1000}
+              />
+              {hasSendText ? null : (
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Say it instead of typing" activeOpacity={0.7} style={styles.boxBtn} onPress={() => setIsDictating(true)}>
+                  <Mic size={21} color={ink} />
+                </TouchableOpacity>
+              )}
+            </View>
+            {toSend ? (
               <TouchableOpacity
                 accessibilityRole="button"
                 accessibilityLabel="Send message"
-                disabled={isBusy || !!readingLabel}
+                disabled={!canSend}
                 activeOpacity={0.82}
-                style={[
-                  styles.sendBtn,
-                  !isBusy && !readingLabel ? styles.sendBtnActive : styles.sendBtnDisabled,
-                ]}
-                onPress={() =>
-                  executePrompt(inputText, editing ? { replaceFrom: editing.index } : undefined)
-                }>
-                <ArrowUp
-                  size={19}
-                  color={!isBusy && !readingLabel ? colors.onAccent : colors.textMuted}
-                  strokeWidth={2.5}
-                />
+                style={[styles.bigBtn, !canSend && styles.dimmed]}
+                onPress={() => executePrompt(inputText, editing ? { replaceFrom: editing.index } : undefined)}>
+                <ArrowUp size={26} color={ink} strokeWidth={2.4} />
               </TouchableOpacity>
             ) : (
-              <TouchableOpacity
-                accessibilityRole="button"
-                accessibilityLabel="Voice mode"
-                disabled={isBusy}
-                activeOpacity={0.82}
-                style={[
-                  styles.sendBtn,
-                  !isBusy ? styles.sendBtnActive : styles.sendBtnDisabled,
-                ]}
-                onPress={() => {
-                  speakStopRef.current?.();
-                  speakStopRef.current = null;
-                  setSpeakingMsgId(null);
-                  setIsDictating(false);
-                  setVoiceTurnId(null);
-                  setVoiceOpen(true);
-                  readChatEarly();
-                }}>
-                <AudioLines
-                  size={19}
-                  color={!isBusy ? colors.onAccent : colors.textMuted}
-                  strokeWidth={2.3}
-                />
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Talk to Dex" disabled={isBusy} activeOpacity={0.82} style={[styles.bigBtn, isBusy && styles.dimmed]} onPress={openVoice}>
+                <AudioLines size={26} color={ink} strokeWidth={2.2} />
               </TouchableOpacity>
             )}
           </View>
@@ -2149,9 +1797,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         }}
         onNewRoutine={() => onOpenPersonalize('routines')}
         onOpenPlans={onOpenSheet ? () => onOpenSheet('plans') : undefined}
-        onAddReminder={
-          onOpenSheet ? () => onOpenSheet('plans', { add: true }) : undefined
-        }
+        onAddReminder={onOpenSheet ? () => onOpenSheet('plans') : undefined}
         onTemporaryChat={onNewTemporaryChat}
         temporaryActive={!!session.temporary}
         webSearchOn={webNext}
@@ -2178,123 +1824,53 @@ const styles = StyleSheet.create({
 
   // Top bar
   topBar: {
-    height: 58,
+    minHeight: 60,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: spacing.lg,
+    gap: 8,
+    paddingHorizontal: 20,
+    paddingTop: 12,
+  },
+  closeBtn: {
+    width: 44,
+    height: 44,
+    marginLeft: -10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   iconBtn: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: colors.border,
     backgroundColor: colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  plansBadge: {
-    position: 'absolute',
-    top: -3,
-    right: -3,
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#FBBF24',
-  },
-  plansBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#271A02',
-  },
-  topCenter: {
-    flex: 1,
-    alignItems: 'center',
-  },
-  modelPill: {
-    height: 38,
-    maxWidth: '100%',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: colors.statusLive,
-  },
-  loadingDot: {
-    backgroundColor: colors.statusWarn,
-  },
-  nativeDot: {
-    backgroundColor: colors.textMuted,
-  },
-  modelPillText: {
-    flexShrink: 1,
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  modelPillDivider: {
-    width: 1,
-    height: 14,
-    backgroundColor: colors.borderStrong,
-  },
-  modelPillHint: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.accentBright,
-  },
-  threadHeaderCenter: {
-    flex: 1,
-    minWidth: 0,
+  topPill: {
     height: 44,
-    alignItems: 'center',
+    paddingHorizontal: 18,
+    borderRadius: 22,
     justifyContent: 'center',
-    gap: 2,
+    backgroundColor: colors.surface,
   },
-  threadHeaderTitle: {
-    maxWidth: '100%',
-    fontSize: 15,
+  topPillText: {
+    fontSize: 16,
     fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  threadHeaderSubRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    maxWidth: '100%',
-  },
-  threadHeaderSub: {
-    flexShrink: 1,
-    fontSize: 12,
-    color: colors.textMuted,
+    color: '#FFFFFF',
   },
   stopPill: {
     height: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
+    gap: 8,
+    paddingHorizontal: 18,
     borderRadius: 22,
-    borderWidth: 1,
-    borderColor: colors.statusDangerBorder,
-    backgroundColor: colors.statusDangerSoft,
+    backgroundColor: '#FF9E86',
   },
   stopText: {
-    fontSize: 13,
+    fontSize: 16,
     fontWeight: '700',
-    color: colors.statusDanger,
+    color: ink,
   },
 
   // Scroll
@@ -2302,7 +1878,9 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: spacing.lg,
+    flexGrow: 1,
+    justifyContent: 'flex-end',
+    paddingHorizontal: 20,
     paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
   },
@@ -2311,243 +1889,87 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
   },
-  scrollContentEmpty: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
 
-  // Hero
-  heroWrap: {
-    alignItems: 'center',
-    gap: 18,
-    paddingVertical: spacing.md,
+  hello: {
+    gap: 14,
+    paddingBottom: 6,
   },
-  glancePill: {
-    maxWidth: '100%',
-    height: 44,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingLeft: 6,
-    paddingRight: 14,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
+  helloText: {
+    fontFamily: face.head,
+    fontSize: 40,
+    lineHeight: 44,
+    letterSpacing: -0.4,
+    color: '#FFFFFF',
   },
-  glanceIcon: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  glanceText: {
-    flexShrink: 1,
-    fontSize: 14,
-    fontWeight: '500',
-    color: colors.textPrimary,
+  helloSub: {
+    fontSize: 19,
+    lineHeight: 26,
+    color: '#D8F1EC',
   },
   suggestScroll: {
     flexGrow: 0,
-    marginHorizontal: -spacing.lg,
+    marginHorizontal: -20,
   },
   suggestRow: {
     gap: 8,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 20,
   },
   suggestChip: {
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderColor: colors.border,
+    height: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    borderRadius: 22,
     backgroundColor: colors.surface,
   },
   suggestText: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: colors.textSecondary,
-  },
-  greetingBlock: {
-    alignItems: 'center',
-    gap: 6,
-  },
-  dateEyebrow: {
-    fontSize: 11,
+    fontSize: 16,
     fontWeight: '600',
-    letterSpacing: 1,
-    color: colors.textMuted,
+    color: '#FFFFFF',
   },
-  greetingText: {
-    ...typography.display,
-    color: colors.textPrimary,
-    textAlign: 'center',
+  noModel: {
+    minHeight: 44,
+    justifyContent: 'center',
   },
-  greetingName: {
-    color: colors.accentBright,
-  },
-  greetingSub: {
-    fontSize: 15,
-    lineHeight: 22,
-    color: colors.textSecondary,
-    textAlign: 'center',
-  },
-  routineScroll: {
-    alignSelf: 'stretch',
-    marginHorizontal: -spacing.lg,
-    flexGrow: 0,
-  },
-  routineRow: {
-    gap: 8,
-    paddingHorizontal: spacing.lg,
-  },
-  routinePill: {
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 7,
-    paddingHorizontal: 14,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  routinePillActive: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
-  },
-  routineText: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: colors.textPrimary,
-  },
-  routineTextActive: {
-    fontWeight: '700',
-    color: colors.onAccent,
-  },
-  routineAddPill: {
-    height: 38,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 14,
-    borderRadius: 19,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: colors.borderDashed,
-  },
-  routineAddText: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: colors.textSecondary,
-  },
-  proactiveCard: {
-    alignSelf: 'stretch',
-    gap: 12,
-    padding: spacing.lg,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  proactiveTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  eyebrowRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  eyebrowDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.statusLive,
-  },
-  eyebrowText: {
-    flexShrink: 1,
-    fontSize: 10.5,
-    fontWeight: '600',
-    letterSpacing: 0.7,
-    color: colors.textMuted,
-  },
-  proactiveTitle: {
-    marginTop: 2,
+  noModelText: {
     fontSize: 16,
     lineHeight: 21,
-    fontWeight: '600',
-    color: colors.textPrimary,
+    color: colors.textMuted,
   },
-  previewLines: {
-    gap: 4,
-  },
-  previewLine: {
-    fontSize: 13.5,
-    lineHeight: 19,
-    color: colors.textSecondary,
-  },
-  proactiveActions: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
+  noModelLink: {
+    fontWeight: '700',
+    color: '#FFFFFF',
+    textDecorationLine: 'underline',
   },
 
   // Chat
   chatList: {
-    gap: 18,
+    gap: 22,
     paddingTop: spacing.sm,
   },
   userBubbleWrap: {
-    alignItems: 'flex-end',
+    marginBottom: -12,
   },
-  userBubble: {
-    maxWidth: '82%',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    borderBottomLeftRadius: 20,
-    borderBottomRightRadius: 6,
-    borderWidth: 1,
-    borderColor: colors.accentDeepBorder,
-    backgroundColor: colors.accentDeep,
+  question: {
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    marginHorizontal: -10,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 14,
   },
-  userBubbleText: {
-    fontSize: 15,
-    lineHeight: 21,
-    color: colors.textPrimary,
-  },
-  userBubbleActive: {
-    borderColor: colors.accentBorder,
-  },
-  tempCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 10,
-    maxWidth: 340,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
+  questionActive: {
     backgroundColor: colors.surface,
   },
-  tempCardText: {
-    flex: 1,
-    fontSize: 13,
-    lineHeight: 19,
-    color: colors.textSecondary,
+  questionText: {
+    fontFamily: face.head,
+    fontSize: 28,
+    lineHeight: 32,
+    color: '#FFFFFF',
   },
-  tempCardTitle: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.textPrimary,
+  questionLong: {
+    fontFamily: face.semi,
+    fontSize: 19,
+    lineHeight: 26,
   },
   tempBanner: {
     flexDirection: 'row',
@@ -2567,15 +1989,14 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
   },
   editedTag: {
-    marginTop: 4,
-    marginRight: 4,
-    fontSize: 11,
+    fontSize: 14,
     color: colors.textMuted,
   },
   bubbleMenu: {
     flexDirection: 'row',
     gap: 6,
-    marginTop: 6,
+    marginLeft: -10,
+    marginBottom: 6,
   },
   dimmed: {
     opacity: 0.45,
@@ -2598,16 +2019,17 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   cloudTag: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    height: 20,
-    paddingHorizontal: 7,
-    borderRadius: 10,
+    gap: 6,
+    height: 26,
+    paddingHorizontal: 10,
+    borderRadius: 13,
     backgroundColor: colors.accentSofter,
   },
   cloudTagText: {
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: '600',
     color: colors.accentBright,
   },
@@ -2635,78 +2057,41 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
   },
   assistantTurn: {
-    gap: 8,
-  },
-  agentHeader: {
-    height: 24,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  agentName: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  agentMeta: {
-    fontSize: 12,
-    color: colors.textMuted,
-  },
-  editorialText: {
-    ...typography.body,
-    color: colors.textPrimary,
-  },
-  streamCursor: {
-    color: colors.accentBright,
-    fontSize: 11,
+    gap: 10,
   },
   thinkingRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    height: 28,
-  },
-  thinkingDots: {
-    flexDirection: 'row',
-    gap: 4,
-  },
-  thinkingDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: colors.accentBright,
-  },
-  dotMid: {
-    opacity: 0.66,
-  },
-  dotEnd: {
-    opacity: 0.33,
+    height: 30,
   },
   thinkingText: {
-    fontSize: 14,
-    color: colors.textSecondary,
+    fontSize: 19,
+    color: '#D8F1EC',
   },
   msgActionsRow: {
     flexDirection: 'row',
-    gap: 6,
+    marginLeft: -12,
+    marginTop: -4,
+  },
+  msgIcon: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   msgActionBtn: {
-    height: 32,
+    height: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    borderRadius: 16,
-  },
-  msgActionBtnActive: {
+    gap: 8,
+    paddingHorizontal: 14,
+    borderRadius: 22,
     backgroundColor: colors.surface,
   },
   msgActionText: {
-    fontSize: 12.5,
-    fontWeight: '500',
-    color: colors.textMuted,
-  },
-  msgActionTextActive: {
+    fontSize: 16,
+    fontWeight: '600',
     color: colors.textPrimary,
   },
   followUpWrap: {
@@ -2764,27 +2149,26 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   followUpChip: {
-    minHeight: 36,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
+    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 22,
     backgroundColor: colors.surface,
   },
   followUpText: {
-    fontSize: 13,
-    fontWeight: '500',
-    color: colors.textPrimary,
+    flexShrink: 1,
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#FFFFFF',
   },
   scrollBottomWrap: {
     position: 'absolute',
     left: 0,
     right: 0,
-    bottom: 96,
+    bottom: 104,
     alignItems: 'center',
   },
   scrollBottomBtn: {
@@ -2802,98 +2186,60 @@ const styles = StyleSheet.create({
   // Bottom zone
   bottomZone: {
     gap: 12,
-    paddingHorizontal: spacing.lg,
+    paddingHorizontal: 20,
     paddingTop: spacing.xs,
   },
-  intentGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  intentTile: {
-    width: '48.8%',
-    flexGrow: 1,
-    gap: 10,
-    padding: 12,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-  },
-  intentTextCol: {
-    gap: 1,
-  },
-  intentText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: colors.textPrimary,
-  },
-  intentSub: {
-    fontSize: 12,
-    color: colors.textMuted,
-  },
-  composerBar: {
+  composerRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
-    gap: 6,
-    padding: 7,
-    borderRadius: 28,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surface,
-    ...shadows.float,
+    gap: 10,
   },
-  composerBarFocused: {
-    borderColor: colors.accentBorder,
+  box: {
+    flex: 1,
+    minWidth: 0,
+    minHeight: 58,
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    paddingHorizontal: 7,
+    paddingVertical: 7,
+    borderRadius: 29,
+    backgroundColor: '#FFFFFF',
   },
-  roundBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  boxBtn: {
+    width: 44,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surfaceRaised,
   },
   input: {
     flex: 1,
-    minHeight: 40,
-    maxHeight: 132,
+    minHeight: 44,
+    maxHeight: 140,
     paddingHorizontal: 4,
-    paddingTop: 9,
-    paddingBottom: 9,
-    fontSize: 15.5,
-    lineHeight: 21,
-    color: colors.textPrimary,
+    paddingTop: 10,
+    paddingBottom: 10,
+    fontSize: 18,
+    lineHeight: 24,
+    color: '#10201E',
   },
-  micBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  bigBtn: {
+    width: 62,
+    height: 62,
+    marginBottom: -2,
+    borderRadius: 31,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  sendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sendBtnActive: {
-    ...accentFill,
-  },
-  sendBtnDisabled: {
-    backgroundColor: colors.surfaceRaised,
+    backgroundColor: colors.accent,
   },
   dictCenter: {
     flex: 1,
     minWidth: 0,
-    height: 40,
+    minHeight: 44,
     justifyContent: 'center',
     gap: 2,
   },
   dictWaveRow: {
-    height: 22,
+    height: 16,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 3,
@@ -2901,20 +2247,23 @@ const styles = StyleSheet.create({
   dictWaveBar: {
     width: 3,
     borderRadius: 2,
-    backgroundColor: colors.accentBright,
+    backgroundColor: '#0B7D70',
   },
   dictTimer: {
     marginLeft: 6,
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: '600',
-    color: colors.textMuted,
+    color: '#4C5F5C',
     fontVariant: ['tabular-nums'],
   },
   dictPreview: {
-    fontSize: 13,
-    color: colors.textSecondary,
+    fontSize: 18,
+    lineHeight: 23,
+    color: '#10201E',
   },
   dictErrorText: {
-    color: colors.statusWarn,
+    fontSize: 15,
+    lineHeight: 19,
+    color: '#A92C0E',
   },
 });

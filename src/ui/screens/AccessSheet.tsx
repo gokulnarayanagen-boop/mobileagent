@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import {
   BatteryCharging,
   Bell,
@@ -25,6 +25,7 @@ import { WebSearchSettings } from '../components/WebSearchSettings';
 import { BottomSheet, Section } from '../components/Sheet';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { colors, tints, type TintName } from '../theme';
+import { Text } from '../Text';
 
 interface AccessSheetProps {
   visible: boolean;

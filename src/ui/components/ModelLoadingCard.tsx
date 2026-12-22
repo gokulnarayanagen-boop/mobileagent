@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Check, TriangleAlert } from 'lucide-react-native';
 import { colors, shadows } from '../theme';
+import { Text } from '../Text';
 
 interface ModelLoadingCardProps {
   /** The model being loaded now, 0–1. */

@@ -1,5 +1,5 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import {
   Bell,
   Camera,
@@ -29,6 +29,7 @@ import {
   Section,
   SegmentedControl,
 } from './Sheet';
+import { Text } from '../Text';
 
 interface ComposerPlusSheetProps {
   visible: boolean;

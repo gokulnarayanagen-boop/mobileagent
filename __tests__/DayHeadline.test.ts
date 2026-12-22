@@ -1,0 +1,68 @@
+import { planLines } from '../src/day/dayPlan';
+import { dayHeadline, eveningHeadline, plainText, speakingSeconds, spokenDay, type DayFacts } from '../src/day/headline';
+import { midnight } from '../src/day/spending';
+import type { WaitingPerson } from '../src/day/waiting';
+
+const NOW = new Date(2026, 11, 22, 7, 40).getTime();
+const TODAY = midnight(NOW);
+const at = (h: number, m = 0) => TODAY + h * 3600000 + m * 60000;
+const person = (name: string, says = 'Call me'): WaitingPerson => ({ id: name, name, says, at: NOW - 7200000, app: 'WhatsApp', count: 1 });
+const event = (title: string, when: number) => ({ id: title, kind: 'event' as const, title, at: when, timeLabel: 'x', sub: '30 min' });
+const bill = (days = 0) => ({ id: 'b', name: 'Power bill', amount: 1240, dueDay: midnight(NOW, days), ends: false });
+const plans = (...events: Array<ReturnType<typeof event>>) => planLines({ agenda: events, todos: [], bills: [] }, TODAY, NOW);
+const facts = (f: Partial<DayFacts> = {}): DayFacts => ({ now: NOW, waiting: [], bills: [], plans: [], ...f });
+const say = (f: Partial<DayFacts>) => plainText(dayHeadline(facts(f)));
+
+describe('the sentence Today opens with', () => {
+  test('all three', () => {
+    const pieces = dayHeadline(facts({ waiting: ['Amma', 'Ravi', 'Priya'].map(n => person(n)), bills: [bill()], plans: plans(event('Call with Priya', at(11)), event('Gym', at(18))) }));
+    expect(plainText(pieces)).toBe('Morning. Three people are waiting, the power bill is due today and your first call is at 11.');
+    expect(pieces.filter(p => p.to).map(p => [p.text, p.to])).toEqual([['Three people', 'people'], ['power bill', 'money'], ['at 11', 'plans']]);
+  });
+  test.each<[Partial<DayFacts>, string]>([
+    [{}, 'Morning. No one is waiting and nothing is planned.'],
+    [{ firstDay: true, plans: plans(event('Call with Priya', at(11))) }, 'Morning. No one is waiting yet and your first call is at 11.'],
+    [{ waiting: [person('Amma Home')] }, 'Morning. Amma is waiting.'],
+    [{ waiting: [person('Amma'), person('Ravi Kumar')], bills: [bill(1)] }, 'Morning. Amma and Ravi are waiting and the power bill is due tomorrow.'],
+    [{ plans: plans(event('Gym', at(18))) }, 'Morning. No one is waiting and gym is at 6.'],
+    [{ now: at(15), plans: plans(event('Standup', at(10)), event('Team meeting', at(16, 30))) }, 'Afternoon. No one is waiting and your next meeting is at 4:30.'],
+    [{ now: at(20), bills: [bill()] }, 'Evening. No one is waiting and the power bill is due tonight.'],
+  ])('%#', (f, text) => {
+    expect(say(f)).toBe(text);
+  });
+  test('things to do without a time are counted', () => {
+    const todos = ['Buy milk', 'Book tickets'].map((text, i) => ({ id: `t${i}`, text, day: TODAY, createdAt: NOW }));
+    expect(say({ plans: planLines({ agenda: [], todos, bills: [] }, TODAY, NOW) })).toBe('Morning. No one is waiting and two things are left to do.');
+  });
+});
+
+test('the evening one', () => {
+  const lines = ['a', 'b', 'c', 'd'].map((id, i) => ({ id, kind: 'todo' as const, time: 'Any time', what: id, from: '', at: i, timed: false, done: i < 3 }));
+  expect(plainText(eveningHeadline(facts({ now: at(21), plans: lines })))).toBe('Good work. No one is waiting and you finished three of four.');
+  expect(plainText(eveningHeadline(facts({ now: at(21), waiting: [person('Amma')], plans: lines.map(l => ({ ...l, done: true })) })))).toBe('Evening. Amma is still waiting and you finished all four things.');
+});
+
+describe('the day as lines', () => {
+  test('in order, untimed last, a to-do with a reminder once', () => {
+    const todos = [
+      { id: 't1', text: 'Buy milk', day: TODAY, createdAt: TODAY - 3 * 3600000, fromVoice: true },
+      { id: 't2', text: 'Book train tickets', day: TODAY - 86400000, createdAt: TODAY - 90000000 },
+      { id: 't3', text: 'Gym', day: TODAY, createdAt: NOW, dueAt: at(18), reminderId: 'r1' },
+    ];
+    const reminder = { id: 'r1', kind: 'reminder' as const, title: 'Gym', at: at(18), timeLabel: '6:00 PM', sub: 'Reminder' };
+    const got = planLines({ agenda: [reminder, event('Call with Priya', at(11))], todos, bills: [bill()] }, TODAY, NOW);
+    expect(got.map(l => [l.time, l.what, l.from])).toEqual([
+      ['11:00', 'Call with Priya', 'Calendar, 30 min'],
+      ['6:00', 'Gym', 'You added this'],
+      ['Tonight', 'Power bill, ₹1,240', 'Found in your SMS'],
+      ['Any time', 'Book train tickets', 'Left from yesterday'],
+      ['Any time', 'Buy milk', 'You said this last night'],
+    ]);
+  });
+});
+
+test('said out loud', () => {
+  const text = spokenDay(facts({ waiting: [person('Amma', 'Reached office? Call me once')], plans: plans(event('Call with Priya', at(11))), spentYesterday: 640, weather: { temp: 25.6, desc: 'clear' } }));
+  expect(text).toBe('Good morning. Amma is waiting and your first call is at 11. It is 26 degrees, clear. Amma, on WhatsApp, 2 hours ago: Reached office? Call me once. Your day: Call with Priya at 11. Yesterday you spent ₹640.');
+  expect(speakingSeconds(text)).toBe(15);
+});

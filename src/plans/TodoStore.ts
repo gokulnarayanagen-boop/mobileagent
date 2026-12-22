@@ -178,6 +178,23 @@ export const TodoStore = {
     }
   },
 
+  /** To another day, without its alarm: that was for the old time. */
+  async move(id: string, day: number): Promise<void> {
+    const t = items.find(x => x.id === id);
+    if (!t) return;
+    await set(items.map(x => (x.id === id ? { ...x, day, dueAt: undefined, reminderId: undefined } : x)));
+    if (t.reminderId) await PlansStore.remove(t.reminderId).catch(() => undefined);
+  },
+
+  /** Undo: the to-do as it was. Its alarm is set again if its time is still to come. */
+  async putBack(t: TodoItem): Promise<void> {
+    let reminderId: string | undefined;
+    if (t.dueAt && t.dueAt > Date.now() && !t.doneAt) {
+      reminderId = (await PlansStore.add({ title: t.text, dueAt: t.dueAt }).catch(() => null))?.item.id;
+    }
+    await set([...items.filter(x => x.id !== t.id), { ...t, reminderId }]);
+  },
+
   /** The open to-do that best matches what was said ("the bank call"). */
   findOpen(title: string): TodoItem | undefined {
     const norm = (s: string) =>

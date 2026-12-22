@@ -6,8 +6,6 @@ import {
   Linking,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -35,11 +33,10 @@ import { ActionButton } from '../ui/components/ActionButton';
 import { IconChip } from '../ui/components/IconChip';
 import { ToggleSwitch } from '../ui/components/ToggleSwitch';
 import {
-  accentFill,
-  colors,
+  card as colors,
+  cardTints as tints,
   radii,
   spacing,
-  tints,
   type TintName,
   typography,
 } from '../ui/theme';
@@ -50,6 +47,7 @@ import type {
   A2UISurface,
   A2UIUserAction,
 } from './types';
+import { Text, TextInput } from '../ui/Text';
 
 interface A2UISurfaceViewProps {
   surface: A2UISurface;
@@ -217,7 +215,7 @@ function toneBadgeLook(tone?: string): { bg: string; fg: string } {
     case 'muted':
       return { bg: 'transparent', fg: colors.textMuted };
     default:
-      return { bg: 'rgba(148, 163, 184, 0.12)', fg: colors.textSecondary };
+      return { bg: '#EDF3F1', fg: colors.textSecondary };
   }
 }
 
@@ -591,6 +589,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
               ) : null}
             </View>
             <ToggleSwitch
+              onCard
               value={val}
               accessibilityLabel={label}
               onValueChange={nextVal => {
@@ -698,6 +697,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
 
         return (
           <ActionButton
+            onCard
             label={label}
             variant={variant}
             disabled={disabled}
@@ -751,6 +751,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
                 </View>
               ) : look.icon ? (
                 <IconChip
+                  onCard
                   icon={look.icon}
                   tint={look.tint}
                   size={compactIcon ? 30 : 36}
@@ -917,7 +918,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceRaised,
   },
   inspectorPillActive: {
-    ...accentFill,
+    backgroundColor: colors.accent,
     borderColor: colors.accent,
   },
   inspectorPillText: {
@@ -1231,7 +1232,7 @@ const styles = StyleSheet.create({
   image: {
     width: '100%',
     borderRadius: 12,
-    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+    backgroundColor: '#EDF3F1',
   },
   imageCaption: {
     fontSize: 11,
@@ -1242,7 +1243,7 @@ const styles = StyleSheet.create({
   },
   stripImage: {
     borderRadius: 12,
-    backgroundColor: 'rgba(148, 163, 184, 0.12)',
+    backgroundColor: '#EDF3F1',
   },
   listTitleRow: {
     flexDirection: 'row',

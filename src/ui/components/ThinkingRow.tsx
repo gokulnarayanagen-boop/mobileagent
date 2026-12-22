@@ -1,7 +1,8 @@
 import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { ChevronDown, ChevronRight, Lightbulb } from 'lucide-react-native';
 import { colors } from '../theme';
+import { Text } from '../Text';
 
 interface ThinkingRowProps {
   text: string;

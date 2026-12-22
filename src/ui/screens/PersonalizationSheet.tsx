@@ -2,8 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Alert,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -27,6 +25,7 @@ import { BottomSheet, SegmentedControl } from '../components/Sheet';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { routineLook } from '../routineLook';
 import { colors, tints } from '../theme';
+import { Text, TextInput } from '../Text';
 
 interface PersonalizationSheetProps {
   visible: boolean;

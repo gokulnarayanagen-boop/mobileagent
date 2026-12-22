@@ -2,7 +2,6 @@ import React, { useCallback, useMemo, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -17,6 +16,7 @@ import {
 } from '../../demo/a2uiPresets';
 import { BottomSheet } from '../components/Sheet';
 import { colors, typography } from '../theme';
+import { Text } from '../Text';
 
 interface A2UIGalleryModalProps {
   visible: boolean;

@@ -17,6 +17,10 @@ export interface NativePermissionStatus {
   defaultAssistant?: boolean;
   batteryUnrestricted?: boolean;
   hasIrBlaster?: boolean;
+  /** Pictures, for the words in screenshots. */
+  photos?: boolean;
+  /** How often apps are opened. */
+  usageAccess?: boolean;
 }
 
 export interface HotspotResult {
@@ -128,6 +132,7 @@ export interface DismissNotificationsResult {
 export type SystemSettingTarget =
   | 'notification_listener'
   | 'accessibility'
+  | 'usage_access'
   | 'overlay'
   | 'write_settings'
   | 'dnd_access'
@@ -224,6 +229,10 @@ export interface CapturedNotificationInfo {
   text: string;
   timestamp: number;
   canReply: boolean;
+  /** Known to be a group chat. */
+  isGroup?: boolean;
+  /** Messages since the user last wrote. */
+  count?: number;
 }
 
 export interface ScreenTextInfo {
@@ -432,6 +441,11 @@ export const DeviceAgent = {
     maxCount = 400,
   ): Promise<SmsMessageInfo[]> {
     return requireNative().readSmsSince(sinceMs, maxCount);
+  },
+
+  /** When Dex was installed. Nothing older is ever read. 0 when unknown. */
+  async readingSince(): Promise<number> {
+    return native?.readingSince ? native.readingSince() : 0;
   },
 
   async getNowPlaying(): Promise<NowPlayingInfo> {

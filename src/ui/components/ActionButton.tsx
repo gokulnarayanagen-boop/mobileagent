@@ -1,13 +1,13 @@
 import React from 'react';
 import {
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { accentFill, colors, radii, shadows, spacing, typography } from '../theme';
+import { accentFill, card, colors, radii, shadows, spacing, typography } from '../theme';
+import { Text } from '../Text';
 
 interface ActionButtonProps {
   label: string;
@@ -20,6 +20,8 @@ interface ActionButtonProps {
   /** Put the icon after the label (e.g. an arrow). */
   iconAfter?: boolean;
   accessibilityLabel?: string;
+  /** On a white card in the chat. */
+  onCard?: boolean;
 }
 
 export const ActionButton: React.FC<ActionButtonProps> = ({
@@ -32,6 +34,7 @@ export const ActionButton: React.FC<ActionButtonProps> = ({
   compact = false,
   iconAfter = false,
   accessibilityLabel,
+  onCard = false,
 }) => {
   const isPrimary = variant === 'primary';
   const isDanger = variant === 'danger';
@@ -53,6 +56,7 @@ export const ActionButton: React.FC<ActionButtonProps> = ({
         variant === 'secondary' && styles.secondary,
         isDanger && styles.danger,
         isGhost && styles.ghost,
+        onCard && (isPrimary ? styles.cardPrimary : isDanger ? styles.cardDanger : isGhost ? null : styles.cardSecondary),
         disabled && styles.disabled,
         style,
       ]}>
@@ -64,6 +68,7 @@ export const ActionButton: React.FC<ActionButtonProps> = ({
             isPrimary && styles.textPrimary,
             isDanger && styles.textDanger,
             isGhost && styles.textGhost,
+            onCard && { color: isPrimary ? '#FFFFFF' : isDanger ? card.statusDanger : isGhost ? card.accentBright : card.textPrimary },
           ]}>
           {label}
         </Text>
@@ -102,6 +107,22 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
     borderColor: 'transparent',
   },
+  cardPrimary: {
+    minHeight: 48,
+    backgroundColor: '#CF3A1B',
+    borderColor: '#CF3A1B',
+  },
+  cardSecondary: {
+    minHeight: 48,
+    borderWidth: 2,
+    backgroundColor: '#FFFFFF',
+    borderColor: card.borderStrong,
+  },
+  cardDanger: {
+    minHeight: 48,
+    backgroundColor: card.statusDangerSoft,
+    borderColor: card.statusDangerSoft,
+  },
   disabled: {
     opacity: 0.45,
   },
@@ -113,7 +134,7 @@ const styles = StyleSheet.create({
   },
   text: {
     ...typography.title,
-    fontSize: 14,
+    fontSize: 16,
     color: colors.textPrimary,
     textAlign: 'center',
   },

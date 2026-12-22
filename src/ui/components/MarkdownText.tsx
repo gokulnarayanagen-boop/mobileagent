@@ -3,7 +3,6 @@ import {
   Linking,
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
   type TextStyle,
@@ -13,6 +12,7 @@ import { DeviceAgent } from '../../native/DeviceAgent';
 import { colors, typography } from '../theme';
 import { parseMarkdown, type Block, type Inline } from '../markdown/parse';
 import type { SourceLink } from '../../types/ui';
+import { Text } from '../Text';
 
 interface MarkdownTextProps {
   text: string;
@@ -208,7 +208,7 @@ function renderBlocks(
   });
 }
 
-/** Renders a chat reply's Markdown in the Midnight style. */
+/** Renders a chat reply's Markdown in Dex's own type. */
 export const MarkdownText: React.FC<MarkdownTextProps> = ({
   text,
   streaming,
@@ -257,20 +257,20 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentSoft,
   },
   h1: {
-    fontSize: 20,
-    lineHeight: 26,
+    fontSize: 24,
+    lineHeight: 30,
     fontWeight: '700',
     marginTop: 4,
   },
   h2: {
-    fontSize: 18,
-    lineHeight: 24,
+    fontSize: 21,
+    lineHeight: 27,
     fontWeight: '700',
     marginTop: 2,
   },
   h3: {
-    fontSize: 16,
-    lineHeight: 22,
+    fontSize: 19,
+    lineHeight: 26,
     fontWeight: '600',
   },
   codeBox: {

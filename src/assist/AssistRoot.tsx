@@ -12,8 +12,6 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   useWindowDimensions,
   View,
@@ -66,6 +64,7 @@ import { MarkdownText } from '../ui/components/MarkdownText';
 import { colors, tints, type TintName } from '../ui/theme';
 import { buildScreenPrompt } from './screenPrompt';
 import { SharedVoiceNote } from './SharedVoiceNote';
+import { Text, TextInput } from '../ui/Text';
 
 interface AssistRootProps {
   mode?: 'assist' | 'share';
@@ -552,7 +551,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       <Animated.View
         style={[
           StyleSheet.absoluteFill,
-          { backgroundColor: mode === 'share' ? 'rgba(3, 6, 9, 0.72)' : 'rgba(3, 6, 9, 0.55)', opacity: fade },
+          { backgroundColor: mode === 'share' ? 'rgba(2, 20, 18, 0.72)' : 'rgba(2, 20, 18, 0.55)', opacity: fade },
         ]}>
         <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       </Animated.View>
@@ -871,7 +870,7 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 28,
     borderWidth: 1,
-    borderColor: 'rgba(148, 163, 184, 0.18)',
+    borderColor: 'rgba(166, 217, 209, 0.18)',
     backgroundColor: colors.bgElevated,
     boxShadow: '0px -10px 40px rgba(0, 0, 0, 0.5)',
   },

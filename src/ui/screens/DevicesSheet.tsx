@@ -3,8 +3,6 @@ import {
   ActivityIndicator,
   AppState,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -59,6 +57,7 @@ import {
   StatusPill,
 } from '../components/Sheet';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import { Text, TextInput } from '../Text';
 
 interface DevicesSheetProps {
   visible: boolean;

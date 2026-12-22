@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Linking, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Linking, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { KeyRound, ShieldCheck, Sparkles } from 'lucide-react-native';
 import { CLOUD_KEY_URL, CLOUD_MODELS } from '../../cloud/CloudEngine';
 import type { CloudSettings } from '../../types/ui';
 import { colors, tints } from '../theme';
 import { SegmentedControl } from './Sheet';
 import { ToggleSwitch } from './ToggleSwitch';
+import { Text, TextInput } from '../Text';
 
 interface Props {
   settings: CloudSettings;

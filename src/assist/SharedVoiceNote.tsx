@@ -4,7 +4,7 @@
  * user says so, and the audio copy is deleted as soon as it has been read.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Check, Lock, X } from 'lucide-react-native';
 import { Files } from '../native/Files';
 import { AppLaunch } from '../native/NativeBridges';
@@ -16,6 +16,7 @@ import { loadPersistedState } from '../storage/localStore';
 import { SmallButton } from '../ui/components/Sheet';
 import { colors } from '../ui/theme';
 import { DEFAULT_VOICE_SETTINGS, NoWhisperError, transcribeVoiceNote } from '../voice/VoiceService';
+import { Text } from '../ui/Text';
 
 type Step = 'reading' | 'sorting' | 'review' | 'added' | 'error';
 
@@ -271,7 +272,7 @@ const styles = StyleSheet.create({
     height: 22,
     borderRadius: 7,
     borderWidth: 2,
-    borderColor: 'rgba(148, 163, 184, 0.45)',
+    borderColor: 'rgba(166, 217, 209, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
   },

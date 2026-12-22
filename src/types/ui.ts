@@ -34,6 +34,8 @@ export interface UserPreferences {
   brief?: BriefSettings;
   /** The first-open questions were answered or skipped. */
   welcomed?: boolean;
+  /** The first minutes of the day screens (what Dex may read) are done. */
+  started?: boolean;
   /** Phone and tablet working together over the local network. */
   mesh?: MeshSettings;
 }
@@ -45,6 +47,11 @@ export interface BriefSettings {
   city?: string;
   /** The daily task that posts it. */
   taskId?: string;
+  /** The evening note, on its own switch. */
+  evening?: boolean;
+  /** "21:00" */
+  eveningTime?: string;
+  eveningTaskId?: string;
 }
 
 export type WebSearchProvider = 'basic' | 'brave' | 'searxng';

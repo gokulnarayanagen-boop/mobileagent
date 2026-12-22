@@ -37,7 +37,10 @@ import {
   type SpeedTest,
 } from './src/llm/DeviceTuning';
 import { runSpeedTest, SpeedTestStore, type SpeedTestStep } from './src/llm/SpeedTest';
-import { DEFAULT_BRIEF_TIME, nextBriefTime } from './src/brief/MorningBrief';
+import { briefCity, DEFAULT_BRIEF_TIME, nextBriefTime } from './src/brief/MorningBrief';
+import { DayStore } from './src/day/DayStore';
+import { NOTE_PROMPT, noteKind } from './src/day/noteKind';
+import { DayNative } from './src/native/DayNative';
 import { Needle, NEEDLE_MODEL } from './src/llm/Needle';
 import { getModelFile } from './src/native/NativeBridges';
 import { MemoryBank } from './src/memory/MemoryBank';
@@ -77,7 +80,6 @@ import {
 } from './src/native/NativeBridges';
 import { PlansStore, useReminders } from './src/plans/PlansStore';
 import { TaskResults } from './src/plans/ScheduledTasks';
-import { formatTime, whenLabel } from './src/plans/timeParser';
 import {
   clearPersistedState,
   loadPersistedState,
@@ -90,7 +92,6 @@ import type {
   ModelItem,
   PermissionItem,
   PersonalizeTab,
-  ProactiveSummary,
   RoutineItem,
   RuntimeConfig,
   ToolPolicyItem,
@@ -104,7 +105,8 @@ import { AccessSheet } from './src/ui/screens/AccessSheet';
 import { ActivitySheet } from './src/ui/screens/ActivitySheet';
 import { AgentScreen } from './src/ui/screens/AgentScreen';
 import { DevicesSheet } from './src/ui/screens/DevicesSheet';
-import { WelcomeScreen } from './src/ui/components/WelcomeScreen';
+import { DayShell, placeFor, usePlace } from './src/ui/day/DayShell';
+import { DEFAULT_EVENING_TIME, type YouSheet } from './src/ui/day/YouScreen';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
 import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
@@ -114,45 +116,18 @@ import { VoiceSettingsSheet } from './src/ui/screens/VoiceSettingsSheet';
 import { colors } from './src/ui/theme';
 import { DEFAULT_VOICE_SETTINGS } from './src/voice/VoiceService';
 
+const VOICE_NAMES: Record<VoiceSettings['engine'], string> = { system: 'Phone', whisper_base: 'Whisper', whisper_small: 'Whisper, larger' };
+
 const OPENABLE_SHEETS: ActiveSheet[] = [
   'personalize',
   'models',
   'access',
   'gallery',
-  'plans',
   'activity',
   'voice',
   'shortcuts',
   'devices',
 ];
-
-/** The next reminder still to come in the next 12 hours, if any. */
-function nextReminderCard(): ProactiveSummary | null {
-  const now = Date.now();
-  const soon = PlansStore.all().filter(
-    r => !r.done && r.dueAt > now && r.dueAt - now < 12 * 3600000,
-  );
-  if (!soon.length) return null;
-  const first = soon[0];
-  const lines = [first.note ? `${first.title} · ${first.note}` : first.title];
-  if (soon.length > 1) {
-    lines.push(
-      `Then ${soon[1].title} at ${formatTime(soon[1].dueAt)}${
-        soon.length > 2 ? ` and ${soon.length - 2} more` : ''
-      }`,
-    );
-  }
-  return {
-    kind: 'plans',
-    title: `Next up at ${formatTime(first.dueAt)}`,
-    timeLabel: whenLabel(first.dueAt).split(' · ')[0],
-    lines,
-    actionLabel: 'See my day',
-    actionPrompt: "What's on my plan today?",
-    secondaryLabel: 'Open Plans',
-    secondarySheet: 'plans',
-  };
-}
 
 function buildModelsFromDisk(
   diskFiles: LocalModelFile[],
@@ -452,16 +427,6 @@ function createEmptySession(temporary = false): ChatSession {
   };
 }
 
-const DEFAULT_PROACTIVE: ProactiveSummary = {
-  kind: 'ready',
-  title: 'Ready on your phone',
-  lines: [
-    'Check unread notifications, SMS, battery, or control apps locally.',
-  ],
-  actionLabel: 'Open controls',
-  actionPrompt: 'Check battery and device controls',
-};
-
 function AppShell() {
   const insets = useSafeAreaInsets();
   const [hydrated, setHydrated] = useState(false);
@@ -503,8 +468,6 @@ function AppShell() {
   const speedTestCancel = useRef(false);
   /** The settings were chosen (by the user or a test), so specs don't override them. */
   const configChosen = useRef(false);
-  const smsSetupPromptedRef = useRef(false);
-  const [smsSetupPrompted, setSmsSetupPrompted] = useState(false);
   const prefsForWarmUp = useRef(preferences);
   prefsForWarmUp.current = preferences;
   const chatForWarmUp = useRef<ChatSession | null>(null);
@@ -528,12 +491,13 @@ function AppShell() {
     useState<ToolPolicyItem[]>(INITIAL_POLICIES);
   const policiesRef = useRef(toolPolicies);
   policiesRef.current = toolPolicies;
-  const [proactiveSummary, setProactiveSummary] =
-    useState<ProactiveSummary>(DEFAULT_PROACTIVE);
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(
     DEFAULT_VOICE_SETTINGS,
   );
-  const [plansFocusAdd, setPlansFocusAdd] = useState(false);
+  /** Counts up: the chat starts listening each time. */
+  const [talkNow, setTalkNow] = useState(0);
+  const at = usePlace();
+  const { goTab, openPage, setPlace } = at;
   const [pendingPrompt, setPendingPrompt] = useState<{
     id: string;
     text: string;
@@ -570,74 +534,7 @@ function AppShell() {
       );
       setPermissions(mapPermissionsToItems(permStatus));
 
-      // Build live proactive card from real phone state
-      const notifications = permStatus.notificationListener
-        ? await DeviceAgent.getRecentNotifications(undefined, 5).catch(() => [])
-        : [];
-      const smsList = permStatus.smsRead
-        ? await DeviceAgent.readSms(10).catch(() => [])
-        : [];
-      const devStatus = DeviceAgent.isAvailable()
-        ? await DeviceAgent.getDeviceStatus().catch(() => null)
-        : null;
-
       await PlansStore.refresh();
-      const plansCard = nextReminderCard();
-
-      const unreadSms = smsList.filter(s => s.isInbox && s.isRead === false);
-
-      if (notifications.length > 0 || unreadSms.length > 0) {
-        const lines: string[] = [];
-        for (const n of notifications.slice(0, 2)) {
-          lines.push(`${n.title} · ${n.text || n.appName}`);
-        }
-        for (const s of unreadSms) {
-          if (lines.length >= 2) break;
-          lines.push(`${s.contactName || s.address} · ${s.body}`);
-        }
-        const total = notifications.length + unreadSms.length;
-        const smsOnly = notifications.length === 0;
-        setProactiveSummary({
-          kind: 'messages',
-          title: smsOnly
-            ? `${unreadSms.length} unread SMS`
-            : `${total} recent ${total === 1 ? 'message' : 'messages'}`,
-          timeLabel: 'Live',
-          lines,
-          actionLabel: smsOnly ? 'Read SMS' : 'Catch me up',
-          actionPrompt: smsOnly ? 'Read my recent SMS' : 'Summarize my unread messages',
-        });
-      } else if (plansCard) {
-        setProactiveSummary(plansCard);
-      } else if (devStatus) {
-        // Storage is what people mean by "free"; RAM looks low by design on
-        // Android (recent apps stay cached), so it lives in AI models instead.
-        const freeDiskGb = mem ? Math.round(mem.freeDiskBytes / 1024 ** 3) : null;
-        const needsSmsOrNotif = !permStatus.smsRead || !permStatus.notificationListener;
-        setProactiveSummary({
-          kind: 'device',
-          title:
-            freeDiskGb !== null
-              ? `Battery ${devStatus.batteryPct}% · ${freeDiskGb} GB free space`
-              : `Battery ${devStatus.batteryPct}%${devStatus.isCharging ? ' · charging' : ''}`,
-          timeLabel: devStatus.networkType,
-          lines: [
-            !permStatus.smsRead
-              ? 'Turn on Messages & contacts so I can read new SMS messages.'
-              : permStatus.notificationListener
-                ? 'You’re all caught up. No unread alerts.'
-                : 'Turn on notification access so I can catch you up on WhatsApp and other apps.',
-          ],
-          actionLabel: 'Open controls',
-          actionPrompt: 'Check battery and device controls',
-          ...(needsSmsOrNotif
-            ? {
-                secondaryLabel: 'Set up access',
-                secondarySheet: 'access' as ActiveSheet,
-              }
-            : {}),
-        });
-      }
     } catch {
       // Safe fallback in non-Android test environments
       if (!diskReadRef.current) setBringingBack(false);
@@ -676,10 +573,6 @@ function AppShell() {
         }
         if (saved.runtimeConfigChosen) {
           configChosen.current = true;
-        }
-        if (saved.smsSetupPrompted) {
-          smsSetupPromptedRef.current = true;
-          setSmsSetupPrompted(true);
         }
         if (saved.toolPolicies) {
           const savedPolicies = saved.toolPolicies;
@@ -759,7 +652,6 @@ function AppShell() {
         preferences,
         runtimeConfig,
         runtimeConfigChosen: configChosen.current,
-        smsSetupPrompted,
         toolPolicies,
         voiceSettings,
         loadedModelId: loadedModelId ?? lastModelRef.current,
@@ -773,38 +665,21 @@ function AppShell() {
     activeSessionId,
     preferences,
     runtimeConfig,
-    smsSetupPrompted,
     toolPolicies,
     voiceSettings,
   ]);
 
-  // First open: ask what to call the user and this device, before anything else.
-  const askNames = hydrated && !preferences.welcomed && !preferences.displayName.trim();
+  // Once for everyone, also after the update that brought the day screens.
+  const firstMinutes = hydrated && !preferences.started;
 
-  // Prompt once right after app install for Messages & contacts so existing/previous SMS are readable immediately.
+  // What the day screens and the notes need to know from the settings.
+  const city = briefCity(preferences);
   useEffect(() => {
-    if (!hydrated || askNames || smsSetupPromptedRef.current || !DeviceAgent.isAvailable()) return;
-    let alive = true;
-    (async () => {
-      try {
-        const status = await DeviceAgent.getPermissionStatus();
-        if (!alive) return;
-        smsSetupPromptedRef.current = true;
-        setSmsSetupPrompted(true);
-        if (!status.smsRead) {
-          await DeviceAgent.requestRuntimePermissions(['sms_contacts']).catch(() => null);
-          if (alive) {
-            refreshNativeState();
-          }
-        }
-      } catch {
-        // Safe fallback in non-native environments
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [askNames, hydrated, refreshNativeState]);
+    if (hydrated) DayStore.setCity(city);
+  }, [city, hydrated]);
+  useEffect(() => {
+    if (hydrated) DayNative.setNoteVoice(voiceSettings.voiceName ?? null, voiceSettings.speechRate).catch(() => undefined);
+  }, [hydrated, voiceSettings.speechRate, voiceSettings.voiceName]);
 
   // Saved chats are on screen: let the splash (orb) go after this frame.
   useEffect(() => {
@@ -947,6 +822,7 @@ function AppShell() {
         // A scheduled task's notification: open its answer.
         const id = payload.openSession;
         setActiveSheet('none');
+        goTab('ask');
         TaskResults.takePending().then(list => {
           addTaskSessions(list);
           setActiveSessionId(id);
@@ -969,6 +845,7 @@ function AppShell() {
       }
       if (prompt || payload.sharedFile?.path) {
         setActiveSheet('none');
+        goTab('ask');
         openFreshChat();
         setPendingPrompt({
           id: `launch_${Date.now()}`,
@@ -976,12 +853,16 @@ function AppShell() {
           sharedFile: payload.sharedFile,
         });
       }
-      if (sheet && OPENABLE_SHEETS.includes(sheet as ActiveSheet)) {
+      const place = placeFor(sheet);
+      if (place) {
         if (sheet === 'plans') PlansStore.refresh();
+        setActiveSheet('none');
+        setPlace(place);
+      } else if (sheet && OPENABLE_SHEETS.includes(sheet as ActiveSheet)) {
         setActiveSheet(sheet as ActiveSheet);
       }
     },
-    [addTaskSessions, openFreshChat],
+    [addTaskSessions, goTab, openFreshChat, setPlace],
   );
 
   // Prompts and sheets handed over by the assist panel, the share menu
@@ -995,13 +876,21 @@ function AppShell() {
   }, [handleLaunch, hydrated]);
 
   const handleOpenSheet = useCallback(
-    (sheet: ActiveSheet, opts?: { add?: boolean }) => {
-      setPlansFocusAdd(sheet === 'plans' && !!opts?.add);
+    (sheet: ActiveSheet) => {
       setDrawerOpen(false);
-      setActiveSheet(sheet);
+      if (sheet === 'plans') goTab('plans');
+      else setActiveSheet(sheet);
     },
-    [],
+    [goTab],
   );
+
+  /** A row in You, or the last line of Plans. */
+  const handleYouSheet = useCallback((sheet: YouSheet | 'plans') => {
+    if (sheet === 'about' || sheet === 'backup') {
+      setPersonalizeTab('profile');
+      setActiveSheet('personalize');
+    } else setActiveSheet(sheet);
+  }, []);
 
   const handleTogglePinSession = useCallback((sessionId: string) => {
     setSessions(prev =>
@@ -1450,36 +1339,40 @@ function AppShell() {
     if (loadedModelId) loadModel(loadedModelId, next);
   }, [loadModel, loadedModelId, recommendedConfig, runtimeConfig]);
 
-  /** Morning brief on/off, time, city: keeps one daily "Morning brief" task in step. */
-  const handleBriefChange = useCallback(
-    async (next: Partial<BriefSettings>) => {
-      const merged: BriefSettings = { time: DEFAULT_BRIEF_TIME, ...(preferences.brief ?? {}), ...next };
-      try {
-        const existing = merged.taskId ? PlansStore.find(merged.taskId) : undefined;
-        if (merged.enabled) {
-          const dueAt = nextBriefTime(merged.time ?? DEFAULT_BRIEF_TIME);
-          if (existing) {
-            await PlansStore.update(existing.id, { dueAt, repeat: 'daily', done: false });
-          } else {
-            const { item } = await PlansStore.add({
-              title: 'Morning brief',
-              dueAt,
-              repeat: 'daily',
-              prompt: 'morning brief',
-            });
-            merged.taskId = item.id;
-          }
-        } else if (existing) {
-          await PlansStore.remove(existing.id);
-          merged.taskId = undefined;
+  /** The morning and evening notes: each keeps one daily task in step with its switch and time. */
+  const briefJob = useRef<Promise<void>>(Promise.resolve());
+  const handleBriefChange = useCallback((next: Partial<BriefSettings>) => {
+    setPreferences(prev => ({ ...prev, brief: { ...(prev.brief ?? {}), ...next } }));
+    const want: BriefSettings = { ...(preferencesRef.current.brief ?? {}), ...next };
+    preferencesRef.current = { ...preferencesRef.current, brief: want };
+    // One after the other: two quick taps must not make two tasks.
+    briefJob.current = briefJob.current.then(async () => {
+      const b = preferencesRef.current.brief ?? {};
+      const keep = async (on: boolean, id: string | undefined, title: string, prompt: string, time: string): Promise<string | undefined> => {
+        const existing = (id ? PlansStore.find(id) : undefined) ?? PlansStore.all().find(r => r.prompt === prompt && r.repeat === 'daily');
+        if (!on) {
+          if (existing) await PlansStore.remove(existing.id);
+          return undefined;
         }
+        const dueAt = nextBriefTime(time);
+        if (existing) {
+          await PlansStore.update(existing.id, { dueAt, repeat: 'daily', done: false });
+          return existing.id;
+        }
+        return (await PlansStore.add({ title, dueAt, repeat: 'daily', prompt })).item.id;
+      };
+      try {
+        const ids = {
+          taskId: await keep(!!b.enabled, b.taskId, 'Morning note', NOTE_PROMPT.morning, b.time ?? DEFAULT_BRIEF_TIME),
+          eveningTaskId: await keep(!!b.evening, b.eveningTaskId, 'Evening note', NOTE_PROMPT.evening, b.eveningTime ?? DEFAULT_EVENING_TIME),
+        };
+        preferencesRef.current = { ...preferencesRef.current, brief: { ...(preferencesRef.current.brief ?? {}), ...ids } };
+        setPreferences(prev => ({ ...prev, brief: { ...(prev.brief ?? {}), ...ids } }));
       } catch {
-        // Saved anyway; the task is set again on the next change.
+        // The switch is saved anyway; the task is set again on the next change.
       }
-      setPreferences(prev => ({ ...prev, brief: merged }));
-    },
-    [preferences.brief],
-  );
+    });
+  }, []);
 
   // After a restart or update: load the model the user had, once it's found on disk and device specs are ready.
   useEffect(() => {
@@ -1801,7 +1694,7 @@ function AppShell() {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
   const dueToday = reminders.filter(
-    r => !r.done && r.dueAt >= Date.now() && r.dueAt <= endOfToday.getTime(),
+    r => !r.done && !noteKind(r.prompt) && r.dueAt >= Date.now() && r.dueAt <= endOfToday.getTime(),
   );
   const openTodos = todosForRange(todos, startOfToday.getTime(), endOfToday.getTime()).filter(
     t => !isTodoDone(t),
@@ -1810,6 +1703,17 @@ function AppShell() {
   const plansLeftToday =
     openTodos.length + dueToday.filter(r => !openTodos.some(t => t.reminderId === r.id)).length;
   const closeSheet = () => setActiveSheet('none');
+  // The day screens cover the chat, which stays as it was underneath.
+  const chatCovered = firstMinutes || at.place.tab !== 'ask' || at.place.pages.length > 0;
+  const linked = preferences.mesh?.linkedDevices?.length ?? 0;
+  const youInfo = {
+    name: preferences.displayName.trim(),
+    model: loadedModel ? loadedModel.name : modelLoading ? 'Loading' : 'None yet',
+    voice: VOICE_NAMES[voiceSettings.engine],
+    access: `${permissionsReadyCount} of ${permissions.length} on`,
+    devices: linked || preferences.mesh?.pairedPeerUrl ? `${Math.max(1, linked)} linked` : 'None',
+    brief: preferences.brief,
+  };
 
   return (
     <View style={[styles.container, isTablet && styles.tabletShell, !isTablet && { paddingTop: insets.top }]}>
@@ -1844,18 +1748,19 @@ function AppShell() {
         />
       ) : null}
 
-      <View style={[styles.mainPane, isTablet && { paddingTop: insets.top }]}>
+      <View style={[styles.mainPane, isTablet && { paddingTop: insets.top }]} importantForAccessibility={chatCovered ? 'no-hide-descendants' : 'auto'}>
         <AgentScreen
           session={activeSession}
           preferences={preferences}
           runtimeConfig={runtimeConfig}
           toolPolicies={toolPolicies}
-          proactiveSummary={proactiveSummary}
           loadedModelName={loadedModel ? loadedModel.name : null}
           modelLoading={modelLoading}
-          plansLeftToday={plansLeftToday}
           bottomInset={insets.bottom}
           isTablet={isTablet}
+          talkNow={talkNow}
+          onCloseChat={() => goTab('today')}
+          onOpenMemory={() => openPage('memory')}
           onUpdateSession={handleUpdateSession}
           onOpenDrawer={() => setDrawerOpen(true)}
           onNewChat={handleNewChat}
@@ -1950,6 +1855,7 @@ function AppShell() {
         }
         onRunRoutine={routine => {
           setPreferences(prev => ({ ...prev, activeRoutineId: routine.id }));
+          goTab('ask');
           handleNewChat();
         }}
         onResetDemoData={handleResetDemoData}
@@ -1966,19 +1872,23 @@ function AppShell() {
         onClose={() => setActiveSheet('none')}
       />
 
-      <WelcomeScreen
-        visible={askNames}
-        onDone={({ name, deviceName }) =>
-          setPreferences(prev => ({
-            ...prev,
-            welcomed: true,
-            ...(name ? { displayName: name } : null),
-            ...(deviceName
-              ? { mesh: { ...DEFAULT_MESH, ...(prev.mesh ?? {}), deviceName } }
-              : null),
-          }))
-        }
-      />
+      {hydrated ? (
+        <DayShell
+          at={at}
+          top={insets.top}
+          bottom={insets.bottom}
+          voice={voiceSettings}
+          info={youInfo}
+          first={firstMinutes}
+          onStarted={() => setPreferences(prev => ({ ...prev, started: true, welcomed: true }))}
+          onBrief={handleBriefChange}
+          onSheet={handleYouSheet}
+          onTalk={() => {
+            goTab('ask');
+            setTalkNow(n => n + 1);
+          }}
+        />
+      ) : null}
 
       <ModelsSheet
         visible={activeSheet === 'models'}
@@ -2074,14 +1984,10 @@ function AppShell() {
       <PlansSheet
         visible={activeSheet === 'plans'}
         voiceSettings={voiceSettings}
-        focusAdd={plansFocusAdd}
         brief={preferences.brief}
         onChangeBrief={handleBriefChange}
         onOpenVoiceSettings={() => setActiveSheet('voice')}
-        onClose={() => {
-          setPlansFocusAdd(false);
-          closeSheet();
-        }}
+        onClose={closeSheet}
       />
 
       <ActivitySheet visible={activeSheet === 'activity'} onClose={closeSheet} />
@@ -2110,9 +2016,10 @@ function AppShell() {
             },
           }))
         }
-        onRunPrompt={text =>
-          setPendingPrompt({ id: `mesh_q_${Date.now()}`, text })
-        }
+        onRunPrompt={text => {
+          goTab('ask');
+          setPendingPrompt({ id: `mesh_q_${Date.now()}`, text });
+        }}
         onClose={closeSheet}
       />
     </View>

@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Image,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -11,6 +10,7 @@ import { FileText, X } from 'lucide-react-native';
 import { attachmentMeta, kindLabel } from '../../attachments/Attachments';
 import type { Attachment } from '../../types/ui';
 import { colors, tints } from '../theme';
+import { Text } from '../Text';
 
 const fileUri = (path: string) => (path.startsWith('file://') ? path : `file://${path}`);
 

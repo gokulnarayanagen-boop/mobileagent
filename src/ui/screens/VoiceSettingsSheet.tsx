@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ScrollView,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -38,6 +37,7 @@ import {
   Section,
   SegmentedControl,
 } from '../components/Sheet';
+import { Text } from '../Text';
 
 interface VoiceSettingsSheetProps {
   visible: boolean;
@@ -692,7 +692,7 @@ const styles = StyleSheet.create({
     height: 22,
     borderRadius: 11,
     borderWidth: 2,
-    borderColor: 'rgba(148, 163, 184, 0.40)',
+    borderColor: 'rgba(166, 217, 209, 0.40)',
     alignItems: 'center',
     justifyContent: 'center',
   },

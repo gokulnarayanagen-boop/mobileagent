@@ -7,7 +7,6 @@ import {
   ScrollView,
   StatusBar,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -34,6 +33,7 @@ import {
 } from '../../voice/VoiceService';
 import { colors, palette } from '../theme';
 import { DeviceAgent } from '../../native/DeviceAgent';
+import { Text } from '../Text';
 
 interface VoiceOverlayProps {
   visible: boolean;

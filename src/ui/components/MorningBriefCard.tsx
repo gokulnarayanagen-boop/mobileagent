@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { Sunrise } from 'lucide-react-native';
 import type { BriefSettings } from '../../types/ui';
 import { DEFAULT_BRIEF_TIME } from '../../brief/MorningBrief';
 import { ToggleSwitch } from './ToggleSwitch';
 import { colors } from '../theme';
+import { Text, TextInput } from '../Text';
 
 const TIMES = ['06:30', '07:00', '07:30', '08:00', '09:00'];
 

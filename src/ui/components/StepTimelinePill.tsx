@@ -6,13 +6,13 @@ import React, { useState } from 'react';
 import {
   ActivityIndicator,
   StyleSheet,
-  Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { Check, ChevronDown, ChevronUp, CircleAlert, Minus } from 'lucide-react-native';
 import type { ToolCallStatus, ToolCallTrace } from '../../types/ui';
 import { colors, tints } from '../theme';
+import { Text } from '../Text';
 
 interface StepTimelinePillProps {
   traces: ToolCallTrace[];

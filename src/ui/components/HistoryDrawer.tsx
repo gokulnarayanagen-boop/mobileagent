@@ -6,8 +6,6 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -40,6 +38,7 @@ import type {
 import { chatPreview, isSameDay, whenLabel } from '../chatPreview';
 import { colors, tints, type TintName } from '../theme';
 import { BreathingMark } from './BreathingMark';
+import { Text, TextInput } from '../Text';
 
 interface HistoryDrawerProps {
   visible: boolean;
