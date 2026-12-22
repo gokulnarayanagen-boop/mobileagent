@@ -159,7 +159,9 @@ describe('ToolRegistry', () => {
 
   test('buildSystemPrompt stays compact for fast prefill while listing all tools and honoring exclude', () => {
     const prompt = buildSystemPrompt(BASE_PREFS, '2026-12-09T10:00:00.000Z');
-    expect(estimateTokens(prompt)).toBeLessThan(950);
+    expect(estimateTokens(prompt)).toBeLessThan(1200);
+    // What a chat really starts with: the tools come with the messages.
+    expect(estimateTokens(buildSystemPrompt(BASE_PREFS, '2026-12-09T10:00:00.000Z', { toolsInMessages: true }))).toBeLessThan(300);
     for (const name of Object.keys(TOOL_SPECS)) {
       expect(prompt).toContain(name);
     }

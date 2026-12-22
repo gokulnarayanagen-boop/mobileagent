@@ -19,8 +19,8 @@ export function parseScreenControl(raw: string): ScreenControl | null {
   }
   if (/^(?:show|open)\s+(?:the\s+)?recent\s+apps$/i.test(p)) return { kind: 'press', action: 'recents' };
   if (/^(?:pause|resume)$/i.test(p)) return { kind: 'media', action: p.toLowerCase() as 'pause' | 'resume' };
-  if (/^lock(?:\s+the)?\s+(?:screen|device)$/i.test(p)) return { kind: 'press', action: 'lock' };
-  if (/^take\s+(?:a\s+)?screen\s?shot$/i.test(p)) return { kind: 'press', action: 'screenshot' };
+  if (/^lock\s+(?:(?:the|my|this)\s+)?(?:screen|device|phone|mobile)$/i.test(p)) return { kind: 'press', action: 'lock' };
+  if (/^(?:(?:take|capture|get|grab)\s+(?:a\s+|the\s+)?)?screen\s?shot$|^capture\s+(?:(?:the|my|this)\s+)?screen$/i.test(p)) return { kind: 'press', action: 'screenshot' };
   if (/^(?:which|what)\s+app\s+is\s+(?:currently\s+)?(?:open(?:ed)?|running|on(?:\s+the)?\s+screen)(?:\s+currently)?$/i.test(p)) {
     return { kind: 'front_app' };
   }

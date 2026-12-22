@@ -77,7 +77,8 @@ export function checkToolArgs(name: string, raw: Args, said = '', now = new Date
       return { args: { ...args, hour, minute: Math.max(0, Math.min(59, minute)) } };
     }
     case 'set_timer': {
-      const theirs = /\btimer\b|\bcountdown\b/i.test(said) ? parseDuration(said) : null;
+      // The length they said, not the model's sum: it makes 780 seconds of twelve minutes.
+      const theirs = said ? parseDuration(said) : null;
       const given = [args.duration, args.time, args.length].map(str).filter(Boolean).map(t => parseDuration(t)).find(Boolean);
       const seconds =
         theirs?.seconds ??
@@ -91,6 +92,14 @@ export function checkToolArgs(name: string, raw: Args, said = '', now = new Date
       const s = str(args.stream).toLowerCase();
       const stream = /ring/.test(s) ? 'ring' : /alarm/.test(s) ? 'alarm' : /notif/.test(s) ? 'notification' : 'media';
       return { args: { ...args, stream, percent: Math.max(0, Math.min(100, percent)) } };
+    }
+    case 'get_calendar_events': {
+      const day = said.match(/\b(?:today|tonight|tomorrow|(?:this|next)\s+week(?:end)?|weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i)?.[0];
+      return { args: { ...args, range: day ?? (str(args.range) || 'today') } };
+    }
+    case 'get_expense_summary': {
+      const span = said.match(/\b(?:today|yesterday|week|month)\b/i)?.[0]?.toLowerCase();
+      return { args: { ...args, period: span ?? (str(args.period) || 'today') } };
     }
     case 'set_brightness': {
       const percent = numberOf(args.percent ?? args.level ?? args.brightness ?? args.value);
@@ -165,6 +174,9 @@ export function checkToolArgs(name: string, raw: Args, said = '', now = new Date
       return query ? { args: { ...args, query } } : need('query', 'What should I play?');
     }
     case 'control_media': {
+      // "Skip this one": their word, whatever the model picked.
+      const theirs = /\b(?:skip|next)\b/i.test(said) ? 'next' : /\b(?:previous|last\s+song)\b/i.test(said) ? 'previous' : /\b(?:pause|stop)\b/i.test(said) ? 'pause' : null;
+      if (theirs) return { args: { ...args, action: theirs } };
       const a = str(args.action ?? args.command).toLowerCase().replace(/[\s-]+/g, '_');
       const action = ({ resume: 'play', next_track: 'next', skip: 'next', previous_track: 'previous', prev: 'previous' } as Record<string, string>)[a] ?? a;
       return ['play', 'pause', 'toggle', 'next', 'previous', 'stop', 'mute', 'unmute'].includes(action) ? { args: { ...args, action } } : need('action', 'Play, pause or skip?');

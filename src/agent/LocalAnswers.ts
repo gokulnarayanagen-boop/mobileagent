@@ -688,7 +688,8 @@ export function parseQuickActionIntent(prompt: string, now = new Date()): QuickA
       /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:check|show|get|what(?:'s|\s+is)|how\s+much(?:\s+is)?)\s+(?:my\s+)?(?:battery(?:\s+(?:level|percentage|percent|status|left|charge))?|ram|memory|storage)(?:\s+(?:and|&)\s+(?:device|phone)\s+(?:controls?|status))?$/i.test(
         clean,
       ) ||
-      /^(?:my\s+)?battery(?:\s+(?:level|percentage|percent|status|left|charge))?$/i.test(clean);
+      /^(?:my\s+)?battery(?:\s+(?:level|percentage|percent|status|left|charge))?$/i.test(clean) ||
+      /^(?:how\s+(?:much|full|low)\s+(?:is\s+)?(?:(?:the|my|phone)\s+)*(?:battery|charge)(?:\s+(?:is|do\s+i\s+have|have\s+i\s+got))?(?:\s+(?:left|remaining|now))?|is\s+(?:my|the)\s+(?:phone|battery)\s+(?:charging|low|full|about\s+to\s+die|dying))$/i.test(clean);
     if (wantsControls || wantsBattery) {
       return { kind: 'device_status' };
     }

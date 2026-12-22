@@ -48,7 +48,7 @@ describe('the model never reads the same chat twice', () => {
   test('tools are listed once per chat', async () => {
     const history = said(asks[0], 'Fine.');
     const all = (await sent(asks[2], history)).map(m => m.content).join('\n');
-    expect(all.split('- set_brightness(').length).toBe(2);
+    expect(all.split('"name":"set_brightness"').length).toBe(2);
   });
 
   test('the early read is the start of the real request', async () => {

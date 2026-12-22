@@ -174,10 +174,14 @@ export function parseIrCommand(
   return { deviceType, brand, action };
 }
 
+/** "Right up", "all the way down": the end of the scale, not one step. */
+const ALL_THE_WAY = /\b(?:right|all\s+the\s+way|fully|completely)\s+(up|down)\b/i;
+
 /** "Increase by 20", "turn it up", "louder": which way, and how much if said. */
 function stepOf(lower: string, up: RegExp, down: RegExp): { up: boolean; by: number | null } | null {
   // "Increase the volume to 60%" is a level, not a step.
   if (/\bto\s+(?:\d|max|full|half|the\s+max|maximum|min|zero|the\s+(?:highest|lowest|full))/i.test(lower)) return null;
+  if (ALL_THE_WAY.test(lower)) return null;
   const goesUp = up.test(lower) || /\b(?:increase|raise|boost|turn\b.*\bup|bump\s+up|up|more|higher)\b/i.test(lower);
   const goesDown = down.test(lower) || /\b(?:decrease|reduce|lower|turn\b.*\bdown|bring\s+down|down|less)\b/i.test(lower);
   if (goesUp === goesDown) return null;
@@ -189,6 +193,8 @@ function stepOf(lower: string, up: RegExp, down: RegExp): { up: boolean; by: num
 
 /** "40%", "full", "half", "max": the level asked for. */
 function levelOf(lower: string): number | null {
+  const end = lower.match(ALL_THE_WAY);
+  if (end) return end[1].toLowerCase() === 'up' ? 100 : 0;
   const pct = lower.match(/\b(\d{1,3})\s*%?/);
   if (pct) return Math.max(0, Math.min(100, Number(pct[1])));
   if (/\b(?:max|maximum|full|highest)\b/i.test(lower)) return 100;
@@ -316,7 +322,8 @@ export function parseDeviceCommand(
   }
 
   // 7. Volume: a level, or a step up or down
-  const loudness = /\b(?:louder|quieter|too\s+(?:loud|low|quiet))\b/i.test(lower) && !/\b(?:tv|television)\b/i.test(lower);
+  const cannotHear = /\b(?:can(?:['’]?t|not)|barely|hardly|unable\s+to)\s+(?:even\s+|really\s+|properly\s+)?hear\b(?!\s+(?:you|me|him|her|them|back|from)\b)/i.test(lower);
+  const loudness = (cannotHear || /\b(?:louder|quieter|too\s+(?:loud|low|quiet))\b/i.test(lower)) && !/\b(?:tv|television)\b/i.test(lower);
   if (/\bvolume\b/i.test(lower) || loudness || /\b(?:increase|raise|decrease|reduce|lower)\s+(?:the\s+)?sound\b/i.test(lower)) {
     const stream = /\bring(?:er|tone|ing)?\b/i.test(lower)
       ? 'ring'
@@ -325,7 +332,7 @@ export function parseDeviceCommand(
         : /\bnotif(?:ication)?s?\b/i.test(lower)
           ? 'notification'
           : 'media';
-    const step = stepOf(lower, /\b(?:louder|too\s+(?:low|quiet))\b/i, /\b(?:quieter|too\s+loud)\b/i);
+    const step = cannotHear ? { up: true, by: 25 } : stepOf(lower, /\b(?:louder|too\s+(?:low|quiet))\b/i, /\b(?:quieter|too\s+loud)\b/i);
     if (step && !/\b(?:tv|television)\b/i.test(lower)) return { kind: 'volume_step', stream, up: step.up, by: step.by ?? 15 };
     const level = levelOf(lower);
     if (level !== null) return { kind: 'volume', stream, percent: level };
@@ -335,13 +342,15 @@ export function parseDeviceCommand(
   }
 
   // 8. Brightness: a level, or a step up or down
+  const cannotSee = /\b(?:can(?:['’]?t|not)|barely|hardly|unable\s+to)\s+(?:even\s+|really\s+|properly\s+)?(?:see|read)\s+(?:anything\s+on\s+)?(?:my\s+|the\s+|this\s+)?(?:screen|display)\b/i.test(lower);
   if (
     /\bbrightness\b/i.test(lower) ||
     /\bdim\s+(?:the\s+|my\s+)?screen\b/i.test(lower) ||
     /\b(?:brighter|dimmer)\b/i.test(lower) ||
-    /\bscreen\b.*\btoo\s+(?:dark|bright|dim)\b/i.test(lower)
+    /\bscreen\b.*\btoo\s+(?:dark|bright|dim)\b/i.test(lower) ||
+    cannotSee
   ) {
-    const step = stepOf(lower, /\b(?:brighter|too\s+(?:dark|dim))\b/i, /\b(?:dimmer|darker|too\s+bright)\b/i);
+    const step = cannotSee ? { up: true, by: 40 } : stepOf(lower, /\b(?:brighter|too\s+(?:dark|dim))\b/i, /\b(?:dimmer|darker|too\s+bright)\b/i);
     if (step) return { kind: 'brightness_step', up: step.up, by: step.by ?? 20 };
     const level = levelOf(lower);
     if (level !== null) return { kind: 'brightness', percent: Math.max(5, level) };
@@ -414,7 +423,7 @@ export function parseDeviceCommand(
 
   // 9b. Maps navigation & nearby search
   const navMatch = normalized.match(
-    /^(?:please\s+|can\s+you\s+)?(?:navigate\s+to|start\s+navigation\s+to|(?:get\s+|give\s+me\s+|show\s+)?directions\s+to|take\s+me\s+to|route\s+to)\s+(.+)$/i,
+    /^(?:please\s+|can\s+you\s+)?(?:navigate\s+to|start\s+navigation\s+to|(?:get\s+|give\s+me\s+|show\s+)?directions\s+to|take\s+me\s+to|get\s+me\s+to(?=\s+(?:the|my|home|work|office)\b)|route\s+to)\s+(.+)$/i,
   );
   if (navMatch && navMatch[1].trim()) {
     let dest = navMatch[1].trim();

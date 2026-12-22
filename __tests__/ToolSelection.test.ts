@@ -1,4 +1,4 @@
-import { groupsFor, selectTools, TOOL_GROUPS } from '../src/tools/ToolSelection';
+import { groupsFor, plainlyMeant, selectTools, TOOL_GROUPS } from '../src/tools/ToolSelection';
 import { buildSystemPrompt, TOOL_SPECS } from '../src/tools/ToolRegistry';
 import type { UserPreferences } from '../src/types/ui';
 
@@ -32,8 +32,39 @@ describe('picking tools for a request', () => {
     expect(tools).toContain('set_volume');
   });
 
-  test('memory saving stays available when memory is on', () => {
-    expect(selectTools('tell me a joke', null, { memory: true, available })).toEqual(['save_memory']);
+  // Offered with every message, a small model used it for everything it could not place.
+  test('memory saving is offered for lasting facts, not for small talk', () => {
+    const saves = (t: string, memory = true) => selectTools(t, null, { memory, available }).includes('save_memory');
+    expect(saves('remember that my locker is 42')).toBe(true);
+    expect(saves('I am allergic to peanuts')).toBe(true);
+    expect(saves('my sister lives in Chennai')).toBe(true);
+    expect(saves('tell me a joke')).toBe(false);
+    expect(saves('my day was awful')).toBe(false);
+    expect(saves('I am allergic to peanuts', false)).toBe(false);
+  });
+
+  test.each([
+    ['it is too dark here, give me some light', 'set_flashlight'],
+    ['share internet from my phone', 'set_hotspot'],
+    ['I need cash, where is an ATM', 'search_maps'],
+    ['stop the screen from turning when I lie down', 'set_auto_rotate'],
+    ['I cannot find my phone, make it ring', 'ring_phone'],
+    ['let Priya know I am late', 'send_sms'],
+    ['put on some old songs', 'play_media_query'],
+    ['I do not want any calls for an hour', 'set_dnd'],
+  ])('%s → %s is among the first', (said, tool) => {
+    expect(selectTools(said, null, { memory: true, available }).slice(0, 4)).toContain(tool);
+  });
+
+  test('what must be read first, and what can be done', () => {
+    const look = (t: string) => plainlyMeant(t, available).look;
+    expect(look('is my phone about to die')).toBe('get_device_status');
+    expect(look('who sang this')).toBe('get_now_playing');
+    expect(look('did the bank send me a code')).toBe('get_latest_otp');
+    expect(look('how does a battery work')).toBeNull();
+    expect(look('turn on the torch')).toBeNull();
+    expect(plainlyMeant('show me what is on Instagram', available).act).toBe('open_app');
+    expect(plainlyMeant('why is the sky blue', available)).toEqual({ look: null, act: null });
   });
 
   test('far fewer tools than the full list', () => {

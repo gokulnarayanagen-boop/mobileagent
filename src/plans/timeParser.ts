@@ -43,7 +43,7 @@ const MONTH_SHORT = [
   'Dec',
 ];
 export const REMINDER_INTENT =
-  /\b(?:remind(?:s|ed|er)?\s+(?:me|us)|(?:set|add|create|make|put|keep|need|want|give\s+me|schedule)\s+(?:up\s+)?(?:an?\s+|the\s+|one\s+|another\s+|my\s+)?(?:new\s+)?reminder|reminder\s+(?:to|for|at|on|that|about)|don['’]?t\s+let\s+me\s+forget)\b/i;
+  /\b(?:remind(?:s|ed|er)?\s+(?:me|us)|(?:set|add|create|make|put|keep|need|want|give\s+me|schedule)\s+(?:up\s+)?(?:an?\s+|the\s+|one\s+|another\s+|my\s+)?(?:new\s+)?reminder|reminder\s+(?:to|for|at|on|that|about)|don['’]?t\s+let\s+me\s+forget|(?:nudge|buzz|ping)\s+me|(?:tell|alert|notify|call)\s+me\s+then)\b/i;
 
 export function startOfDay(d: Date): Date {
   const x = new Date(d);
@@ -402,6 +402,7 @@ function cleanTitle(raw: string): string {
   let t = raw
     .replace(REMINDER_INTENT, ' ')
     .replace(/^\s*(?:please|pls|can you|could you|hey)\s+/i, ' ')
+    .replace(/^\s*(?:i|we)\s+(?:must|have\s+to|need\s+to|should|(?:have\s+)?got\s+to|ought\s+to)\s+/i, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   t = t

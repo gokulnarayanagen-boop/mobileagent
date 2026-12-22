@@ -168,9 +168,9 @@ import { clockLabel, durationWords, parseClock, parseDuration } from './Numbers'
 import { claimsDone, keepsToFacts, wantsAction } from './Honest';
 import { splitRequests, understands } from './Understand';
 import { checkToolArgs, doneInWords, fitResult } from '../tools/ToolArgs';
-import { callKey } from '../tools/ToolCalls';
+import { callKey, mayBeCall } from '../tools/ToolCalls';
 import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
-import { selectTools } from '../tools/ToolSelection';
+import { plainlyMeant, selectTools } from '../tools/ToolSelection';
 import { Needle } from '../llm/Needle';
 import { CURATED_GGUF_CATALOG } from '../native/ModelManager';
 import {
@@ -292,11 +292,9 @@ export function nextAgentId(prefix: string): string {
 
 function stripRawTagsForStreaming(text: string): string {
   // An action written without its tags: never show (or read out) the code.
-  const start = text.trimStart();
-  if (/^\{\s*(?:"|$)/.test(start)) return '';
-  const call = start.match(/^([a-z]+(?:_[a-z]+)+)\s*[({]/);
-  if (call && TOOL_SPECS[call[1]]) return '';
+  if (mayBeCall(text)) return '';
   return text
+    .replace(/\{\s*"name"\s*:[\s\S]*$/, '')
     .replace(/<tool_call>[\s\S]*?(?:<\/tool_call>|$)/gi, '')
     .replace(/<a2ui>[\s\S]*?(?:<\/a2ui>|$)/gi, '')
     .trim();
@@ -365,6 +363,9 @@ function alarmDays(days: number[]): string {
 }
 
 /** Questions whose answer depends on what time it is. */
+/** Says it can't, or sends the user off to do it themselves. */
+const REFUSES = /\b(?:can['’]?t|cannot|can\s+not|unable|not\s+able|don['’]?t\s+have|no\s+(?:suitable\s+)?(?:tool|function)|try\s+(?:opening|using|searching)|need\s+to\s+(?:check|know)|(?:open|use)\s+the\s+\w+\s+app)\b/i;
+
 const NEEDS_CLOCK = /\b(?:now|today|tonight|tomorrow|hours?|minutes?|mins?|until|till|left|late|early|morning|afternoon|evening|night|what\s+time|currently)\b/i;
 /** More than one thing was asked: the first action done is not the whole of it. */
 const MORE_TO_DO = /\b(?:and|then|also|after\s+that|what|which|how|why|tell\s+me)\b|,/i;
@@ -4033,6 +4034,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const factsOnly = !!extra.extraContext;
     const mustAct = !factsOnly && wantsAction(prompt);
     const untrue = (text: string) => mustAct && done.length === 0 && claimsDone(text);
+    const meant = factsOnly
+      ? { look: null, act: null }
+      : plainlyMeant(prompt, name => !!TOOL_SPECS[name] && !blocked.has(name));
 
     for (let step = 0; step <= maxSteps; step += 1) {
       if (token.cancelled) return;
@@ -4056,7 +4060,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           streamedRaw += tok;
           const visible = stripRawTagsForStreaming(streamedRaw);
           // "I've turned it on" before anything was: held back, then put right.
-          if (visible && !untrue(visible)) {
+          // Nor is a fact about the phone shown before the phone was read.
+          if (visible && !untrue(visible) && !(meant.look && ran.size === 0)) {
             callbacks.onTextDelta(visible);
           }
         },
@@ -4064,8 +4069,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       );
       if (token.cancelled) return;
 
-      const rawOutput = genResult.content || genResult.text || streamedRaw;
-      const parsed = parseToolCalls(rawOutput, genResult.nativeToolCalls);
+      let rawOutput = genResult.content || genResult.text || streamedRaw;
+      let parsed = parseToolCalls(rawOutput, genResult.nativeToolCalls);
+      // "Is my phone about to die": answered without looking, so it is made up.
+      if (meant.look && ran.size === 0 && parsed.calls.length === 0 && !lastStep) {
+        rawOutput = `<tool_call>\n${JSON.stringify({ name: meant.look, arguments: {} })}\n</tool_call>`;
+        parsed = parseToolCalls(rawOutput);
+      }
       const calls = factsOnly || lastStep ? [] : parsed.calls.filter(c => !ran.has(callKey(c)));
 
       const { cleanText: finalProse, messages: inlineA2UI } =
@@ -4085,12 +4095,14 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         // An action it doesn't have, one that can't be read, or one it only
         // says it did: told once, and it tries again.
         const wrong = parsed.unknown?.length
-          ? `There is no tool called ${parsed.unknown[0]}. Use a listed tool, or tell the user plainly that you can't do this.`
+          ? `There is no tool called ${parsed.unknown[0]}. Use one of the listed tools, exactly as it is written there, or tell the user plainly that you can't do this.`
           : parsed.broken && !said
             ? 'That tool call could not be read. Write it again as <tool_call>{"name":"...","arguments":{...}}</tool_call>'
             : untrue(said)
               ? 'You have not done anything yet: only a tool call does it. Call the right tool now, or tell the user plainly that you can\'t.'
-              : null;
+              : meant.act && done.length === 0 && (mustAct || REFUSES.test(said))
+                ? `Nothing has been done yet, and you can do this: call ${meant.act} now, with its arguments filled in from what the user said.`
+                : null;
         if (wrong && !nudged && !lastStep && !factsOnly) {
           nudged = true;
           messages.push({ role: 'assistant', content: rawOutput }, { role: 'user', content: wrong });
@@ -5477,9 +5489,12 @@ function chatStart(
         ? `${system}\n\nEarlier in this chat (summary):\n${summaryText}`
         : system,
     },
-    ...window.map(m =>
-      m.role === 'user' ? { ...m, content: withTools(stripWake(m.content), m.content, null) } : m,
-    ),
+    ...window.map((m, i) => {
+      if (m.role !== 'user') return m;
+      // As it was sent then, with the question before it.
+      const before = window.slice(0, i).reverse().find(x => x.role === 'user')?.content ?? null;
+      return { ...m, content: withTools(stripWake(m.content), m.content, before) };
+    }),
   ];
   return { messages, withTools };
 }

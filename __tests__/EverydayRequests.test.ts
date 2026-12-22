@@ -363,4 +363,19 @@ describe('replies from the model', () => {
     const p = phone({ model: () => 'Amma sent it 45 minutes ago and wants 300 rupees.' });
     expect(await p.say('What did Amma say?')).toMatch(/Dinner is ready/);
   });
+  test('a question about the phone is never answered without looking', async () => {
+    const p = phone({ model: (n: number) => (n === 0 ? 'Your battery is at 20%. Charge it soon.' : 'You have 84% left, so you are fine.') });
+    const text = await p.say('how long before my battery runs out');
+    expect(did(p, 'getDeviceStatus')).toBeDefined();
+    expect(text).toBe('You have 84% left, so you are fine.');
+  });
+  test("“you can't” for something it can do: told so, and it does it", async () => {
+    const p = phone({ model: (n: number) => (n === 0 ? "You can't directly show what's on Instagram. Try opening the Instagram app." : call('open_app', { query: 'Instagram' })) });
+    expect(await p.say('show me what is on Instagram')).toMatch(/Opened Instagram/);
+  });
+  test('the timer runs for the time they said, not the one the model worked out', async () => {
+    const p = phone({ model: () => call('set_timer', { seconds: 780 }) });
+    await p.say('the rice needs twelve minutes, let me know when it is ready');
+    expect(did(p, 'setTimer')?.[0]).toBe(720);
+  });
 });

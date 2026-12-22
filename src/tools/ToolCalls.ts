@@ -205,17 +205,27 @@ export function readSegment(segment: string, names: string[], hintKeys: (name: s
   return out;
 }
 
+/** A name written where a call was meant, for something that does not exist: find_nearby_atms() */
+export const unknownCall = (text: string): string | null => text.match(/^([a-z]+(?:_[a-z]+)+)\((?:[^()\n]*)\)[.;]?$/i)?.[1] ?? null;
+
+/** The start of something that may yet turn out to be a call: not shown while it is being written. */
+export const mayBeCall = (text: string): boolean =>
+  /^[\s>`*]*(?:(?:call|calling|tool|action)\s*:?\s*)?(?:$|[{<[]|[a-z]+_[a-z_]*(?:$|\s*[({:]))/i.test(text) && !/^\s*\[[^\]]*\]\(/.test(text);
+
 export const callKey = (c: ToolCall): string =>
   `${c.name}|${JSON.stringify(Object.entries(c.arguments).sort(([a], [b]) => a.localeCompare(b)))}`.toLowerCase();
 
 /** get_clipboard() or search_contacts(Ravi, 5) or set_volume(percent=40) */
 export function writtenCall(text: string, names: string[], hintKeys: (name: string) => string[]): ToolCall | null {
-  const m = text.match(/^([A-Za-z_]{3,40})\(([^()\n]*)\)[.;]?$/);
-  const name = m && /_/.test(m[1]) ? toolNamed(m[1], names) : null;
+  const loose = text.match(/^([A-Za-z_]{3,40})\s*[,:]\s*((?:[a-z]\w*\s*[:=]\s*[^,:=\n]+)(?:,\s*[a-z]\w*\s*[:=]\s*[^,:=\n]+)*)[.;]?$/i);
+  const m = text.match(/^([A-Za-z_]{3,40})\(([^()\n]*)\)[.;]?$/) ?? loose;
+  const name = m && (loose || /_/.test(m[1])) ? toolNamed(m[1], names) : null;
   if (!m || !name) return null;
   const keys = hintKeys(name);
   const parts = m[2].trim() ? m[2].split(',').map(x => x.trim()) : [];
   if (parts.length > keys.length) return null;
+  // "Reminder, time: 5 pm" is a sentence unless every word before a colon is one of its settings.
+  if (loose && !parts.every(x => keys.includes(x.split(/[:=]/)[0].trim()))) return null;
   const args: Record<string, unknown> = {};
   parts.forEach((part, i) => {
     const pair = part.match(/^(\w+)\s*[=:]\s*(.+)$/);

@@ -1,5 +1,6 @@
 import { parseToolCalls } from '../src/tools/ToolRegistry';
 import { checkToolArgs, fitResult } from '../src/tools/ToolArgs';
+import { mayBeCall } from '../src/tools/ToolCalls';
 
 const calls = (t: string) => parseToolCalls(t).calls;
 
@@ -79,4 +80,34 @@ test('long results stay readable', () => {
   expect(() => JSON.parse(t)).not.toThrow();
   expect(t).toContain('more');
   expect(fitResult({ a: 1 }, 100)).toBe('{"a":1}');
+});
+
+describe('more ways a small model writes a call', () => {
+  const calls = (t: string) => parseToolCalls(t).calls;
+  test('with a word or a sign in front', () => {
+    const on = [{ name: 'set_dnd', arguments: { enabled: true } }];
+    expect(calls('call: set_dnd(enabled: true)')).toEqual(on);
+    expect(calls('>{"name":"set_dnd","arguments":{"enabled":true}}')).toEqual(on);
+    expect(calls('Call {"name":"set_dnd","arguments":{"enabled":true}}')).toEqual(on);
+    expect(calls('flashlight, enabled: true')).toEqual([{ name: 'set_flashlight', arguments: { enabled: true } }]);
+    expect(parseToolCalls('>{"name":"set_dnd","arguments":{"enabled":true}}').cleanText).toBe('');
+  });
+  test('something that does not exist is named, not shown', () => {
+    expect(parseToolCalls('call: find_nearby_atms()')).toEqual({ cleanText: '', calls: [], unknown: ['find_nearby_atms'] });
+  });
+  test('ordinary sentences are left alone', () => {
+    for (const t of ['Call Amma first, then book the cab.', 'Alarm, clock: both work.', 'Timer: 5 minutes is enough for eggs.', 'Use salt, pepper and lemon.']) {
+      expect(parseToolCalls(t)).toEqual({ cleanText: t, calls: [] });
+    }
+  });
+  test('held back only while it may still be a call', () => {
+    for (const t of ['', '<tool', '{"na', 'call: set_d', 'set_dnd(', 'Call']) expect(mayBeCall(t)).toBe(true);
+    for (const t of ['Call Amma', 'Sure, here', 'The set', '[Dex](https://a.b)']) expect(mayBeCall(t)).toBe(false);
+  });
+});
+
+test('the word they used wins over what the model picked', () => {
+  expect(checkToolArgs('control_media', { action: 'play' }, 'skip this one, I do not like it')).toEqual({ args: { action: 'next' } });
+  expect(checkToolArgs('get_calendar_events', {}, 'have I got anything on tomorrow')).toEqual({ args: { range: 'tomorrow' } });
+  expect(checkToolArgs('get_expense_summary', { period: 'today' }, 'what did I spend this week')).toEqual({ args: { period: 'week' } });
 });

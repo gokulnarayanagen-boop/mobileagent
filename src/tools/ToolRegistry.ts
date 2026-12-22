@@ -19,7 +19,7 @@ import { findInstalledApp } from '../agent/AppNames';
 import { bestTitle } from '../plans/planRequests';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
-import { callKey, closingAt, looseJson, readSegment, toolNamed, writtenCall } from './ToolCalls';
+import { callKey, closingAt, looseJson, readSegment, toolNamed, unknownCall, writtenCall } from './ToolCalls';
 
 export interface ParsedToolCall {
   name: string;
@@ -755,74 +755,93 @@ export function requiresApproval(
   return DEFAULT_CONFIRM_TOOLS.has(toolName);
 }
 
-const TOOL_SHORT_DESC: Record<string, string> = {
-  get_device_status: 'battery/wifi/vol/DND/RAM',
-  list_installed_apps: 'launchable apps',
-  open_app: 'open app',
-  open_url: 'open URL',
-  search_contacts: 'find contact',
-  read_sms: 'read SMS',
-  send_sms: 'send SMS by name',
-  get_recent_notifications: 'unread notifs',
-  reply_to_notification: 'reply to notif',
-  read_screen_text: 'read screen text',
-  get_screen_elements: 'screen UI nodes',
-  perform_ui_action: 'click/type/scroll/nav',
-  get_clipboard: 'read clipboard',
-  set_clipboard: 'copy text',
-  set_flashlight: 'torch on/off',
-  set_hotspot: 'hotspot on/off',
-  set_ringer_mode: 'normal/vibrate/silent',
-  set_dnd: 'DND on/off',
-  set_auto_rotate: 'auto-rotate on/off',
-  control_media: 'play/pause/next/prev/mute',
-  set_wifi: 'Wi-Fi panel',
-  set_bluetooth: 'Bluetooth toggle/settings',
-  open_system_setting: 'open setting page',
-  pause_accessibility: 'pause screen reader',
-  set_volume: 'set stream volume %',
-  set_brightness: 'brightness 10-100',
-  set_alarm: 'set 24h alarm',
-  set_timer: 'countdown timer sec',
-  make_call: 'call by name',
-  send_whatsapp: 'WhatsApp by name',
-  create_reminder: 'add reminder',
-  list_reminders: 'upcoming reminders',
-  cancel_reminder: 'delete reminder',
-  get_calendar_events: 'agenda today/tomorrow/week',
-  add_calendar_event: 'add calendar event',
-  delete_calendar_event: 'delete calendar event',
-  navigate_to: 'Maps navigation',
-  search_maps: 'search Maps places',
-  play_media_query: 'play Spotify/YT',
-  get_now_playing: 'current track',
-  send_email: 'draft email',
-  send_telegram: 'Telegram by name',
-  save_contact: 'add contact',
-  open_clock: 'alarms/timers/dismiss',
-  get_latest_otp: 'get/copy latest OTP',
-  dismiss_notifications: 'clear notifs',
-  get_expense_summary: 'bank/UPI spend',
-  fetch_url: 'fetch webpage text',
-  save_memory: 'save user fact',
-  forget_memory: 'remove memory',
-  search_past_chats: 'search earlier chats',
-  control_ir_appliance: 'IR TV/AC/fan remote',
-  ring_phone: 'ring phone alarm',
+/** How each tool is written for the model: what it takes, and what it is for. */
+const TOOL_LINES: Record<string, string> = {
+  get_device_status: '(): battery %, charging, Wi-Fi, volume, brightness',
+  list_installed_apps: '(): apps on the phone',
+  open_app: '(query: app name): open an app',
+  open_url: '(url): open a web page',
+  search_contacts: '(query: name): find a contact',
+  read_sms: '(limit: number, senderQuery: name): read SMS',
+  send_sms: '(recipient: name, message): send an SMS',
+  get_recent_notifications: '(appFilter: app name or empty): new messages and alerts',
+  reply_to_notification: '(key, message): reply to a notification',
+  read_screen_text: '(): read the app on screen',
+  get_screen_elements: '(): what can be tapped on screen',
+  perform_ui_action: '(action: click|type|scroll_down|scroll_up|back|home, text: the button\'s words): tap or type on screen',
+  get_clipboard: '(): read copied text',
+  set_clipboard: '(text): copy text',
+  set_flashlight: '(enabled: true|false): flashlight, for light in the dark',
+  set_hotspot: '(enabled: true|false): share the phone\'s internet',
+  set_ringer_mode: '(mode: normal|vibrate|silent): ring, vibrate or silent',
+  set_dnd: '(enabled: true|false): Do Not Disturb, blocks calls and alerts',
+  set_auto_rotate: '(enabled: true|false): screen turns when the phone is tilted',
+  control_media: '(action: play|pause|next|previous|stop): control what is playing',
+  set_wifi: '(enabled: true|false): Wi-Fi',
+  set_bluetooth: '(enabled: true|false): Bluetooth',
+  open_system_setting: '(target: wifi|bluetooth|hotspot|airplane_mode|battery_saver|location|display|sound|storage|mobile_data): open a settings page',
+  pause_accessibility: '(): pause the screen reader for banking apps',
+  set_volume: '(stream: media|ring|alarm|notification, percent: 0-100): volume',
+  set_brightness: '(percent: 10-100): screen brightness',
+  set_alarm: '(hour: 0-23, minute: 0-59, label): alarm at a clock time',
+  set_timer: '(seconds: number, label): countdown',
+  make_call: '(recipient: name): phone call',
+  send_whatsapp: '(recipient: name, message): send a WhatsApp message',
+  create_reminder: '(title: what to do, when: time in words, repeat: none|daily|weekdays|weekly): remind the user to do something',
+  list_reminders: '(): the user\'s reminders',
+  cancel_reminder: '(title): delete a reminder',
+  get_calendar_events: '(range: today|tomorrow|this week|weekday): the user\'s plans',
+  add_calendar_event: '(title, when: day and time in words, durationMinutes: number): add to the calendar',
+  delete_calendar_event: '(title, range: day): delete from the calendar',
+  navigate_to: '(destination: place, mode: drive|walk|bike|transit): directions to a place',
+  search_maps: '(query: kind of place): find places nearby',
+  play_media_query: '(query: song, artist or video, app: spotify|youtube): play it',
+  get_now_playing: '(): the song playing now',
+  send_email: '(to, subject, body): write an email',
+  send_telegram: '(recipient: name, message): send a Telegram message',
+  save_contact: '(name, phone, email): save a new contact',
+  open_clock: '(target: alarms|timers|dismiss): show alarms, or stop one ringing',
+  get_latest_otp: '(copy: true|false): the latest OTP or code received',
+  dismiss_notifications: '(appFilter: app name or empty): clear notifications',
+  get_expense_summary: '(period: today|yesterday|week|month): money spent',
+  fetch_url: '(url): read a web page',
+  save_memory: '(text): remember a lasting fact about the user, never passwords or OTPs',
+  forget_memory: '(query): forget a saved fact',
+  search_past_chats: '(query: words, when: day): search earlier chats',
+  control_ir_appliance: '(deviceType: tv|ac|fan, brand, action: power|volume_up|volume_down|mute): TV, AC or fan remote',
+  ring_phone: '(durationSeconds: number): ring loudly to find this phone',
 };
 
 function compactToolLine(t: ToolSpec): string {
-  let keys = '';
-  try {
-    const parsed = JSON.parse(t.parametersHint) as Record<string, unknown>;
-    if (parsed && typeof parsed === 'object') {
-      keys = Object.keys(parsed).join(',');
-    }
-  } catch {
-    keys = '';
+  return `- ${t.name}${TOOL_LINES[t.name] ?? `(): ${t.description}`}`;
+}
+
+/**
+ * The same line in the shape Qwen and most small models were trained on. In
+ * tests on the phone's own model it was right clearly more often than a short
+ * "name(argument)" list, for about 40 more tokens a tool.
+ */
+function trainedToolLine(t: ToolSpec): string {
+  const [, inside = '', description = t.description] = (TOOL_LINES[t.name] ?? '').match(/^\((.*?)\): (.*)$/) ?? [];
+  const properties: Record<string, Record<string, unknown>> = {};
+  for (const part of inside ? inside.split(/, (?=\w+(?::|,|$))/) : []) {
+    const [key, ...rest] = part.split(': ');
+    const hint = rest.join(': ');
+    properties[key] =
+      hint === 'true|false'
+        ? { type: 'boolean' }
+        : hint === 'number'
+          ? { type: 'integer' }
+          : /^\d+-\d+$/.test(hint)
+            ? { type: 'integer', description: hint }
+            : hint.includes('|')
+              ? { type: 'string', enum: hint.split('|') }
+              : { type: 'string', ...(hint ? { description: hint } : null) };
   }
-  const desc = TOOL_SHORT_DESC[t.name] ?? t.description;
-  return `- ${t.name}(${keys}): ${desc}`;
+  return JSON.stringify({
+    type: 'function',
+    function: { name: t.name, description, parameters: { type: 'object', properties, required: Object.keys(properties) } },
+  });
 }
 
 /**
@@ -831,8 +850,8 @@ function compactToolLine(t: ToolSpec): string {
  * from turn to turn and the model doesn't have to read them again.
  */
 export function toolNote(names: string[]): string {
-  const lines = names.filter(n => TOOL_SPECS[n]).map(n => compactToolLine(TOOL_SPECS[n]));
-  return lines.length ? `[Tools you can call now:\n${lines.join('\n')}]\n\n` : '';
+  const lines = names.filter(n => TOOL_SPECS[n]).map(n => trainedToolLine(TOOL_SPECS[n]));
+  return lines.length ? `<tools>\n${lines.join('\n')}\n</tools>\n\n` : '';
 }
 
 export function buildSystemPrompt(
@@ -872,7 +891,7 @@ export function buildSystemPrompt(
               .map(m => `- ${m.text}`)
               .join('\n')}`
           : ''
-      }\nCall save_memory only for lasting user facts (never passwords/OTPs).`;
+      }${opts.toolsInMessages ? '' : '\nCall save_memory only for lasting user facts (never passwords/OTPs).'}`;
   const pastChatsLine =
     excluded.has('search_past_chats') || (only && !only.has('search_past_chats'))
       ? ''
@@ -892,9 +911,8 @@ export function buildSystemPrompt(
   // for this request (they change), then the date. No tools = plain chat.
   const toolSection = opts.toolsInMessages
     ? [
-        `\nMessages may list phone tools. To use one, reply only with:\n<tool_call>{"name":"tool_name","arguments":{...}}</tool_call>`,
-        'Tools listed earlier in the chat still work. Use contact names in recipient; never invent phone numbers. Reply cleanly without naming tools. If no listed tool fits, just answer.',
-        excluded.has('search_past_chats') ? '' : 'Call search_past_chats if the user references an earlier chat.',
+        `\n# Tools\n\nYou may call one or more functions to assist with the user query. Function signatures are given in the user's messages within <tools></tools> XML tags. For each function call, return a json object with function name and arguments within <tool_call></tool_call> XML tags:\n<tool_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>`,
+        'Put contact names in recipient; never invent phone numbers. When no function fits, just answer, without mentioning functions.',
       ]
     : toolLines
     ? [
@@ -1013,19 +1031,33 @@ export function parseToolCalls(
 
   // A reply that is nothing but calls, with no tags at all or only a closing one.
   if (none()) {
-    const whole = cleanText.replace(/<\/?tool_call>/gi, '').trim();
+    const whole = cleanText
+      .replace(/<\/?tool_call>/gi, '')
+      .trim()
+      .replace(/^(?:[>`*\s]+|(?:call|calling|use|using|action|tool)\b\s*:?\s*(?=[{[]|[a-z]+_[a-z_]+\b))+/i, '');
     // Code from start to end; words around it say the model was not sure.
     const outside = whole.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/[\s{}[\]()<>:,;.\d-]|\b(?:true|false|null|[a-z]+(?:_[a-z]+)+)\b/gi, '');
     if (/^[{[]/.test(whole) && CALL_START.test(whole) && !outside) {
       if (take(whole)) cleanText = '';
     } else {
-      const written = writtenCall(whole, names, hintKeys);
-      if (written) {
-        add([written]);
+      // One call a line, or "call check_battery" with nothing filled in.
+      const lines = whole.split('\n').map(l => l.trim()).filter(Boolean);
+      const written = lines.map(l => writtenCall(l, names, hintKeys));
+      const bare = unknownCall(whole) ?? (/^call\b/i.test(cleanText.trim()) ? whole.match(/^([a-z]+(?:_[a-z]+)+)[.;]?$/i)?.[1] : undefined);
+      if (lines.length > 0 && written.every(Boolean)) {
+        add(written as ParsedToolCall[]);
+        cleanText = '';
+      } else if (bare) {
+        const name = toolNamed(bare, names);
+        if (name) add([{ name, arguments: {} }]);
+        else unknown.push(bare);
         cleanText = '';
       }
     }
   }
+
+  // "Call" or ">" is all that is left in front of a call.
+  if (!none() && /^(?:[>`*\s]|call(?:ing)?|tool|action|:)*$/i.test(cleanText)) cleanText = '';
 
   // A call written in the middle of a sentence is never shown. It isn't run
   // either: the words around it say the model was not sure.
