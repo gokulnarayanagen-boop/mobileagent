@@ -7,7 +7,7 @@ import { DayStore, senderKey, type Day, type ScamFound } from '../../day/DayStor
 import { reasonText, scamHeadline, scamParts } from '../../day/scam';
 import { midnight, rupees, shopName } from '../../day/spending';
 import { DeviceAgent } from '../../native/DeviceAgent';
-import { formatTime } from '../../plans/timeParser';
+import { dayTime } from '../../day/dayPlan';
 import { day as look, ink } from './look';
 import { Page, Pill, styles as base, Tap, Title, TopLine, Txt } from './parts';
 
@@ -16,8 +16,8 @@ const dial = (number: string) => Linking.openURL(`tel:${number}`).catch(() => un
 
 const whenOf = (s: ScamFound, now: number): string => {
   const app = s.app === 'SMS' ? 'SMS' : `${s.app} message`;
-  if (s.at >= midnight(now)) return `${app} at ${formatTime(s.at)}`;
-  return s.at >= midnight(now, -1) ? `${app} from yesterday, ${formatTime(s.at)}` : `${app} from ${dayName(s.at)}, ${formatTime(s.at)}`;
+  if (s.at >= midnight(now)) return `${app} at ${dayTime(s.at)}`;
+  return s.at >= midnight(now, -1) ? `${app} from yesterday, ${dayTime(s.at)}` : `${app} from ${dayName(s.at)}, ${dayTime(s.at)}`;
 };
 
 /** What goes to the family: which message, that it is fake, and the one thing not to do. */
@@ -163,7 +163,7 @@ export const NotMeScreen: React.FC<{ data: Day; top: number; bottom: number; onC
       <View style={styles.headGap}>
         <TopLine close onClose={onClose} color="#FFFFFF" />
         <Title color="#FFFFFF">Not you? Act now, it can still be stopped.</Title>
-        {last ? <Txt s={17} l={22} c="#FFFFFF">Last one: {rupees(last.amount)}{last.merchant ? ` to ${shopName(last.merchant)}` : ''}, {last.timestamp >= midnight(data.now) ? 'today' : dateName(midnight(last.timestamp), false)} at {formatTime(last.timestamp).replace(' ', '\u00A0')}</Txt> : null}
+        {last ? <Txt s={17} l={22} c="#FFFFFF">Last one: {rupees(last.amount)}{last.merchant ? ` to ${shopName(last.merchant)}` : ''}, {last.timestamp >= midnight(data.now) ? 'today' : dateName(midnight(last.timestamp), false)} at {dayTime(last.timestamp).replace(' ', '\u00A0')}</Txt> : null}
       </View>
     }>
       <View style={styles.steps}>

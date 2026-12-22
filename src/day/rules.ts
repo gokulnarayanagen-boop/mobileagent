@@ -49,10 +49,12 @@ export function clockMinutes(text: string): number | null {
 
 const two = (n: number) => String(n).padStart(2, '0');
 const hhmm = (mins: number) => `${two(Math.floor(mins / 60))}:${two(mins % 60)}`;
-/** "22:00" → "10 PM", "07:30" → "7:30 AM". */
+/** "22:00" → "10 pm", "07:30" → "7:30 am"; "12 am" is hard to read. */
 export function sayClock(at: string): string {
+  if (at === '00:00') return 'midnight';
+  if (at === '12:00') return 'noon';
   const [h, m] = at.split(':').map(Number);
-  return `${h % 12 || 12}${m ? `:${two(m)}` : ''} ${h < 12 ? 'AM' : 'PM'}`;
+  return `${h % 12 || 12}${m ? `:${two(m)}` : ''} ${h < 12 ? 'am' : 'pm'}`;
 }
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
@@ -233,7 +235,7 @@ export function problemText(p: RuleProblem): string {
   if (p === 'never') return 'Dex never sends messages or money by itself. It can ring, tell you, read out, play, open an app, or change the sound.';
   if (p === 'then') return 'Dex can not do that part by itself yet. Try: ring loudly, turn on silent, tell me, play lofi, or open an app.';
   if (p === 'when') return 'Dex can not notice that yet. Try a person, a time, a payment, charging, the battery, headphones or your alarm.';
-  return 'Say it like: when it is 10 PM, turn on silent.';
+  return 'Say it like: when it is 10 pm, turn on silent.';
 }
 
 const same = (a: Pick<RuleDraft, 'whenSays' | 'say'>, b: Pick<RuleDraft, 'whenSays' | 'say'>) => a.whenSays === b.whenSays && a.say === b.say;

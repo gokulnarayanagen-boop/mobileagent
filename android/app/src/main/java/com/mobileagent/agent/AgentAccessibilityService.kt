@@ -2,8 +2,10 @@ package com.mobileagent.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
@@ -14,6 +16,7 @@ import android.os.Looper
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.mobileagent.MainActivity
 import java.io.File
 import java.io.FileOutputStream
@@ -429,13 +432,21 @@ class AgentAccessibilityService : AccessibilityService() {
 
     private var cachedLiveNodes: MutableList<AccessibilityNodeInfo> = mutableListOf()
 
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) = ScrollGuard.asleep()
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        try {
+            ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
-        ScrollGuard.clear()
+        try { unregisterReceiver(screenOff) } catch (_: Exception) {}
+        ScrollGuard.asleep()
         clearCachedNodes()
         instance = null
         super.onDestroy()
@@ -448,6 +459,7 @@ class AgentAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Which app came to the front, for the apps the user wants guarded.
         if (event != null) try { ScrollGuard.onEvent(this, event) } catch (_: Exception) {}
+        if (pendingSend == null && pendingHotspot == null && pendingBluetooth == null) return
         val root = rootInActiveWindow ?: return
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == applicationContext.packageName) return

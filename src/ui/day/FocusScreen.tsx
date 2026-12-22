@@ -119,11 +119,11 @@ const styles = StyleSheet.create({
   bar: { width: 24, borderTopLeftRadius: 4, borderTopRightRadius: 4 },
   colName: { alignSelf: 'stretch', borderTopWidth: 1, borderTopColor: ink, paddingTop: 4 },
   mid: { textAlign: 'center' },
-  body: { flexGrow: 1, paddingTop: 6, gap: 14, justifyContent: 'space-between' },
+  body: { flexGrow: 1, paddingTop: 6, gap: 14 },
   need: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginTop: 8, borderRadius: 18, backgroundColor: look.tomatoWash },
   wait: { paddingVertical: 24 },
   app: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 63, borderBottomWidth: 1, borderBottomColor: look.line },
   tile: { width: 42, height: 42, borderRadius: 14 },
-  after: { gap: 8 },
+  after: { marginTop: 'auto', gap: 8 },
   note: { marginTop: 4 },
 });

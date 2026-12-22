@@ -7,7 +7,7 @@ import type { Bill } from './bills';
 export interface PlanLine {
   id: string;
   kind: 'event' | 'reminder' | 'todo' | 'bill';
-  /** "11:00", "All day", "Tonight", "Any time". */
+  /** "11 am", "All day", "Tonight", "Any time". */
   time: string;
   what: string;
   /** Where it came from: "Calendar, 30 minutes", "Left from yesterday". */
@@ -20,7 +20,7 @@ export interface PlanLine {
   reminderId?: string;
 }
 
-/** "11:00", "3:30": the order of the day says whether it is morning. */
+/** "11:00", "3:30". */
 export function clock(at: number): string {
   const d = new Date(at);
   return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -29,8 +29,22 @@ export function clock(at: number): string {
 /** "11", "10:30": as people say it. */
 export const saidTime = (at: number): string => clock(at).replace(/:00$/, '');
 
-/** "6 pm", "9:30 am": where nothing around it says which half of the day. */
+/** "6 pm", "9:30 am". */
 export const dayTime = (at: number): string => `${saidTime(at)} ${new Date(at).getHours() < 12 ? 'am' : 'pm'}`;
+
+/** When to wake for the first thing of the morning: two hours before it, between 5:30 and 8. Null when it needs no alarm. */
+export function wakeFor(at: number): number | null {
+  const h = new Date(at).getHours();
+  if (h < 6 || h >= 12) return null;
+  return Math.min(Math.max(at - 2 * 3600000, midnight(at) + 5.5 * 3600000), midnight(at) + 8 * 3600000);
+}
+
+/** "11" for later this morning, but "8:30 pm" when it could be taken for the wrong half of the day. */
+export function soonTime(at: number, now: number): string {
+  const half = (t: number) => (new Date(t).getHours() < 12 ? 0 : 1);
+  const onClock = (t: number) => (new Date(t).getHours() % 12) * 60 + new Date(t).getMinutes();
+  return at - now > 8 * 3600000 || (half(at) !== half(now) && onClock(at) > onClock(now)) ? dayTime(at) : saidTime(at);
+}
 
 function todoFrom(t: TodoItem, day: number, now: number): string {
   const today = midnight(now);
@@ -57,7 +71,7 @@ export function planLines(
       return {
         id: a.id,
         kind: a.kind,
-        time: allDay ? 'All day' : clock(a.at),
+        time: allDay ? 'All day' : dayTime(a.at),
         what: a.title,
         from: a.kind === 'event' ? (allDay || !a.sub || a.sub === 'Event' ? 'Calendar' : `Calendar, ${a.sub}`) : 'Reminder',
         at: allDay ? day : a.at,
@@ -70,7 +84,7 @@ export function planLines(
   for (const t of [...input.todos].sort((a, b) => a.createdAt - b.createdAt)) {
     const timed = !!t.dueAt && t.dueAt >= day && t.dueAt < next;
     lines.push({
-      id: t.id, kind: 'todo', time: timed ? clock(t.dueAt!) : 'Any time', what: t.text, from: todoFrom(t, day, now),
+      id: t.id, kind: 'todo', time: timed ? dayTime(t.dueAt!) : 'Any time', what: t.text, from: todoFrom(t, day, now),
       at: timed ? t.dueAt! : next, timed, done: isDone(t), todoId: t.id, reminderId: t.reminderId,
     });
   }

@@ -16,12 +16,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.telecom.TelecomManager
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,8 +44,12 @@ object ScrollGuard {
 
     private val main = Handler(Looper.getMainLooper())
     private var front = ""
-    private var leftAt = 0L
-    private var allowedUntil = HashMap<String, Long>()
+    /** When each app was last left. */
+    private val left = HashMap<String, Long>()
+    private val allowedUntil = HashMap<String, Long>()
+    /** Asked over this app and not answered yet. */
+    private var open = ""
+    private var look: Runnable? = null
     private var shown: View? = null
     private var shownFor = ""
     private var chip: View? = null
@@ -83,33 +89,61 @@ object ScrollGuard {
 
     // ---- Which app is in front ----------------------------------------------
 
-    private val passing = setOf("com.android.systemui", "android")
+    private val passing = setOf("com.android.systemui", "android", "com.android.permissioncontroller", "com.google.android.permissioncontroller")
 
     fun onEvent(svc: AccessibilityService, event: AccessibilityEvent) {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg == front || pkg in passing || pkg == svc.packageName || isKeyboard(svc, pkg)) return
-        // A pop-up of another app does not mean the app was left.
-        val top = try { svc.rootInActiveWindow?.packageName?.toString() } catch (_: Exception) { null }
-        if (top != null && top != pkg && top == front) return
-        val before = front
+        if (pkg in passing || isKeyboard(svc, pkg)) return
+        // Dex's own question and clock lie over the app: only its real screens count.
+        if (pkg == svc.packageName && event.className?.endsWith("Activity") != true) return
+        look?.let { main.removeCallbacks(it) }
+        look = null
+        if (pkg != front) settle(svc, pkg, 4)
+    }
+
+    /** The news can come before the app is really in front; and a pop-up of another app does not mean this one was left. */
+    private fun settle(svc: AccessibilityService, pkg: String, tries: Int) {
+        val top = topApp(svc)
+        if (top == null || top == pkg) came(svc, pkg)
+        else if (tries > 0) look = Runnable { settle(svc, pkg, tries - 1) }.also { main.postDelayed(it, 250) }
+    }
+
+    private fun topApp(svc: AccessibilityService): String? = try {
+        val apps = svc.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && !(Build.VERSION.SDK_INT >= 26 && it.isInPictureInPictureMode) }
+        (apps.firstOrNull { it.isFocused } ?: apps.firstOrNull())?.root?.packageName?.toString()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun came(svc: AccessibilityService, pkg: String) {
+        val now = System.currentTimeMillis()
+        if (front.isNotEmpty()) left[front] = now
         front = pkg
-        if (guards(svc, before)) leftAt = System.currentTimeMillis()
         if (shown != null && shownFor != pkg) hide()
         if (!guards(svc, pkg)) {
             hideChip()
             return
         }
-        val now = System.currentTimeMillis()
-        if ((allowedUntil[pkg] ?: 0L) > now) {
+        val until = allowedUntil[pkg] ?: 0L
+        if (until > now) {
             // Still inside the minutes they asked for.
             showChip(svc, pkg)
             return
         }
-        val back = before.isNotEmpty() && now - leftAt < BACK_SOON_MS && prefs(svc).getString("last", "") == pkg
+        // Back right away is the same visit, but no way around the question.
+        val back = now - (left[pkg] ?: 0L) < BACK_SOON_MS
         val n = if (back) opens(svc).optInt(pkg) else count(svc, pkg)
-        prefs(svc).edit().putString("last", pkg).apply()
-        if (!back && n >= settings(svc).optInt("after", 10)) main.post { ask(svc, pkg, n, false) }
+        if (n >= settings(svc).optInt("after", 10) && (!back || open == pkg || until > 0)) ask(svc, pkg, n, back && until > 0)
+    }
+
+    /** The screen went off: nothing of this may stay over the lock screen. */
+    fun asleep() {
+        look?.let { main.removeCallbacks(it) }
+        look = null
+        if (front.isNotEmpty()) left[front] = System.currentTimeMillis()
+        front = ""
+        clear()
     }
 
     private fun isKeyboard(ctx: Context, pkg: String): Boolean {
@@ -140,6 +174,8 @@ object ScrollGuard {
         chip = null
         try { wm(v.context).removeView(v) } catch (_: Exception) {}
     }
+
+    private fun home(ctx: Context): String? = ctx.packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
 
     private fun name(ctx: Context, pkg: String): String = try {
         ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString()
@@ -219,6 +255,7 @@ object ScrollGuard {
         if (front != pkg) return
         hide()
         hideChip()
+        open = pkg
         val ui = Ui(svc)
         val app = name(svc, pkg)
         val back = FrameLayout(svc).apply {
@@ -252,6 +289,7 @@ object ScrollGuard {
                     addView(ui.text(time, 16f, 0xFF3B4F4C.toInt(), "AnekLatin-Medium"))
                     setOnClickListener {
                         allowedUntil[pkg] = System.currentTimeMillis() + mins * 60_000L
+                        open = ""
                         hide()
                         showChip(svc, pkg)
                     }
@@ -316,7 +354,7 @@ object ScrollGuard {
         page.addView(ui.text(if (plan != null) "Closed. ${plan.first}." else "Closed. Good call.", 40f, INK, "AnekLatinHead-SemiBold"))
         if (names.isNotEmpty()) {
             val who = names.first().split(" ").first()
-            page.addView(ui.text(if (names.size == 1) "$who is still waiting for an answer." else "$who and ${names.size - 1} more are still waiting for an answer.", 19f, INK))
+            page.addView(ui.text(if (names.size == 1) "$who is still waiting for an answer." else "$who and ${listOf("", "one", "two", "three", "four", "five").getOrNull(names.size - 1) ?: (names.size - 1).toString()} more are still waiting for an answer.", 19f, INK))
             page.addView(ui.button("Answer $who", INK, Color.WHITE, 52, 18f) { hide(); openDex(svc, "people") }, LinearLayout.LayoutParams(wrap, ui.px(52)))
         }
         page.addView(View(svc), LinearLayout.LayoutParams(1, 0, 1f))
@@ -325,7 +363,7 @@ object ScrollGuard {
         main.postDelayed({
             if (shown == null && put(svc, page, p)) {
                 shown = page
-                shownFor = front
+                shownFor = home(svc) ?: front
                 page.requestFocus()
             }
         }, 350)
@@ -414,8 +452,10 @@ object ScrollGuard {
             val e = UsageEvents.Event()
             var app = ""
             var began = 0L
+            val closed = HashMap<String, Long>()
             fun close(at: Long) {
                 if (app.isEmpty()) return
+                closed[app] = at
                 val m = mins.getOrPut(app) { LongArray(7) }
                 for (d in 0 until 7) {
                     val a = maxOf(began, starts[d])
@@ -431,12 +471,10 @@ object ScrollGuard {
                         close(e.timeStamp)
                         app = e.packageName
                         began = e.timeStamp
-                        if (e.timeStamp >= starts[6]) opens[app] = (opens[app] ?: 0) + 1
+                        // The next screen of the same app, or back right away: still the same visit.
+                        if (e.timeStamp >= starts[6] && e.timeStamp - (closed[app] ?: 0L) >= BACK_SOON_MS) opens[app] = (opens[app] ?: 0) + 1
                     }
-                    UsageEvents.Event.MOVE_TO_BACKGROUND -> if (e.packageName == app) {
-                        // The next screen of the same app comes right after: joined below by the open count staying the same.
-                        close(e.timeStamp)
-                    }
+                    UsageEvents.Event.MOVE_TO_BACKGROUND -> if (e.packageName == app) close(e.timeStamp)
                     16 /* SCREEN_NON_INTERACTIVE */ -> close(e.timeStamp)
                 }
             }
@@ -445,8 +483,8 @@ object ScrollGuard {
         val own = opens(ctx)
         val guarded = settings(ctx).optJSONArray("apps")
         val chosen = if (guarded == null) emptyList() else (0 until guarded.length()).map { guarded.optString(it) }
-        val launcher = pm.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)?.activityInfo?.packageName
-        val top = mins.entries.sortedByDescending { it.value.sum() }.map { it.key }.filter { it != launcher && it != ctx.packageName && pm.getLaunchIntentForPackage(it) != null }.take(6)
+        val tools = setOf(home(ctx), ctx.packageName, "com.android.settings", (ctx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager)?.defaultDialerPackage)
+        val top = mins.entries.filter { it.value.sum() >= 5 * 60_000 && it.key !in tools && pm.getLaunchIntentForPackage(it.key) != null }.sortedByDescending { it.value.sum() }.map { it.key }.take(6)
         val out = JSONArray()
         (chosen + scrolls + top).distinct().mapNotNull { pkg ->
             val info: ApplicationInfo = try { pm.getApplicationInfo(pkg, 0) } catch (_: Exception) { return@mapNotNull null }

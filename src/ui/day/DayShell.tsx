@@ -1,5 +1,5 @@
 /** The day places, and the pages that open over them. Ask is the chat screen, which lies under this layer. */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, BackHandler, Keyboard, StyleSheet, View } from 'react-native';
 import { useDay } from '../../day/DayStore';
 import { RuleStore, useRules } from '../../day/rules';
@@ -44,12 +44,17 @@ export function placeFor(name: string | undefined): Place | null {
 
 const AWAY_MS = 30 * 60000;
 
+/** Back after a while the day comes first again, unless a notification or the widget has just said where to go. */
+export const backToToday = (left: number, moved: number, now: number): boolean => left > 0 && now - left > AWAY_MS && moved < left;
+
 /** Where the app is, and the ways to move. */
 export function usePlace() {
   const [place, move] = useState<Place>({ tab: 'today', pages: [] });
-  // The page left behind stays mounted, so its box would keep the keyboard up.
+  const moved = useRef(0);
   const setPlace = useCallback((next: React.SetStateAction<Place>) => {
+    // The page left behind stays mounted, so its box would keep the keyboard up.
     Keyboard.dismiss();
+    moved.current = Date.now();
     move(next);
   }, []);
   const goTab = useCallback((tab: Tab, person?: string) => setPlace({ tab, pages: [], person }), [setPlace]);
@@ -57,13 +62,12 @@ export function usePlace() {
   const openPage = useCallback((p: DayPage) => setPlace(s => ({ ...s, pages: [...s.pages.filter(x => x !== p), p] })), [setPlace]);
   const closePage = useCallback(() => setPlace(s => ({ ...s, pages: s.pages.slice(0, -1) })), [setPlace]);
 
-  // Back after a while: the day comes first again.
   useEffect(() => {
     let left = 0;
     const sub = AppState.addEventListener('change', s => {
       if (s === 'background') left = Date.now();
-      else if (s === 'active' && left) {
-        if (Date.now() - left > AWAY_MS) setPlace({ tab: 'today', pages: [] });
+      else if (s === 'active') {
+        if (backToToday(left, moved.current, Date.now())) setPlace({ tab: 'today', pages: [] });
         left = 0;
       }
     });
@@ -120,7 +124,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
   const page = (p: DayPage) => {
     switch (p) {
       case 'you': return <YouScreen {...common} info={info} onBrief={onBrief} onSheet={onSheet} />;
-      case 'start': return <StartScreen data={data} top={top} bottom={bottom} onMorning={() => onBrief({ enabled: true })} onDone={() => {
+      case 'start': return <StartScreen data={data} top={top} bottom={bottom} brief={info.brief} onMorning={() => onBrief({ enabled: true })} onDone={() => {
         onStarted();
         goTab('today');
       }} />;

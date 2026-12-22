@@ -5,12 +5,13 @@ import { Mic, Square } from 'lucide-react-native';
 import Svg, { Path } from 'react-native-svg';
 import { dateName } from '../../day/bills';
 import { DayStore } from '../../day/DayStore';
+import { dayTime } from '../../day/dayPlan';
 import { cleanTitle, firstLine, heardPlans, lastNights, lookBack, moodLine, nightOf, nightsLine, titlePrompt } from '../../day/diary';
 import { cap, inWords } from '../../day/headline';
 import { shortDay } from '../../day/remember';
 import { DayNative, type MemoryItem } from '../../native/DayNative';
 import { noteLlm } from '../../plans/noteLlm';
-import { dayLabel, formatTime } from '../../plans/timeParser';
+import { dayLabel } from '../../plans/timeParser';
 import { isTodoDone, TodoStore } from '../../plans/TodoStore';
 import type { TodoDraft } from '../../plans/voiceTodos';
 import type { VoiceSettings } from '../../types/ui';
@@ -167,7 +168,7 @@ export const DiaryScreen: React.FC<DiaryProps> = ({ top, bottom, voice, onPage, 
   );
 };
 
-const whenOf = (d: TodoDraft): string => `${dayLabel(d.day)}${d.dueAt ? ` at ${formatTime(d.dueAt)}` : ''}`;
+const whenOf = (d: TodoDraft): string => `${dayLabel(d.day)}${d.dueAt ? ` at ${dayTime(d.dueAt)}` : ''}`;
 
 /** One night's page, what Dex heard in it, and the nights before. */
 export const DiaryPagesScreen: React.FC<Omit<DiaryProps, 'voice'>> = ({ top, bottom, onPage, onClose }) => {

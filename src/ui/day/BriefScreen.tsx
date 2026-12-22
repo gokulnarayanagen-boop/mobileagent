@@ -73,8 +73,8 @@ export const BriefScreen: React.FC<{ data: Day; top: number; bottom: number; bri
           />
           <Txt s={15} l={20} c={look.quiet}>Only the city goes to the weather service, nothing else.</Txt>
         </View>
-        <Pill text="Show me one now" onPress={tryIt} />
-        {sent ? <Txt c={look.soft} style={styles.mid}>{sent === 'sent' ? 'It is in your notifications.' : 'Notifications are off for Dex. Turn them on in Phone access.'}</Txt> : null}
+        {sent === 'off' ? <Txt c={look.tomatoDeep} style={styles.mid}>Notifications are off for Dex. Turn them on in Phone access.</Txt> : null}
+        <Pill text={sent === 'sent' ? 'It is in your notifications' : 'Show me one now'} onPress={tryIt} />
       </View>
     </Page>
   );

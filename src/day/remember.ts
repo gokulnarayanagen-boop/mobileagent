@@ -109,10 +109,10 @@ export function marked(text: string, words: string[], most = 220): Array<{ text:
   return out;
 }
 
-/** "Ravi, SMS"; "Ravi in Office, WhatsApp"; "Screenshot, 7:14 PM". */
+/** "Ravi, SMS"; "Ravi in Office, WhatsApp"; "Screenshot, 7:14 pm". */
 export function hitFrom(m: MemoryItem): string {
   const d = new Date(m.at);
-  const time = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`;
+  const time = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'am' : 'pm'}`;
   if (m.kind === 'shot') return `Screenshot, ${time}`;
   if (m.kind === 'diary') return `Your diary, ${time}`;
   const who = m.mine ? `You to ${m.who}` : m.kind === 'chat' && m.extra && m.extra !== m.who ? `${m.who} in ${m.extra}` : m.who;

@@ -7,7 +7,7 @@ import { answerPrompt, bestHits, checkedAnswer, copyable, hitFrom, marked, plain
 import { DayNative, type MemoryItem } from '../../native/DayNative';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { noteLlm } from '../../plans/noteLlm';
-import { formatTime } from '../../plans/timeParser';
+import { dayTime } from '../../day/dayPlan';
 import { TodoStore } from '../../plans/TodoStore';
 import { splitIntoTodos, type TodoDraft } from '../../plans/voiceTodos';
 import type { VoiceSettings } from '../../types/ui';
@@ -113,7 +113,7 @@ export const MemoryScreen: React.FC<{ data: Day; top: number; bottom: number; vo
             ) : plan ? (
               <Pill text={did || 'Add to Plans'} size={17} height={48} disabled={!!did} bg={did ? '#B5F0E7' : ink} color={did ? ink : '#FFFFFF'} style={styles.act} onPress={async () => {
                 await TodoStore.addAll([plan]);
-                setDid(`Added, ${shortDay(plan.day)} at ${formatTime(plan.dueAt!)}`);
+                setDid(`Added, ${shortDay(plan.day)} at ${dayTime(plan.dueAt!)}`);
                 DayStore.refresh();
               }} />
             ) : null}

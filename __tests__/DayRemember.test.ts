@@ -34,7 +34,7 @@ test('passwords and numbers can be copied', () => {
   const shot = hit('Screenshot', 'Priya_Home\nPassword\nsunny-mango-42\nShare', at(6, 12, 19, 14), { kind: 'shot', app: 'Screenshot' });
   expect(copyable('Wi-Fi password at Priya’s place', [shot])).toEqual({ what: 'password', value: 'sunny-mango-42' });
   expect(plainAnswer('Wi-Fi password at Priya’s place', [shot], 0, 0)).toBe('It is sunny-mango-42.');
-  expect(hitFrom(shot)).toBe('Screenshot, 7:14 PM');
+  expect(hitFrom(shot)).toBe('Screenshot, 7:14 pm');
   expect(copyable('what is the electrician number', [hit('Suresh', 'Call me on 98765 43210', at(3, 11))])).toEqual({ what: 'number', value: '9876543210' });
   expect(copyable('What did Ravi say?', [shot])).toBeNull();
 });

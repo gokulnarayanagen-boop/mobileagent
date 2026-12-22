@@ -4,10 +4,10 @@
  */
 import React, { useEffect, useRef, useState } from 'react';
 import { RefreshControl, StyleSheet, View } from 'react-native';
-import { AlarmClock, ChevronRight, IndianRupee, Mic, Moon, Pause, Play } from 'lucide-react-native';
+import { AlarmClock, ChevronRight, IndianRupee, Mic, Moon, Play, Square } from 'lucide-react-native';
 import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
-import { dayTime, type PlanLine } from '../../day/dayPlan';
+import { dayTime, wakeFor, type PlanLine } from '../../day/dayPlan';
 import { cap, dayHeadline, eveningHeadline, inSentence, inWords, speakingSeconds, spokenDay } from '../../day/headline';
 import { midnight, rupees, shopName, totalOf } from '../../day/spending';
 import { howLong } from '../../day/waiting';
@@ -31,7 +31,7 @@ interface TodayProps {
   onPerson: (id: string) => void;
 }
 
-/** "Listen, 45 sec", then "Pause". Stops when the screen goes away. */
+/** "Listen, 45 sec", then "Stop". Stops by itself when the screen goes away. */
 function useListen(text: () => string, voice: VoiceSettings) {
   const [on, setOn] = useState(false);
   const job = useRef<{ stop: () => void } | null>(null);
@@ -135,9 +135,9 @@ const Daytime: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage, onPers
           {start ? (
             <Txt s={18} l={24} c={ink} style={styles.narrow}>New messages show up here as they come in.</Txt>
           ) : (
-            <Tap label={listen.on ? 'Pause' : 'Listen to your day'} onPress={listen.flip} style={styles.listen}>
-              {listen.on ? <Pause size={18} color="#FFFFFF" fill="#FFFFFF" /> : <Play size={18} color="#FFFFFF" fill="#FFFFFF" />}
-              <Txt w="semi" s={17} c="#FFFFFF">{listen.on ? 'Pause' : `Listen, ${speakingSeconds(spokenDay(facts))} sec`}</Txt>
+            <Tap label={listen.on ? 'Stop' : 'Listen to your day'} onPress={listen.flip} style={styles.listen}>
+              {listen.on ? <Square size={16} color="#FFFFFF" fill="#FFFFFF" /> : <Play size={18} color="#FFFFFF" fill="#FFFFFF" />}
+              <Txt w="semi" s={17} c="#FFFFFF">{listen.on ? 'Stop' : `Listen, ${speakingSeconds(spokenDay(facts))} sec`}</Txt>
             </Tap>
           )}
         </View>
@@ -192,7 +192,7 @@ const Daytime: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage, onPers
               <View style={[base.center, styles.mic]}><Mic size={20} color="#FFFFFF" /></View>
             </Tap>
           )}
-          <MoneyStrip data={data} onPress={() => onTab('money')} />
+          {data.access.money || totalOf(data.week) > 0 ? <MoneyStrip data={data} onPress={() => onTab('money')} /> : null}
         </View>
       )}
     </Page>
@@ -252,9 +252,8 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
   const today = data.week[data.week.length - 1];
   const biggest = [...today.items].sort((a, b) => b.amount - a.amount)[0];
   const first = data.tomorrow.find(p => p.timed && p.kind !== 'bill');
-  const hour = first ? new Date(first.at).getHours() : 0;
-  const wake = first && hour >= 6 && hour < 12 ? first.at - 3.5 * 3600000 : null;
-  const wakeAt = wake === null ? null : new Date(Math.min(Math.max(wake, midnight(first!.at) + 5.5 * 3600000), midnight(first!.at) + 8 * 3600000));
+  const wake = first ? wakeFor(first.at) : null;
+  const wakeAt = wake === null ? null : new Date(wake);
   const [alarm, setAlarm] = useState(false);
   return (
     <Page
@@ -271,9 +270,9 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
           </View>
           {data.ready ? <Sentence pieces={eveningHeadline(facts)} color="#FFFFFF" onGo={onTab} /> : <View style={styles.wait} />}
           <View style={styles.nightActions}>
-            <Tap label={listen.on ? 'Pause' : 'Listen to your evening'} onPress={listen.flip} style={[styles.listen, { backgroundColor: look.today }]}>
-              {listen.on ? <Pause size={18} color={ink} fill={ink} /> : <Play size={18} color={ink} fill={ink} />}
-              <Txt w="bold" s={17} c={ink}>{listen.on ? 'Pause' : `Listen, ${speakingSeconds(spokenDay(facts, true))} sec`}</Txt>
+            <Tap label={listen.on ? 'Stop' : 'Listen to your evening'} onPress={listen.flip} style={[styles.listen, { backgroundColor: look.today }]}>
+              {listen.on ? <Square size={16} color={ink} fill={ink} /> : <Play size={18} color={ink} fill={ink} />}
+              <Txt w="bold" s={17} c={ink}>{listen.on ? 'Stop' : `Listen, ${speakingSeconds(spokenDay(facts, true))} sec`}</Txt>
             </Tap>
             <Tap label="Night diary: talk for a minute" onPress={() => onPage('diary')} style={styles.moon}>
               <Moon size={22} color={ink} strokeWidth={2.2} />
@@ -285,22 +284,24 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
       <View style={styles.nightBody}>
         <View>
           <Txt w="bold" s={23} l={29} c={night.text} accessibilityRole="header">
-            {left.length === 0 ? 'Nothing left over' : left.length === 1 ? 'One left over' : `${left.length} left over`}
+            {left.length ? `${cap(inWords(left.length))} left over` : 'Nothing left over'}
           </Txt>
           {left.map(t => <LeftOver key={t.id} item={t} now={data.now} />)}
         </View>
-        <Tap label={`Spent today: ${rupees(today.total)}`} onPress={() => onTab('money')} style={styles.nightMoney}>
-          <View>
-            <Txt s={15} l={19} c={night.soft}>Spent today</Txt>
-            <Txt w="bold" s={36} l={40} c={night.text}>{rupees(today.total)}</Txt>
-          </View>
-          {biggest ? (
-            <Txt l={22} c={night.text} numberOfLines={2} style={styles.nightDetail}>
-              {`${rupees(biggest.amount)} ${shopName(biggest.merchant)}`}
-              {today.items.length > 1 ? `\n${rupees(today.total - biggest.amount)} everything else` : ''}
-            </Txt>
-          ) : null}
-        </Tap>
+        {data.access.money || today.total > 0 ? (
+          <Tap label={`Spent today: ${rupees(today.total)}`} onPress={() => onTab('money')} style={styles.nightMoney}>
+            <View>
+              <Txt s={15} l={19} c={night.soft}>Spent today</Txt>
+              <Txt w="bold" s={36} l={40} c={night.text}>{rupees(today.total)}</Txt>
+            </View>
+            {biggest ? (
+              <Txt l={22} c={night.text} numberOfLines={2} style={styles.nightDetail}>
+                {`${rupees(biggest.amount)} ${shopName(biggest.merchant)}`}
+                {today.items.length > 1 ? `\n${rupees(today.total - biggest.amount)} everything else` : ''}
+              </Txt>
+            ) : null}
+          </Tap>
+        ) : null}
         <View style={styles.tomorrow}>
           <Tap label="Your plans" onPress={() => onTab('plans')} style={base.flex}>
             <Txt w="bold" s={18} l={23} c={night.text}>

@@ -11,19 +11,19 @@ describe('a sentence becomes a rule', () => {
     ['When Amma messages and I do not look for 10 minutes, ring loudly', 'When Amma messages and I do not look for 10 minutes, ring loudly'],
     ["if amma texts me and i don't reply in half an hour then ring", 'When Amma messages and I do not look for 30 minutes, ring loudly'],
     ["If I don't answer Priya in 20 mins, tell me", 'When Priya messages and I do not look for 20 minutes, tell me'],
-    ['when I charge after 11 PM, turn on Do Not Disturb', 'When I charge after 11 PM, turn on Do Not Disturb'],
-    ['when i plug in the charger after 11 turn on dnd', 'When I charge after 11 PM, turn on Do Not Disturb'],
+    ['when I charge after 11 PM, turn on Do Not Disturb', 'When I charge after 11 pm, turn on Do Not Disturb'],
+    ['when i plug in the charger after 11 turn on dnd', 'When I charge after 11 pm, turn on Do Not Disturb'],
     ['When a payment is over ₹2,000, ask if it was me', 'When a payment is over ₹2,000, ask if it was me'],
     ['if I spend more than 2k ask me if it was me', 'When a payment is over ₹2,000, ask if it was me'],
     ['When my alarm rings, read me the morning brief', 'When I stop my alarm, read me my day'],
     ['when i wake up tell me my plans', 'When I stop my alarm, read me my day'],
     ['When I plug in headphones, play lofi', 'When I plug in headphones, play lofi'],
     ['play my gym songs when I connect my earbuds', 'When I plug in headphones, play gym songs'],
-    ['When it is 10 PM, turn on silent', 'When it is 10 PM, turn on silent'],
-    ['turn on silent at 10 pm', 'When it is 10 PM, turn on silent'],
-    ['Every night at 11 put my phone on silent', 'When it is 11 PM, turn on silent'],
-    ['at 7 am on weekdays turn off silent', 'When it is 7 AM on weekdays, turn the ringer on'],
-    ['every Sunday at 9:30 am, tell me to call Amma', 'When it is 9:30 AM on Sunday, tell me “Call Amma”'],
+    ['When it is 10 PM, turn on silent', 'When it is 10 pm, turn on silent'],
+    ['turn on silent at 10 pm', 'When it is 10 pm, turn on silent'],
+    ['Every night at 11 put my phone on silent', 'When it is 11 pm, turn on silent'],
+    ['at 7 am on weekdays turn off silent', 'When it is 7 am on weekdays, turn the ringer on'],
+    ['every Sunday at 9:30 am, tell me to call Amma', 'When it is 9:30 am on Sunday, tell me “Call Amma”'],
     ['when the battery is below 20%, tell me to charge', 'When the battery is below 20%, tell me “Charge”'],
     ['if battery is low then say charge me', 'When the battery is below 15%, say “Charge me”'],
     ['when a message says urgent, ring loudly', 'When a message says “urgent”, ring loudly'],
@@ -32,7 +32,7 @@ describe('a sentence becomes a rule', () => {
     ['when boss says meeting, ring', 'When Boss says “meeting”, ring loudly'],
     ['when I connect my earphones set the volume to 40%', 'When I plug in headphones, set the volume to 40%'],
     ['when I start charging, open the clock app', 'When I charge my phone, open Clock'],
-    ['When it is midnight, turn on dnd', 'When it is 12 AM, turn on Do Not Disturb'],
+    ['When it is midnight, turn on dnd', 'When it is midnight, turn on Do Not Disturb'],
   ])('%s', (text, want) => {
     expect(said(text)).toBe(want);
   });
@@ -49,7 +49,7 @@ describe('a sentence becomes a rule', () => {
   });
   test('clock times', () => {
     expect(['10 pm', '7:30 am', '12 am', '12 pm', '10 at night', '6 in the evening', 'noon', '22:15', '25'].map(clockMinutes)).toEqual([1320, 450, 0, 720, 1320, 1080, 720, 1335, null]);
-    expect(['22:00', '07:30', '00:00'].map(sayClock)).toEqual(['10 PM', '7:30 AM', '12 AM']);
+    expect(['22:00', '07:30', '00:00', '12:00', '00:30'].map(sayClock)).toEqual(['10 pm', '7:30 am', 'midnight', 'noon', '12:30 am']);
   });
 });
 

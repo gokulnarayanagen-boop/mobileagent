@@ -2,13 +2,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppState, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { Check } from 'lucide-react-native';
+import { DEFAULT_BRIEF_TIME } from '../../brief/MorningBrief';
 import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
 import { midnight } from '../../day/spending';
 import { DayNative } from '../../native/DayNative';
 import { DeviceAgent, type NativePermissionStatus } from '../../native/DeviceAgent';
+import type { BriefSettings } from '../../types/ui';
 import { day as look, ink } from './look';
 import { Orb, Page, Pill, styles as base, Tap, Title, Txt } from './parts';
+import { shownTime } from './YouScreen';
 
 type Step = 'sms' | 'chats' | 'shots' | 'note';
 
@@ -16,22 +19,24 @@ const STEPS: Array<{ id: Step; name: string; what: string; button: string; help:
   { id: 'sms', name: 'SMS', what: 'For bills, spending and OTPs', button: 'Allow SMS', help: 'Tap Allow on both: SMS and contacts.' },
   { id: 'chats', name: 'WhatsApp and Telegram', what: 'So nobody is left waiting', button: 'Allow WhatsApp and Telegram', help: 'Turn it on for Dex, then come back.' },
   { id: 'shots', name: 'Screenshots', what: 'So you can find things later', button: 'Allow screenshots', help: 'Tap Allow all. Only the words are kept.' },
-  { id: 'note', name: 'A note at 7:30', what: 'Your day in one sentence', button: 'Allow the morning note', help: 'You can change the time later, in You.' },
+  { id: 'note', name: 'A morning note', what: 'Your day in one sentence', button: 'Turn on the morning note', help: 'You can change the time later, in You.' },
 ];
 
-const has = (s: NativePermissionStatus | null, id: Step): boolean =>
-  !!s && (id === 'sms' ? s.smsRead : id === 'chats' ? s.notificationListener : id === 'shots' ? !!s.photos : s.postNotifications);
+/** Alerts may have been allowed long before: the note is on only when it was asked for too. */
+export const has = (s: NativePermissionStatus | null, id: Step, morning: boolean): boolean =>
+  !!s && (id === 'sms' ? s.smsRead : id === 'chats' ? s.notificationListener : id === 'shots' ? !!s.photos : s.postNotifications && morning);
 
 interface StartProps {
   data: Day;
   top: number;
   bottom: number;
+  brief?: BriefSettings;
   /** The morning note was allowed here. */
   onMorning: () => void;
   onDone: () => void;
 }
 
-export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning, onDone }) => {
+export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, brief, onMorning, onDone }) => {
   const [status, setStatus] = useState<NativePermissionStatus | null>(null);
   const [later, setLater] = useState<Step[]>([]);
   const [tried, setTried] = useState(false);
@@ -54,12 +59,14 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
     return () => sub.remove();
   }, [check]);
 
-  const next = STEPS.find(s => !has(status, s.id) && !later.includes(s.id));
+  const morning = !!brief?.enabled;
+  const next = STEPS.find(s => !has(status, s.id, morning) && !later.includes(s.id));
   const done = !!status && !next;
-  const any = has(status, 'sms') || has(status, 'chats') || has(status, 'shots');
+  const any = has(status, 'sms', morning) || has(status, 'chats', morning) || has(status, 'shots', morning);
   const today = !data.since || midnight(data.since) === midnight(data.now);
 
   const allow = async (id: Step) => {
+    if (id === 'note' && status?.postNotifications) return onMorning();
     if (id === 'chats') {
       await DeviceAgent.openSystemSetting('notification_listener').catch(() => undefined);
       // The hint about "Restricted setting" is for those who come back without it.
@@ -71,7 +78,7 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
     const s = await DeviceAgent.requestRuntimePermissions([id === 'sms' ? 'sms_contacts' : id === 'shots' ? 'photos' : 'notifications']).catch(() => null);
     setBusy(false);
     if (s) setStatus(s);
-    if (has(s, id)) {
+    if (has(s, id, true)) {
       if (id === 'shots') DayNative.readScreenshots(4).catch(() => undefined);
       if (id === 'note') onMorning();
       DayStore.refresh();
@@ -103,11 +110,12 @@ export const StartScreen: React.FC<StartProps> = ({ data, top, bottom, onMorning
       }>
       <View style={styles.rows}>
         {STEPS.map(s => {
-          const on = has(status, s.id);
+          const on = has(status, s.id, morning);
+          const name = s.id === 'note' ? `A note at ${shownTime(brief?.time ?? DEFAULT_BRIEF_TIME)}` : s.name;
           return (
-            <View key={s.id} accessible accessibilityLabel={`${s.name}: ${on ? 'on' : 'off'}`} style={[styles.row, { minHeight: [60, 66, 70][room] }]}>
+            <View key={s.id} accessible accessibilityLabel={`${name}: ${on ? 'on' : 'off'}`} style={[styles.row, { minHeight: [60, 66, 70][room] }]}>
               <View style={base.flex}>
-                <Txt w="bold" s={20} l={25}>{s.name}</Txt>
+                <Txt w="bold" s={20} l={25}>{name}</Txt>
                 <Txt c={look.soft}>{on ? 'On' : later.includes(s.id) ? 'Not now' : s.what}</Txt>
               </View>
               <View style={[base.center, styles.ring, on && styles.ringOn]}>{on ? <Check size={18} color="#FFFFFF" strokeWidth={3.2} /> : null}</View>

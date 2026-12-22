@@ -1,6 +1,6 @@
 /** The sentence Today opens with, and the same said out loud. */
 import type { Bill } from './bills';
-import { saidTime, type PlanLine } from './dayPlan';
+import { dayTime, soonTime, type PlanLine } from './dayPlan';
 import { midnight, rupees } from './spending';
 import { howLong, type WaitingPerson } from './waiting';
 
@@ -61,7 +61,7 @@ function nextPlan(f: DayFacts): Piece[] | null {
   if (!next) return null;
   const first = !f.plans.some(p => p.timed && p.kind !== 'bill' && p.at <= f.now);
   const kind = next.what.match(/^(?:\w+\s+)?(call|meeting|interview|class|exam|appointment)\b/i)?.[1].toLowerCase();
-  const at: Piece = { text: `at ${saidTime(next.at)}`, to: 'plans' };
+  const at: Piece = { text: `at ${soonTime(next.at, f.now)}`, to: 'plans' };
   if (kind || next.what.length > 22) return [{ text: `your ${first ? 'first' : 'next'} ${kind ?? 'plan'} is ` }, at];
   return [{ text: `${inSentence(next.what)} is ` }, at];
 }
@@ -111,7 +111,7 @@ export function spokenDay(f: DayFacts, evening = false): string {
     parts.push(`${short(p.name)}, on ${p.app === 'SMS' ? 'S M S' : p.app}, ${howLong(p.at, f.now, true)}: ${text}${/[.?!…]$/.test(text) ? '' : '.'}`);
   }
   const left = f.plans.filter(p => !p.done && p.kind !== 'bill' && (!p.timed || p.at > f.now)).slice(0, 5);
-  if (left.length) parts.push(`${evening ? 'Left over' : 'Your day'}: ${left.map(p => (p.timed ? `${p.what} at ${saidTime(p.at)}` : p.what)).join(', ')}.`);
+  if (left.length) parts.push(`${evening ? 'Left over' : 'Your day'}: ${left.map(p => (p.timed ? `${p.what} at ${dayTime(p.at)}` : p.what)).join(', ')}.`);
   if (evening && f.spentToday) parts.push(`You spent ${rupees(f.spentToday)} today.`);
   if (!evening && f.spentYesterday) parts.push(`Yesterday you spent ${rupees(f.spentYesterday)}.`);
   return parts.join(' ');

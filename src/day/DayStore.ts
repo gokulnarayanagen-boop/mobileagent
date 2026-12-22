@@ -39,7 +39,8 @@ export interface Day {
   /** When Dex was installed: nothing before this is read. */
   since: number;
   firstDay: boolean;
-  access: { sms: boolean; chats: boolean; calendar: boolean };
+  /** money: bank messages are read, and not switched off in What Dex remembers. */
+  access: { sms: boolean; chats: boolean; calendar: boolean; money: boolean };
   waiting: WaitingPerson[];
   bills: Bill[];
   plans: PlanLine[];
@@ -57,7 +58,7 @@ export interface Day {
 }
 
 const EMPTY: Day = {
-  ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false },
+  ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false, money: false },
   waiting: [], bills: [], plans: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), weather: null, scams: [],
 };
 
@@ -203,7 +204,7 @@ async function readAll(): Promise<void> {
     now,
     since,
     firstDay: since > 0 && midnight(since) === today,
-    access: { sms: !!perms?.smsRead, chats: !!perms?.notificationListener, calendar: agenda.calendarConnected },
+    access: { sms: !!perms?.smsRead, chats: !!perms?.notificationListener, calendar: agenda.calendarConnected, money: !!perms?.smsRead && keep?.bank !== false },
     waiting: waitingPeople(notices, talk, { now, handled: kept.handled, hidden: kept.hidden }),
     bills,
     plans: ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now)),

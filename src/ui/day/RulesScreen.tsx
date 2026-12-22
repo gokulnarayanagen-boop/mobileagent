@@ -49,7 +49,7 @@ export const RulesScreen: React.FC<{ data: Day; top: number; bottom: number; voi
         <SayBox size={17} value={text} onChange={t => {
           setText(t);
           setHint('');
-        }} onSubmit={add} voice={voice} label="Tell Dex when to do something" micLabel="Say it" placeholder="When it is 10 PM, turn on silent" />
+        }} onSubmit={add} voice={voice} label="Tell Dex when to do something" micLabel="Say it" placeholder="When it is 10 pm, turn on silent" />
         {hint ? <Txt w="semi" l={22} c={ink} accessibilityLiveRegion="polite">{hint}</Txt> : null}
       </View>
     }>
@@ -67,7 +67,7 @@ export const RulesScreen: React.FC<{ data: Day; top: number; bottom: number; voi
         ) : null}
         {rules.map(r => <OneRule key={r.id} rule={r} last={ruleLast(r, history[r.id], data.now)} open={open === r.id} onOpen={() => setOpen(o => (o === r.id ? '' : r.id))} />)}
         {ideas.length ? (
-          <View style={styles.ideas}>
+          <View style={[styles.ideas, !rules.length && styles.ideasOnly]}>
             <SectionName>{rules.length ? 'Good ones to add' : 'Good ones to start with'}</SectionName>
             {ideas.map(d => (
               <Tap key={`${d.whenSays}|${d.say}`} label={`Add: when ${d.whenSays}, ${d.say}`} onPress={() => RuleStore.add(d)} style={styles.idea}>
@@ -117,5 +117,6 @@ const styles = StyleSheet.create({
   says: { gap: 3, minHeight: 44, justifyContent: 'center' },
   remove: { alignSelf: 'flex-start', marginLeft: 56, marginTop: 8, height: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: look.tomatoWash, flexDirection: 'row', alignItems: 'center', gap: 8 },
   ideas: { marginTop: 'auto', paddingTop: 22, gap: 8 },
+  ideasOnly: { marginTop: 0, paddingTop: 12 },
   idea: { minHeight: 54, paddingVertical: 8, paddingHorizontal: 16, borderRadius: 18, backgroundColor: look.blueWash, flexDirection: 'row', alignItems: 'center', gap: 12 },
 });

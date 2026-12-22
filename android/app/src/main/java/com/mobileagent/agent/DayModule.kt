@@ -1,10 +1,18 @@
 package com.mobileagent.agent
 
+import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Telephony
+import androidx.core.content.ContextCompat
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -16,7 +24,7 @@ import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /** The day screens' side of the phone: everything goes over as JSON text (src/native/DayNative.ts). */
-class DayModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+class DayModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext), LifecycleEventListener {
 
     companion object {
         @Volatile private var live: ReactApplicationContext? = null
@@ -34,8 +42,35 @@ class DayModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
     private val worker = Executors.newSingleThreadExecutor()
     private val ctx get() = reactApplicationContext
 
+    /** A new SMS shows at once while Dex is open, also when Dex may not see alerts. */
+    private val smsSeen = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) = changed()
+    }
+
     init {
         live = reactContext
+        reactContext.addLifecycleEventListener(this)
+    }
+
+    override fun onHostResume() {
+        // "Ring loudly" has done its work once Dex is open.
+        RulesEngine.stopRinging(ctx)
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            ctx.contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, smsSeen)
+        } catch (_: Exception) {
+            // The screens still look by themselves every half minute.
+        }
+    }
+
+    override fun onHostPause() = ctx.contentResolver.unregisterContentObserver(smsSeen)
+
+    override fun onHostDestroy() = onHostPause()
+
+    override fun invalidate() {
+        ctx.removeLifecycleEventListener(this)
+        onHostPause()
+        super.invalidate()
     }
 
     override fun getName(): String = "DayNative"

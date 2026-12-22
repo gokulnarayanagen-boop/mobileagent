@@ -5,11 +5,11 @@ import { ChevronRight, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
 import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
 import { dateName, dayName, dueLabel, type Bill } from '../../day/bills';
+import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
 import { useSafeSpend } from '../../day/safeSpend';
 import { midnight, rupees, shopName, spendTypes, totalOf } from '../../day/spending';
 import { PlansStore, useReminders } from '../../plans/PlansStore';
-import { formatTime } from '../../plans/timeParser';
 import { day as look, face, ink } from './look';
 import type { DayPage } from './TodayScreen';
 import { Box, Page, Pill, RoundButton, styles as base, Tap, Txt } from './parts';
@@ -18,7 +18,7 @@ const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 /** Under the total: against the week before, or since when Dex has counted. */
 export function versusLine(data: Pick<Day, 'week' | 'weekBefore' | 'since' | 'now' | 'access'>): string {
-  if (!data.access.sms && totalOf(data.week) === 0) return 'Let Dex read new SMS to fill this in';
+  if (!data.access.money && totalOf(data.week) === 0) return data.access.sms ? 'Bank messages are switched off' : 'Let Dex read new SMS to fill this in';
   if (data.weekBefore !== null) {
     const gap = Math.round(data.weekBefore - totalOf(data.week));
     return gap === 0 ? 'Same as the week before' : `${rupees(Math.abs(gap))} ${gap > 0 ? 'less' : 'more'} than the week before`;
@@ -162,10 +162,12 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
           {items.map(t => <Payment key={t.id} t={t} off={day.left.includes(t)} />)}
           {items.length === 0 ? (
             <Txt c={look.soft} l={22} style={styles.none}>
-              {data.access.sms ? (sel === last ? 'Nothing spent yet. Bank and UPI messages show up here by themselves.' : 'Nothing spent.') : 'Bank and UPI messages show up here by themselves, once Dex can read new SMS.'}
+              {data.access.money ? (sel === last ? 'Nothing spent yet. Bank and UPI messages show up here by themselves.' : 'Nothing spent.')
+                : data.access.sms ? 'You told Dex not to read bank messages, so only cash you add shows up here.'
+                : 'Bank and UPI messages show up here by themselves, once Dex can read new SMS.'}
             </Txt>
           ) : null}
-          {!data.access.sms ? <Pill text="Turn it on" size={17} height={48} onPress={() => onPage('start')} style={styles.turnOn} /> : null}
+          {!data.access.money ? <Pill text={data.access.sms ? 'Read bank messages again' : 'Let Dex read bank SMS'} size={17} height={48} onPress={() => onPage(data.access.sms ? 'keep' : 'start')} style={styles.turnOn} /> : null}
         </View>
         {data.bills.length ? (
           <View>
@@ -181,17 +183,19 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
 /** One payment, with a way to leave it out of the count. */
 const Payment: React.FC<{ t: ParsedTransaction; off: boolean }> = ({ t, off }) => {
   const line = off ? styles.struck : undefined;
+  // Written in by hand: of course it was theirs.
+  const own = t.id.startsWith('manual_');
   return (
     <View style={styles.payment}>
       <Txt s={17} l={22} style={[base.flex, line]} numberOfLines={1}>{shopName(t.merchant)}</Txt>
       <Tap
-        label={off ? `Count ${shopName(t.merchant)} again` : `${shopName(t.merchant)} is not mine`}
+        label={off ? `Count ${shopName(t.merchant)} again` : own ? `Remove ${shopName(t.merchant)}` : `${shopName(t.merchant)} is not mine`}
         onPress={async () => {
           await (off ? ExpenseExclusions.include(t.id) : ExpenseExclusions.exclude(t.id));
           DayStore.refresh();
         }}
         style={styles.flip}>
-        <Txt w="semi" s={15} c={look.quiet}>{off ? 'Count it' : 'Not mine'}</Txt>
+        <Txt w="semi" s={15} c={look.quiet}>{off ? 'Count it' : own ? 'Remove' : 'Not mine'}</Txt>
       </Tap>
       <Txt w="bold" s={17} l={22} style={[styles.sum, line]}>{rupees(t.amount)}</Txt>
     </View>
@@ -203,7 +207,7 @@ const BillRow: React.FC<{ bill: Bill; now: number; last: boolean }> = ({ bill, n
   const set = useReminders().find(r => !r.done && r.title === title);
   const near = bill.dueDay <= midnight(now, 1);
   const at = set ? new Date(set.dueAt) : null;
-  const when = at ? `Set for ${set!.dueAt < midnight(now, 1) ? '' : `${WEEK[at.getDay()]} `}${formatTime(set!.dueAt).replace(':00', '')}` : '';
+  const when = at ? `Set for ${set!.dueAt < midnight(now, 1) ? '' : `${WEEK[at.getDay()]} `}${dayTime(set!.dueAt)}` : '';
   useEffect(() => {
     PlansStore.refresh();
   }, []);

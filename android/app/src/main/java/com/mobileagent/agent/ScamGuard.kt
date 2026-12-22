@@ -1,6 +1,7 @@
 package com.mobileagent.agent
 
 import android.content.Context
+import androidx.core.app.NotificationManagerCompat
 import org.json.JSONObject
 
 /** Warns about a message that looks fake the moment it comes, checked on this phone only. */
@@ -26,6 +27,8 @@ object ScamGuard {
     fun mark(ctx: Context, sender: String, name: String, on: Boolean) {
         val s = key(sender)
         prefs(ctx).edit().putStringSet(name, if (on) list(ctx, name) + s else list(ctx, name) - s).commit()
+        // Settled: the warning that is still up goes too.
+        if (on) NotificationManagerCompat.from(ctx).cancel("scam|$s".hashCode())
     }
 
     fun marked(ctx: Context, name: String): Set<String> = list(ctx, name)
@@ -35,7 +38,7 @@ object ScamGuard {
     fun isKnown(sender: String): Boolean = !sender.startsWith("~") && !ScamCheck.isCompany(sender) && !ScamCheck.isNumber(sender) && sender.any { it.isLetter() }
 
     fun onMessage(ctx: Context, app: String, sender: String, text: String) {
-        if (!isOn(ctx) || key(sender) in list(ctx, "trusted")) return
+        if (!isOn(ctx) || key(sender) in list(ctx, "trusted") || isQuiet(ctx, sender)) return
         val hit = try { get(ctx).check(sender, isKnown(sender), text) } catch (_: Exception) { null } ?: return
         val title = when {
             "secret" in hit.reasons -> "Do not share that code"
@@ -44,6 +47,6 @@ object ScamGuard {
             else -> "This message looks fake"
         }
         val whose = if (hit.pretends.isNotEmpty()) "It is not ${hit.pretends}. " else ""
-        RulesEngine.post(ctx, "scam|$sender".hashCode(), title, "$whose$app from $sender. Tap to see why.", "scam")
+        RulesEngine.post(ctx, "scam|${key(sender)}".hashCode(), title, "$whose$app from $sender. Tap to see why.", "scam")
     }
 }

@@ -48,6 +48,8 @@ object RulesEngine {
     private var headphonesOn = false
     private var lastBattery = -1
     private var ringer: MediaPlayer? = null
+    /** The chat it rings for: opening that chat stops it. */
+    private var ringsFor = ""
     private var volumeBefore = -1
     private var alarmAt = 0L
 
@@ -169,7 +171,20 @@ object RulesEngine {
     }
 
     fun nudge(ctx: Context): JSONObject = try { JSONObject(prefs(ctx).getString("nudge", "{}")!!) } catch (_: Exception) { JSONObject() }
-    fun saveNudge(ctx: Context, o: JSONObject) { prefs(ctx).edit().putString("nudge", o.toString()).commit() }
+    fun saveNudge(ctx: Context, o: JSONObject) {
+        prefs(ctx).edit().putString("nudge", o.toString()).commit()
+        // Whoever is waiting already counts too, from when they wrote. One note a message, however often this is saved.
+        val names = o.optJSONArray("who") ?: JSONArray()
+        val told = told(ctx)
+        for (n in NotificationStore.waiting()) {
+            stopCheck(ctx, "nudge", n.key)
+            val on = o.optBoolean("on") && !n.isGroup && (0 until names.length()).any { same(n.title, names.optString(it)) }
+            if (on && told.optLong(n.key) < n.timestamp) check(ctx, "nudge", n.key, n.timestamp, o.optInt("minutes", 30))
+        }
+    }
+
+    /** Chats a note was sent about: key → when they had written. */
+    private fun told(ctx: Context): JSONObject = try { JSONObject(prefs(ctx).getString("told", "{}")!!) } catch (_: Exception) { JSONObject() }
 
     fun onPayment(ctx: Context, text: String) {
         val amount = Payments.wentOut(text) ?: return
@@ -198,7 +213,8 @@ object RulesEngine {
         // One timer per person and rule: it starts with the first message, not the last.
         val pi = PendingIntent.getBroadcast(ctx, "$id|$key".hashCode(), i, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
         if (pi != null) return
-        wake(ctx, System.currentTimeMillis() + mins * 60_000L, PendingIntent.getBroadcast(ctx, "$id|$key".hashCode(), i, PendingIntent.FLAG_IMMUTABLE))
+        val now = System.currentTimeMillis()
+        wake(ctx, maxOf(minOf(at, now) + mins * 60_000L, now + 60_000L), PendingIntent.getBroadcast(ctx, "$id|$key".hashCode(), i, PendingIntent.FLAG_IMMUTABLE))
     }
 
     private fun stopCheck(ctx: Context, id: String, key: String) {
@@ -210,6 +226,7 @@ object RulesEngine {
 
     /** Opened or answered: the clock starts again with their next message. */
     fun onSeen(ctx: Context, key: String) {
+        if (key.isNotEmpty() && key == ringsFor) main.post { stopRinging(ctx) }
         stopCheck(ctx, "nudge", key)
         on(ctx, "unseen").forEach { stopCheck(ctx, it.optString("id"), key) }
     }
@@ -220,6 +237,11 @@ object RulesEngine {
         stopCheck(ctx, id, key)
         val waits = NotificationStore.waiting().firstOrNull { it.key == key } ?: return
         if (id == "nudge") {
+            val told = told(ctx)
+            // Only what is still there is kept.
+            val kept = JSONObject().put(key, waits.timestamp)
+            for (n in NotificationStore.waiting()) if (n.key != key && told.has(n.key)) kept.put(n.key, told.optLong(n.key))
+            prefs(ctx).edit().putString("told", kept.toString()).apply()
             post(ctx, "nudge|$key".hashCode(), "${waits.title} is waiting", waits.text.lines().last(), "people")
             return
         }
@@ -264,7 +286,7 @@ object RulesEngine {
         val code = "rule|$id".hashCode()
         val ok = try {
             when (t.optString("type")) {
-                "ring" -> { ring(ctx, code, about.substringBefore(":").ifEmpty { "Dex" }, about.substringAfter(": ", about)); true }
+                "ring" -> { ring(ctx, code, key, about.substringBefore(":").ifEmpty { "Dex" }, about.substringAfter(": ", about)); true }
                 "dnd" -> quiet(ctx, t.optBoolean("on", true))
                 "ringer" -> {
                     audio.ringerMode = when (t.optString("mode")) { "silent" -> AudioManager.RINGER_MODE_SILENT; "vibrate" -> AudioManager.RINGER_MODE_VIBRATE; else -> AudioManager.RINGER_MODE_NORMAL }
@@ -336,8 +358,9 @@ object RulesEngine {
         if (!ScheduledTaskService.start(ctx, task)) DayNotes.speakLast(ctx)
     }
 
-    private fun ring(ctx: Context, code: Int, title: String, text: String) {
+    private fun ring(ctx: Context, code: Int, key: String, title: String, text: String) {
         stopRinging(ctx)
+        ringsFor = key
         val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         volumeBefore = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         audio.setStreamVolume(AudioManager.STREAM_ALARM, audio.getStreamMaxVolume(AudioManager.STREAM_ALARM), 0)
@@ -351,12 +374,15 @@ object RulesEngine {
         }
         main.postDelayed({ stopRinging(ctx) }, 30_000)
         val stop = PendingIntent.getBroadcast(ctx, code + 1, Intent(ctx, RuleReceiver::class.java).setAction(ACTION_STOP).putExtra("code", code), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        show(ctx, code, builder(ctx).setContentTitle(title).setContentText(text).setContentIntent(page(ctx, code, "people")).setDeleteIntent(stop).addAction(0, "Stop ringing", stop))
+        // In a group of its own: Android folds Dex's notes together, and the button has to stay in sight.
+        show(ctx, code, builder(ctx).setContentTitle(title).setContentText(text).setContentIntent(page(ctx, code, "people")).setDeleteIntent(stop).addAction(0, "Stop ringing", stop)
+            .setCategory(NotificationCompat.CATEGORY_ALARM).setGroup("ring"))
     }
 
     fun stopRinging(ctx: Context) {
         val p = ringer ?: return
         ringer = null
+        ringsFor = ""
         try { p.stop(); p.release() } catch (_: Exception) {}
         if (volumeBefore >= 0) {
             (ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager).setStreamVolume(AudioManager.STREAM_ALARM, volumeBefore, 0)
