@@ -1,6 +1,6 @@
 /** The sentence Today opens with, and the same said out loud. */
 import type { Bill } from './bills';
-import { dayTime, soonTime, type PlanLine } from './dayPlan';
+import { dayTime, isOver, leftOver, soonTime, type PlanLine } from './dayPlan';
 import { midnight, rupees } from './spending';
 import { howLong, type WaitingPerson } from './waiting';
 
@@ -81,7 +81,7 @@ export function dayHeadline(f: DayFacts): Piece[] {
   const clauses = [whoWaits(f), billDue(f), nextPlan(f)].filter((c): c is Piece[] => !!c);
   const quiet = clauses.length === 1 && f.waiting.length === 0;
   if (quiet) {
-    const left = f.plans.filter(p => !p.done).length;
+    const left = f.plans.filter(p => !p.done && !isOver(p, f.now)).length;
     clauses.push(left ? [{ text: left === 1 ? 'one thing' : `${inWords(left)} things`, to: 'plans' }, { text: ` ${left === 1 ? 'is' : 'are'} left to do` }] : [{ text: 'nothing', to: 'plans' }, { text: ' is planned' }]);
   }
   return [{ text: `${cap(partOfDay(f.now))}. ` }, ...join(clauses)];
@@ -89,8 +89,8 @@ export function dayHeadline(f: DayFacts): Piece[] {
 
 /** "Good work. No one is waiting, and you finished four of six." */
 export function eveningHeadline(f: DayFacts): Piece[] {
-  const total = f.plans.length;
-  const done = f.plans.filter(p => p.done).length;
+  const done = f.plans.filter(p => p.done || isOver(p, f.now)).length;
+  const total = done + leftOver(f.plans, f.now).length;
   const clauses: Piece[][] = [whoWaits(f, f.waiting.length ? 'still ' : '')];
   const bill = f.bills.find(b => b.dueDay === midnight(f.now));
   if (bill) clauses.push([{ text: 'the ' }, { text: bill.name.charAt(0).toLowerCase() + bill.name.slice(1), to: 'money' }, { text: ` ${bill.ends ? 'ends' : 'is due'} tonight` }]);
@@ -110,8 +110,16 @@ export function spokenDay(f: DayFacts, evening = false): string {
     const text = p.says.length > 140 ? `${p.says.slice(0, 137)}…` : p.says;
     parts.push(`${short(p.name)}, on ${p.app === 'SMS' ? 'S M S' : p.app}, ${howLong(p.at, f.now, true)}: ${text}${/[.?!…]$/.test(text) ? '' : '.'}`);
   }
-  const left = f.plans.filter(p => !p.done && p.kind !== 'bill' && (!p.timed || p.at > f.now)).slice(0, 5);
-  if (left.length) parts.push(`${evening ? 'Left over' : 'Your day'}: ${left.map(p => (p.timed ? `${p.what} at ${dayTime(p.at)}` : p.what)).join(', ')}.`);
+  const list = (name: string, lines: PlanLine[]) => {
+    if (lines.length) parts.push(`${name}: ${lines.slice(0, 5).map(p => (p.timed && p.at > f.now ? `${p.what} at ${dayTime(p.at)}` : p.what)).join(', ')}.`);
+  };
+  const open = f.plans.filter(p => !p.done && p.kind !== 'bill');
+  if (evening) {
+    list('Left over', leftOver(f.plans, f.now));
+    list('Still tonight', open.filter(p => p.timed && p.at > f.now));
+  } else {
+    list('Your day', open.filter(p => !p.timed || p.at > f.now));
+  }
   if (evening && f.spentToday) parts.push(`You spent ${rupees(f.spentToday)} today.`);
   if (!evening && f.spentYesterday) parts.push(`Yesterday you spent ${rupees(f.spentYesterday)}.`);
   return parts.join(' ');

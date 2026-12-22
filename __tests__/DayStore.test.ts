@@ -11,6 +11,7 @@ const mockPhone = {
   widgets: [] as Array<Record<string, unknown>>,
   hidden: [] as string[],
   askedFrom: [] as number[],
+  rings: [] as Array<{ id: string; title: string }>,
 };
 
 jest.mock('@react-native-async-storage/async-storage', () => {
@@ -43,7 +44,14 @@ jest.mock('../src/native/DayNative', () => ({
     },
   },
 }));
-jest.mock('../src/plans/PlansStore', () => ({ buildAgenda: async () => ({ items: [], calendarConnected: false }), PlansStore: {} }));
+jest.mock('../src/plans/PlansStore', () => ({
+  buildAgenda: async () => ({ items: [], calendarConnected: false }),
+  PlansStore: {
+    all: () => mockPhone.rings,
+    remove: async (rid: string) => void (mockPhone.rings = mockPhone.rings.filter(r => r.id !== rid)),
+    putBack: async (r: { id: string; title: string }) => void mockPhone.rings.push(r),
+  },
+}));
 
 import { DayStore, findScams, senderKey } from '../src/day/DayStore';
 
@@ -111,11 +119,15 @@ test('a paid bill leaves Coming up and stays ticked on its day', async () => {
   await DayStore.refresh();
   const bill = DayStore.get().bills[0];
   expect(DayStore.get().plans.map(p => [p.what, p.done])).toEqual([['Power bill, ₹990', false]]);
+  mockPhone.rings = [{ id: 'r1', title: 'Pay the power bill, ₹990' }, { id: 'r2', title: 'Buy milk' }];
   await DayStore.tick(`bill_${bill.id}`, true);
+  // Paid: its reminder is not needed any more.
+  expect(mockPhone.rings.map(r => r.id)).toEqual(['r2']);
   expect(DayStore.get().bills).toHaveLength(0);
   await DayStore.refresh();
   expect(DayStore.get().plans.map(p => p.done)).toEqual([true]);
   await DayStore.tick(`bill_${bill.id}`, false);
+  expect(mockPhone.rings.map(r => r.id)).toEqual(['r2', 'r1']);
   expect(DayStore.get().bills).toHaveLength(1);
 });
 

@@ -10,9 +10,10 @@ import { parseExpenseTransactions, type ParsedTransaction } from '../agent/OtpAn
 import { DayNative } from '../native/DayNative';
 import { DeviceAgent, type CapturedNotificationInfo, type SmsMessageInfo } from '../native/DeviceAgent';
 import { buildAgenda, PlansStore } from '../plans/PlansStore';
+import type { ReminderItem } from '../types/ui';
 import { isTodoDone, todosForRange, TodoStore } from '../plans/TodoStore';
 import { searchWeather } from '../web/WebSearch';
-import { findBills, type Bill } from './bills';
+import { billReminder, findBills, type Bill } from './bills';
 import { planLines, type PlanLine } from './dayPlan';
 import type { DayFacts } from './headline';
 import { loadJson, saveJson } from './keep';
@@ -44,6 +45,8 @@ export interface Day {
   waiting: WaitingPerson[];
   bills: Bill[];
   plans: PlanLine[];
+  /** What Dex does by itself today. */
+  jobs: PlanLine[];
   /** Tomorrow's, looked up in the evening. */
   tomorrow: PlanLine[];
   /** The last 7 days, today last. */
@@ -59,7 +62,7 @@ export interface Day {
 
 const EMPTY: Day = {
   ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false, money: false },
-  waiting: [], bills: [], plans: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), weather: null, scams: [],
+  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), weather: null, scams: [],
 };
 
 const HANDLED_KEY = 'mobileagent.day.handled.v1';
@@ -74,6 +77,8 @@ let hidden: string[] | null = null;
 let ticks: Record<string, number> | null = null;
 /** Paid ones too: they stay on their day, ticked. */
 let allBills: Bill[] = [];
+/** Reminders taken off because the bill was paid, for Undo. */
+const paidRings = new Map<string, ReminderItem>();
 let city = '';
 let weatherAt = 0;
 let busy: Promise<void> | null = null;
@@ -198,6 +203,7 @@ async function readAll(): Promise<void> {
   const bills = allBills.filter(b => !kept.ticks[`bill_${b.id}`]);
   const next = new Date(now).getHours() >= 17 ? (await quiet(buildAgenda(tomorrow, midnight(now, 2)), { items: [], calendarConnected: false })).items : [];
   const spent = [...transactionsIn(money), ...manual];
+  const lines = ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now));
   const fortnight = spendDays(spent, excluded, 14, now);
   set({
     ready: true,
@@ -207,8 +213,9 @@ async function readAll(): Promise<void> {
     access: { sms: !!perms?.smsRead, chats: !!perms?.notificationListener, calendar: agenda.calendarConnected, money: !!perms?.smsRead && keep?.bank !== false },
     waiting: waitingPeople(notices, talk, { now, handled: kept.handled, hidden: kept.hidden }),
     bills,
-    plans: ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now)),
-    tomorrow: planLines({ agenda: next, todos: [], bills }, tomorrow, now),
+    plans: lines.filter(l => !l.job),
+    jobs: lines.filter(l => l.job),
+    tomorrow: planLines({ agenda: next, todos: [], bills }, tomorrow, now).filter(l => !l.job),
     week: fortnight.slice(7),
     // A week Dex did not see in full would make this one look like a splurge.
     weekBefore: since > 0 && since <= midnight(now, -13) ? totalOf(fortnight.slice(0, 7)) : null,
@@ -306,6 +313,19 @@ export const DayStore = {
       ...(done ? { bills: day.bills.filter(b => `bill_${b.id}` !== id) } : null),
     });
     await saveJson(TICKS_KEY, recent(ticks, 60));
+    const bill = allBills.find(b => `bill_${b.id}` === id);
+    if (bill && done) {
+      // Paid: nothing left to remind about.
+      const title = billReminder(bill);
+      const ring = PlansStore.all().find(r => !r.done && r.title === title);
+      if (ring) {
+        paidRings.set(id, ring);
+        await PlansStore.remove(ring.id).catch(() => undefined);
+      }
+    } else if (paidRings.has(id)) {
+      await PlansStore.putBack(paidRings.get(id)!).catch(() => undefined);
+      paidRings.delete(id);
+    }
     if (!done) await DayStore.refresh();
   },
 

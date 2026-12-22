@@ -1321,6 +1321,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                     val isRead = if (readCol >= 0) cursor.getInt(readCol) == 1 else true
 
                     val contactName = nameCache.getOrPut(address) { lookupContactName(address) }
+                    // "Hide sender": they come up only when searched for.
+                    if (filter == null && ScamGuard.isQuiet(reactApplicationContext, address)) continue
                     if (filter != null) {
                         val addrDigits = if (filterDigits != null) address.filter { it.isDigit() } else ""
                         val matches = address.lowercase().contains(filter) ||

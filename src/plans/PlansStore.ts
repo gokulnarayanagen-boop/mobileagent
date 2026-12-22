@@ -105,6 +105,13 @@ export const PlansStore = {
     return PlansStore.update(id, { done });
   },
 
+  /** Undo: the reminder as it was. */
+  async putBack(r: ReminderItem): Promise<void> {
+    await PlansNativeApi.scheduleReminder(r);
+    reminders = sortItems([...reminders.filter(x => x.id !== r.id), r]);
+    emit();
+  },
+
   async remove(id: string) {
     await PlansNativeApi.cancelReminder(id);
     reminders = reminders.filter(r => r.id !== id);
@@ -146,6 +153,8 @@ export interface AgendaItem {
   timeLabel: string;
   sub: string;
   done?: boolean;
+  /** Something Dex does by itself then ("tell me the weather"), not the user. */
+  job?: boolean;
 }
 
 export async function buildAgenda(
@@ -174,6 +183,7 @@ export async function buildAgenda(
       timeLabel: formatTime(r.dueAt),
       sub: 'Reminder',
       done: r.done,
+      ...(r.prompt ? { job: true } : null),
     })),
   ].sort((a, b) => a.at - b.at);
   return { items, calendarConnected };

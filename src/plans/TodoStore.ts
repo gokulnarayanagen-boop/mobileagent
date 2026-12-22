@@ -57,9 +57,15 @@ function valid(t: unknown): t is TodoItem {
   return !!x && typeof x.id === 'string' && typeof x.text === 'string' && typeof x.day === 'number';
 }
 
-/** Done here, or ticked on its reminder. */
+const TAKES_PLACE =
+  /^(?:(?!(?:book|cancel|schedule|fix|plan|arrange|prepare|confirm|move|set|get|ask|call|skip)\b)[\p{L}'’]+\s+)?(?:meeting|appointment|interview|exam|class|wedding|party|function)\b|^(?:lunch|dinner|breakfast|flight|movie|match)\b/iu;
+
+/** "Meeting with Priya", "Doctor appointment": over once its time has come. "Call the bank" is not. */
+export const takesPlace = (text: string): boolean => TAKES_PLACE.test(text.trim());
+
+/** Done here, ticked on its reminder, or a meeting that has taken place. */
 export function isTodoDone(t: TodoItem): boolean {
-  return !!t.doneAt || (!!t.reminderId && !!PlansStore.find(t.reminderId)?.done);
+  return !!t.doneAt || (!!t.reminderId && !!PlansStore.find(t.reminderId)?.done) || (!!t.dueAt && t.dueAt < Date.now() && takesPlace(t.text));
 }
 
 /**

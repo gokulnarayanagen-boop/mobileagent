@@ -6,8 +6,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   ScrollView,
   StatusBar,
@@ -60,6 +58,7 @@ import {
   type ListenSession,
 } from '../voice/VoiceService';
 import { BreathingMark } from '../ui/components/BreathingMark';
+import { KeyboardPad } from '../ui/components/KeyboardPad';
 import { MarkdownText } from '../ui/components/MarkdownText';
 import { colors, tints, type TintName } from '../ui/theme';
 import { buildScreenPrompt } from './screenPrompt';
@@ -555,10 +554,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
         ]}>
         <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       </Animated.View>
-      <KeyboardAvoidingView
-        style={styles.kav}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        pointerEvents="box-none">
+      <KeyboardPad style={styles.kav} pointerEvents="box-none">
         <Animated.View
           style={[
             mode === 'share' ? styles.sheet : styles.panel,
@@ -844,7 +840,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
             </>
           )}
         </Animated.View>
-      </KeyboardAvoidingView>
+      </KeyboardPad>
     </View>
   );
 };

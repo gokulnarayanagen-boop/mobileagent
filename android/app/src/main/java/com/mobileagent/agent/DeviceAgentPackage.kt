@@ -18,7 +18,8 @@ class DeviceAgentPackage : ReactPackage {
             ContactPickerModule(reactContext),
             NeedleModule(reactContext),
             DexMeshModule(reactContext),
-            DayModule(reactContext)
+            DayModule(reactContext),
+            TaskDoneModule(reactContext)
         )
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<*, *>> =

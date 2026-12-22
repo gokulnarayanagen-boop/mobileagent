@@ -4,7 +4,7 @@ import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronRight, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
 import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
-import { dateName, dayName, dueLabel, type Bill } from '../../day/bills';
+import { billReminder, dateName, dayName, dueLabel, type Bill } from '../../day/bills';
 import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
 import { useSafeSpend } from '../../day/safeSpend';
@@ -36,8 +36,6 @@ export function remindAt(b: Pick<Bill, 'dueDay'>, now = Date.now()): number {
   return evening(b.dueDay) > now ? evening(b.dueDay) : now + 30 * 60000;
 }
 
-const reminderFor = (b: Bill) => `Pay the ${b.name.charAt(0).toLowerCase()}${b.name.slice(1)}${b.amount ? `, ${rupees(b.amount)}` : ''}`;
-
 interface MoneyProps {
   data: Day;
   top: number;
@@ -54,6 +52,9 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   const [draft, setDraft] = useState('');
   const [wrong, setWrong] = useState(false);
   const safe = useSafeSpend(data);
+  // Paid just now: they stay while the page is open, for Undo.
+  const [paid, setPaid] = useState<Bill[]>([]);
+  const bills = [...data.bills, ...paid.filter((p, i) => paid.findIndex(x => x.id === p.id) === i && !data.bills.some(b => b.id === p.id))].sort((a, b) => a.dueDay - b.dueDay);
   const day = data.week[sel];
   const most = Math.max(...data.week.map(d => d.total), 1);
   const types = useMemo(() => spendTypes(data.week), [data.week]);
@@ -169,10 +170,18 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
           ) : null}
           {!data.access.money ? <Pill text={data.access.sms ? 'Read bank messages again' : 'Let Dex read bank SMS'} size={17} height={48} onPress={() => onPage(data.access.sms ? 'keep' : 'start')} style={styles.turnOn} /> : null}
         </View>
-        {data.bills.length ? (
+        {bills.length ? (
           <View>
             <Txt w="bold" s={20} l={26} accessibilityRole="header">Coming up</Txt>
-            {data.bills.slice(0, 5).map((b, i, all) => <BillRow key={b.id} bill={b} now={data.now} last={i === Math.min(all.length, 5) - 1} />)}
+            {bills.slice(0, 5).map((b, i, all) => (
+              <BillRow
+                key={b.id} bill={b} now={data.now} last={i === all.length - 1} paid={!data.bills.some(x => x.id === b.id)}
+                onPaid={on => {
+                  if (on) setPaid(p => [...p, b]);
+                  DayStore.tick(`bill_${b.id}`, on);
+                }}
+              />
+            ))}
           </View>
         ) : null}
       </View>
@@ -202,8 +211,8 @@ const Payment: React.FC<{ t: ParsedTransaction; off: boolean }> = ({ t, off }) =
   );
 };
 
-const BillRow: React.FC<{ bill: Bill; now: number; last: boolean }> = ({ bill, now, last }) => {
-  const title = reminderFor(bill);
+const BillRow: React.FC<{ bill: Bill; now: number; last: boolean; paid: boolean; onPaid: (on: boolean) => void }> = ({ bill, now, last, paid, onPaid }) => {
+  const title = billReminder(bill);
   const set = useReminders().find(r => !r.done && r.title === title);
   const near = bill.dueDay <= midnight(now, 1);
   const at = set ? new Date(set.dueAt) : null;
@@ -214,11 +223,11 @@ const BillRow: React.FC<{ bill: Bill; now: number; last: boolean }> = ({ bill, n
   return (
     <View style={[styles.bill, last && base.rowLast]}>
       <View style={base.flex}>
-        <Txt w="semi" s={17} l={22}>{bill.name}{bill.amount ? `, ${rupees(bill.amount)}` : ''}</Txt>
-        <Txt s={15} l={19} c={near ? look.tomatoDeep : look.quiet}>{dueLabel(bill, now)}</Txt>
+        <Txt w="semi" s={17} l={22} style={paid && styles.struck}>{bill.name}{bill.amount ? `, ${rupees(bill.amount)}` : ''}</Txt>
+        <Txt s={15} l={19} c={near && !paid ? look.tomatoDeep : look.quiet}>{paid ? 'Paid' : dueLabel(bill, now)}</Txt>
       </View>
-      <Tap label="Paid" onPress={() => DayStore.tick(`bill_${bill.id}`, true)} style={styles.paid}><Txt w="semi" s={15} c={look.quiet}>Paid</Txt></Tap>
-      <Pill
+      <Tap label={paid ? `Undo: ${bill.name} is not paid` : `${bill.name} is paid`} onPress={() => onPaid(!paid)} style={styles.paid}><Txt w="semi" s={15} c={look.quiet}>{paid ? 'Undo' : 'Paid'}</Txt></Tap>
+      {paid ? null : <Pill
         text={set ? when : 'Remind me'}
         label={set ? `Reminder ${when.toLowerCase()}. Remove it` : `Remind me about the ${bill.name}`}
         size={16}
@@ -229,7 +238,7 @@ const BillRow: React.FC<{ bill: Bill; now: number; last: boolean }> = ({ bill, n
           if (set) PlansStore.remove(set.id);
           else PlansStore.add({ title, dueAt: remindAt(bill, Date.now()) });
         }}
-      />
+      />}
     </View>
   );
 };

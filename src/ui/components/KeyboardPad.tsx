@@ -8,7 +8,7 @@
  * measures where it really is on the page, and is flat without a keyboard.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Keyboard, View, type LayoutChangeEvent, type ViewProps } from 'react-native';
+import { Keyboard, TextInput, View, type LayoutChangeEvent, type ViewProps } from 'react-native';
 
 export function useKeyboardUp(): boolean {
   const [up, setUp] = useState(() => Keyboard.isVisible());
@@ -18,6 +18,15 @@ export function useKeyboardUp(): boolean {
   }, []);
   return up;
 }
+
+/**
+ * For a Modal with boxes to type in: the Back button puts the keyboard away
+ * first, and closes the page only when there is none, the way a Back swipe does.
+ */
+export const backInModal = (close: () => void) => () => {
+  if (Keyboard.isVisible() && TextInput.State.currentlyFocusedInput()) Keyboard.dismiss();
+  else close();
+};
 
 /** How much of a view that ends at `bottom` lies under a keyboard that starts at `keyboardTop`. */
 export const underKeyboard = (bottom: number, keyboardTop: number | null): number => (keyboardTop === null ? 0 : Math.max(0, Math.round(bottom - keyboardTop)));

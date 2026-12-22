@@ -46,6 +46,8 @@ object DayNotes {
             // Names and bills stay hidden on a locked screen, if the phone hides them.
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
+            // Alone: Android folds an app's alerts into one, and hides their buttons.
+            .setGroup("note")
             .setContentIntent(open)
             .addAction(0, "Listen", listen)
             .addAction(0, "Open", open)

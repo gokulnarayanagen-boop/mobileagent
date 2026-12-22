@@ -353,7 +353,8 @@ class PlansModule(reactContext: ReactApplicationContext) :
             val item = toJson(map)
             ReminderScheduler.ensureChannel(ctx)
             ReminderStore.upsert(ctx, item)
-            val exact = if (!item.optBoolean("done")) {
+            // One put back after its time (Undo) must not ring again.
+            val exact = if (!item.optBoolean("done") && item.optLong("dueAt") > System.currentTimeMillis() - 10_000) {
                 ReminderScheduler.schedule(ctx, item.optString("id"), item.optLong("dueAt"))
             } else {
                 ReminderScheduler.cancel(ctx, item.optString("id"))

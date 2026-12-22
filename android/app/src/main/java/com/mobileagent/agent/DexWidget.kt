@@ -42,7 +42,7 @@ class DexWidget : AppWidgetProvider() {
 
         /** People in chat apps as of now, and by SMS as the app last saw them. */
         fun waiting(ctx: Context): List<String> {
-            val chats = NotificationStore.waiting().filter { !it.isGroup }.map { it.title.replace(Regex("\\s*\\(\\d+ .*\\)$"), "").trim() }
+            val chats = NotificationStore.waiting().filter { !it.isGroup }.sortedBy { it.timestamp }.map { it.title.replace(Regex("\\s*\\(\\d+ .*\\)$"), "").trim() }
             val sms = day(ctx).optJSONArray("sms")
             val other = if (sms == null) emptyList() else (0 until sms.length()).map { sms.optString(it) }
             val hidden = day(ctx).optJSONArray("hidden")
@@ -64,7 +64,7 @@ class DexWidget : AppWidgetProvider() {
 
             val next = d.optJSONArray("plans")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.firstOrNull { it.optLong("at") > System.currentTimeMillis() } }
             v.setTextViewText(R.id.widget_time, next?.optString("time") ?: "Free")
-            v.setTextViewText(R.id.widget_what, next?.optString("what") ?: "Nothing more planned")
+            v.setTextViewText(R.id.widget_what, next?.optString("what") ?: "No more plans")
             v.setOnClickPendingIntent(R.id.widget_plans, RulesEngine.page(ctx, 9102, "plans"))
             // Written on another day: that amount says nothing about today.
             val fresh = d.optLong("on") >= java.util.Calendar.getInstance().apply {

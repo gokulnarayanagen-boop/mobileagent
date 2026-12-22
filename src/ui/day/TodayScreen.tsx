@@ -7,12 +7,13 @@ import { RefreshControl, StyleSheet, View } from 'react-native';
 import { AlarmClock, ChevronRight, IndianRupee, Mic, Moon, Play, Square } from 'lucide-react-native';
 import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
-import { dayTime, wakeFor, type PlanLine } from '../../day/dayPlan';
+import { dayTime, leftOver, wakeFor, type PlanLine } from '../../day/dayPlan';
 import { cap, dayHeadline, eveningHeadline, inSentence, inWords, speakingSeconds, spokenDay } from '../../day/headline';
 import { midnight, rupees, shopName, totalOf } from '../../day/spending';
 import { howLong } from '../../day/waiting';
 import { DeviceAgent } from '../../native/DeviceAgent';
-import { TodoStore, type TodoItem } from '../../plans/TodoStore';
+import { PlansStore } from '../../plans/PlansStore';
+import { TodoStore } from '../../plans/TodoStore';
 import type { VoiceSettings } from '../../types/ui';
 import { speak } from '../../voice/VoiceService';
 import { day as look, ink, night } from './look';
@@ -199,8 +200,28 @@ const Daytime: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage, onPers
   );
 };
 
+/** A to-do or a reminder that was not done, and what can be done with it. */
+interface Left {
+  id: string;
+  text: string;
+  tomorrow: () => Promise<unknown>;
+  drop: () => Promise<unknown>;
+  back: () => Promise<unknown>;
+}
+
+function asLeft(p: PlanLine, now: number): Left | null {
+  const next = midnight(now, 1);
+  if (p.kind === 'todo') {
+    const t = TodoStore.all().find(x => x.id === p.todoId);
+    return t ? { id: p.id, text: t.text, tomorrow: () => TodoStore.move(t.id, next), drop: () => TodoStore.remove([t.id]), back: () => TodoStore.putBack(t) } : null;
+  }
+  const r = PlansStore.find(p.id);
+  // A reminder rings again at the same time of day.
+  return r ? { id: p.id, text: r.title, tomorrow: () => PlansStore.update(r.id, { dueAt: next + r.dueAt - midnight(r.dueAt) }), drop: () => PlansStore.remove(r.id), back: () => PlansStore.putBack(r) } : null;
+}
+
 /** One left-over thing: tomorrow, or gone. */
-const LeftOver: React.FC<{ item: TodoItem; now: number }> = ({ item, now }) => {
+const LeftOver: React.FC<{ item: Left }> = ({ item }) => {
   const [state, setState] = useState<'' | 'Tomorrow' | 'Dropped'>('');
   return (
     <View style={styles.leftRow}>
@@ -212,7 +233,7 @@ const LeftOver: React.FC<{ item: TodoItem; now: number }> = ({ item, now }) => {
             label={`Undo: ${item.text}`}
             onPress={() => {
               setState('');
-              TodoStore.putBack(item);
+              item.back().catch(() => undefined);
             }}
             style={styles.nightText}>
             <Txt w="bold" c={night.teal}>Undo</Txt>
@@ -224,14 +245,14 @@ const LeftOver: React.FC<{ item: TodoItem; now: number }> = ({ item, now }) => {
             text="Tomorrow" label={`${item.text}: tomorrow`} size={16} height={44} bg={look.today} color={ink}
             onPress={() => {
               setState('Tomorrow');
-              TodoStore.move(item.id, midnight(now, 1));
+              item.tomorrow().catch(() => undefined);
             }}
           />
           <Pill
             text="Drop" label={`${item.text}: drop it`} size={16} height={44} bg={night.button} color={night.text}
             onPress={() => {
               setState('Dropped');
-              TodoStore.remove([item.id]);
+              item.drop().catch(() => undefined);
             }}
           />
         </>
@@ -244,11 +265,13 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
   const facts = { ...DayStore.facts(), now: Date.now() };
   const listen = useListen(() => spokenDay({ ...DayStore.facts(), now: Date.now() }, true), voice);
   // Kept while the screen is open, so a moved one can still be undone.
-  const [left, setLeft] = useState<TodoItem[]>([]);
+  const [left, setLeft] = useState<Left[]>([]);
   useEffect(() => {
-    const open = data.plans.filter(p => p.kind === 'todo' && !p.done).map(p => TodoStore.all().find(t => t.id === p.todoId)).filter((t): t is TodoItem => !!t);
-    setLeft(prev => [...prev, ...open.filter(t => !prev.some(x => x.id === t.id))].slice(0, 6));
-  }, [data.plans]);
+    const open = leftOver(data.plans, data.now).map(p => asLeft(p, data.now)).filter((t): t is Left => !!t);
+    setLeft(prev => [...prev, ...open.filter(t => !prev.some(x => x.id === t.id))]);
+  }, [data.plans, data.now]);
+  const count = leftOver(data.plans, data.now).length;
+  const tonight = data.plans.filter(p => p.timed && p.kind !== 'bill' && !p.done && p.at > data.now);
   const today = data.week[data.week.length - 1];
   const biggest = [...today.items].sort((a, b) => b.amount - a.amount)[0];
   const first = data.tomorrow.find(p => p.timed && p.kind !== 'bill');
@@ -284,9 +307,9 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
       <View style={styles.nightBody}>
         <View>
           <Txt w="bold" s={23} l={29} c={night.text} accessibilityRole="header">
-            {left.length ? `${cap(inWords(left.length))} left over` : 'Nothing left over'}
+            {count ? `${cap(inWords(count))} left over` : 'Nothing left over'}
           </Txt>
-          {left.map(t => <LeftOver key={t.id} item={t} now={data.now} />)}
+          {left.map(t => <LeftOver key={t.id} item={t} />)}
         </View>
         {data.access.money || today.total > 0 ? (
           <Tap label={`Spent today: ${rupees(today.total)}`} onPress={() => onTab('money')} style={styles.nightMoney}>
@@ -300,6 +323,13 @@ const Evening: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage }) => {
                 {today.items.length > 1 ? `\n${rupees(today.total - biggest.amount)} everything else` : ''}
               </Txt>
             ) : null}
+          </Tap>
+        ) : null}
+        {tonight.length ? (
+          <Tap label="Plans for tonight" onPress={() => onTab('plans')}>
+            <Txt w="bold" s={18} l={23} c={night.text}>
+              {`Tonight, ${inSentence(tonight[0].what)} at ${dayTime(tonight[0].at)}${tonight.length > 1 ? ` and ${inWords(tonight.length - 1)} more` : ''}`}
+            </Txt>
           </Tap>
         ) : null}
         <View style={styles.tomorrow}>

@@ -467,11 +467,18 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     setShowScrollBottom(false);
     landAtEndRef.current = hasMessagesRef.current;
     keepAtEnd();
+  }, [keepAtEnd, session.id, stopGeneration]);
+
+  // Behind the day screens a chat can be drawn long before anyone opens it: it
+  // counts as opened only once it is in view.
+  useEffect(() => {
+    if (covered) return;
+    keepAtEnd();
     const settled = setTimeout(() => {
       landAtEndRef.current = false;
     }, 900);
     return () => clearTimeout(settled);
-  }, [keepAtEnd, session.id, stopGeneration]);
+  }, [covered, keepAtEnd, session.id]);
 
   const executePrompt = useCallback(
     async (

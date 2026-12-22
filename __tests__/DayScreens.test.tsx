@@ -145,6 +145,8 @@ test('headlines count in words', () => {
   expect(plansHeadline([line, line], at(25), NOW)).toBe('Two things on Friday');
   expect(plansHeadline([{ ...line, done: true }], at(22), NOW)).toBe('Nothing left today');
   expect(plansHeadline([], at(23), NOW)).toBe('Nothing tomorrow');
+  // Dex's own job and a call that has been are nothing to do.
+  expect(plansHeadline([{ ...line, job: true }, { ...line, kind: 'event', timed: true, at: at(22, 9) }], at(22), NOW)).toBe('Nothing left today');
 });
 
 test('the morning note leaves out what the title and the clock say', () => {

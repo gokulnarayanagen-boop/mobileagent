@@ -7,6 +7,7 @@ import type {
   SmsMessageInfo,
   UiElementInfo,
 } from '../native/DeviceAgent';
+import { shopName } from '../day/spending';
 import { formatMoney, type ExpenseSummary } from './OtpAndExpenses';
 
 function mapAppIcon(appName: string): string {
@@ -26,6 +27,10 @@ function formatShortAge(timestamp: number): string {
   if (hrs < 24) return `${hrs}h`;
   return `${Math.floor(hrs / 24)}d`;
 }
+
+/** Banks and shops write from a name or a short code: there is nobody to answer. */
+const canAnswer = (s: SmsMessageInfo): boolean =>
+  !!s.contactName || s.address.replace(/\D/g, '').length >= 7;
 
 export function buildRealInboxSurface(
   surfaceId: string,
@@ -63,7 +68,9 @@ export function buildRealInboxSurface(
       tone: 'muted',
       text:
         totalCount > 0
-          ? 'Tap any item to draft a quick reply.'
+          ? notifications.length > 0 || smsMessages.some(canAnswer)
+            ? 'Tap any item to draft a quick reply.'
+            : 'Newest first.'
           : 'No unread notifications or SMS messages found right now.',
     },
   );
@@ -108,16 +115,18 @@ export function buildRealInboxSurface(
       title: `${sender} · SMS`,
       subtitle: s.body,
       badge: formatShortAge(s.timestamp),
-      actionLabel: 'Reply',
-      action: {
-        name: 'draft_reply',
-        payload: {
-          recipient: sender,
-          phoneNumber: s.address,
-          channel: 'SMS',
-          suggestedBody: '',
+      ...(canAnswer(s) && {
+        actionLabel: 'Reply',
+        action: {
+          name: 'draft_reply',
+          payload: {
+            recipient: sender,
+            phoneNumber: s.address,
+            channel: 'SMS',
+            suggestedBody: '',
+          },
         },
-      },
+      }),
     });
   });
 
@@ -895,7 +904,7 @@ export function buildExpenseSummarySurface(
         id,
         component: 'ListItem',
         icon: tx.kind === 'debit' ? '↗' : '↙',
-        title: `${tx.merchant} · ${sign}${formatMoney(tx.amount, tx.currency)}`,
+        title: `${shopName(tx.merchant)} · ${sign}${formatMoney(tx.amount, tx.currency)}`,
         subtitle: tx.category,
         // Not the user's spending (own transfer, family card, refund…).
         actionLabel: 'Not mine',
@@ -903,7 +912,7 @@ export function buildExpenseSummarySurface(
           name: 'expense_exclude',
           payload: {
             id: tx.id,
-            merchant: tx.merchant,
+            merchant: shopName(tx.merchant),
             amount: formatMoney(tx.amount, tx.currency),
             period: summary.period,
           },

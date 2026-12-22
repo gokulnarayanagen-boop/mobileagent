@@ -1,6 +1,6 @@
 /** A day as lines: calendar events, reminders, to-dos and bills, in the order they come. */
 import type { AgendaItem } from '../plans/PlansStore';
-import type { TodoItem } from '../plans/TodoStore';
+import { takesPlace, type TodoItem } from '../plans/TodoStore';
 import { rupees, midnight } from './spending';
 import type { Bill } from './bills';
 
@@ -18,6 +18,8 @@ export interface PlanLine {
   done: boolean;
   todoId?: string;
   reminderId?: string;
+  /** Dex does this by itself: nothing for the user to do. */
+  job?: boolean;
 }
 
 /** "11:00", "3:30". */
@@ -46,6 +48,13 @@ export function soonTime(at: number, now: number): string {
   return at - now > 8 * 3600000 || (half(at) !== half(now) && onClock(at) > onClock(now)) ? dayTime(at) : saidTime(at);
 }
 
+/** A calendar event or a meeting whose time has come: nobody has to tick those. */
+export const isOver = (p: PlanLine, now: number): boolean => p.timed && p.at < now && (p.kind === 'event' || takesPlace(p.what));
+
+/** What was not done today: to-dos and reminders, without those still to come tonight. */
+export const leftOver = (plans: PlanLine[], now: number): PlanLine[] =>
+  plans.filter(p => (p.kind === 'todo' || p.kind === 'reminder') && !p.done && !isOver(p, now) && !(p.timed && p.at > now));
+
 function todoFrom(t: TodoItem, day: number, now: number): string {
   const today = midnight(now);
   if (day === today && t.day < today) return t.day === midnight(now, -1) ? 'Left from yesterday' : 'Left from before';
@@ -73,11 +82,12 @@ export function planLines(
         kind: a.kind,
         time: allDay ? 'All day' : dayTime(a.at),
         what: a.title,
-        from: a.kind === 'event' ? (allDay || !a.sub || a.sub === 'Event' ? 'Calendar' : `Calendar, ${a.sub}`) : 'Reminder',
+        from: a.kind === 'event' ? (allDay || !a.sub || a.sub === 'Event' ? 'Calendar' : `Calendar, ${a.sub}`) : a.job ? 'Dex does this' : 'Reminder',
         at: allDay ? day : a.at,
         timed: !allDay,
         done: !!a.done,
         ...(a.kind === 'reminder' ? { reminderId: a.id } : null),
+        ...(a.job ? { job: true } : null),
       };
     });
   // Oldest first among those without a time.

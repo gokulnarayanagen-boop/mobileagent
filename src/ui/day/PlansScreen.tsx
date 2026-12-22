@@ -4,7 +4,7 @@ import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { Check, ChevronRight, Trash2 } from 'lucide-react-native';
 import { dayName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
-import type { PlanLine } from '../../day/dayPlan';
+import { isOver, type PlanLine } from '../../day/dayPlan';
 import { inWords } from '../../day/headline';
 import { midnight } from '../../day/spending';
 import { noteLlm } from '../../plans/noteLlm';
@@ -22,10 +22,10 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** "Six things today", "One thing on Friday", "Nothing left today". */
 export function plansHeadline(lines: PlanLine[], day: number, now: number): string {
-  const left = lines.filter(l => !l.done).length;
+  const left = lines.filter(l => !l.job && !l.done && !isOver(l, now)).length;
   const today = day === midnight(now);
   const when = today ? 'today' : day === midnight(now, 1) ? 'tomorrow' : `on ${dayName(day)}`;
-  if (!left) return today && lines.length ? 'Nothing left today' : `Nothing ${when}`;
+  if (!left) return today && lines.some(l => !l.job) ? 'Nothing left today' : `Nothing ${when}`;
   return `${cap(inWords(left))} ${left === 1 ? 'thing' : 'things'} ${when}`;
 }
 
@@ -67,7 +67,7 @@ export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, onP
       live = false;
     };
   }, [day, today, data]);
-  const lines = day === today ? data.plans : other?.day === day ? other.lines : null;
+  const lines = day === today ? [...data.plans, ...data.jobs].sort((a, b) => a.at - b.at) : other?.day === day ? other.lines : null;
 
   const add = async (said: string, spoken: boolean) => {
     setText('');

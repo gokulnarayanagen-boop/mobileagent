@@ -23,6 +23,7 @@ import { ChevronRight, type LucideIcon, X } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radii, shadows, tints, type TintName } from '../theme';
 import { Text } from '../Text';
+import { backInModal } from './KeyboardPad';
 
 interface BottomSheetProps {
   visible: boolean;
@@ -121,7 +122,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       animationType="none"
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={onClose}>
+      onRequestClose={backInModal(onClose)}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: fade }]}>
         <Pressable
           accessibilityLabel="Close"

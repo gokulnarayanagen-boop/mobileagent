@@ -1,6 +1,6 @@
 /** Bills and dues found in messages: "Rs.1,240 due on 22-Dec". Nothing is guessed: no date, no bill. */
 import type { SmsMessageInfo } from '../native/DeviceAgent';
-import { midnight } from './spending';
+import { midnight, rupees } from './spending';
 
 export interface Bill {
   id: string;
@@ -104,6 +104,9 @@ export const dateName = (day: number, weekday = true): string => {
   const d = new Date(day);
   return `${weekday ? `${WEEK[d.getDay()]} ` : ''}${d.getDate()} ${MONTH[d.getMonth()]}`;
 };
+
+/** What its reminder is called: "Pay the power bill, ₹1,240". */
+export const billReminder = (b: Bill): string => `Pay the ${b.name.charAt(0).toLowerCase()}${b.name.slice(1)}${b.amount ? `, ${rupees(b.amount)}` : ''}`;
 
 /** "Due tonight", "Due tomorrow", "Ends Sunday 27 December". */
 export function dueLabel(b: Bill, now = Date.now()): string {

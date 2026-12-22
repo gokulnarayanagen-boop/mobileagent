@@ -1,7 +1,8 @@
-import { dayTime, planLines, wakeFor } from '../src/day/dayPlan';
+import { dayTime, leftOver, planLines, wakeFor } from '../src/day/dayPlan';
 import { dayHeadline, eveningHeadline, plainText, speakingSeconds, spokenDay, type DayFacts } from '../src/day/headline';
 import { midnight } from '../src/day/spending';
 import type { WaitingPerson } from '../src/day/waiting';
+import { takesPlace } from '../src/plans/TodoStore';
 
 const NOW = new Date(2026, 11, 22, 7, 40).getTime();
 const TODAY = midnight(NOW);
@@ -45,6 +46,30 @@ test('the evening one', () => {
   expect(plainText(eveningHeadline(facts({ now: at(21), plans: [{ ...lines[0], done: false }] })))).toBe('Evening. No one is waiting and one thing is left over.');
   expect(plainText(eveningHeadline(facts({ now: at(21), plans: lines.map(l => ({ ...l, done: false })) })))).toBe('Evening. No one is waiting and four things are left over.');
 });
+
+test('a meeting that took place is not left over, and one still to come is not either', () => {
+  const todo = (id: string, text: string, h?: number) => ({ id, text, day: TODAY, createdAt: TODAY, ...(h ? { dueAt: at(h) } : null) });
+  const reminder = (title: string, h: number) => ({ id: title, kind: 'reminder' as const, title, at: at(h), timeLabel: 'x', sub: 'Reminder' });
+  const now = at(21);
+  const lines = planLines({
+    agenda: [event('Call with Priya', at(11)), { ...event('Diwali', TODAY), timeLabel: 'All day' }, reminder('Call the bank', 17), reminder('Dentist appointment', 16), reminder('Take medicine', 22)],
+    todos: [todo('t1', 'Meeting with Ravi', 9), todo('t2', 'Buy milk')],
+    bills: [bill()],
+  }, TODAY, now);
+  expect(leftOver(lines, now).map(l => l.what)).toEqual(['Call the bank', 'Buy milk']);
+  expect(plainText(eveningHeadline(facts({ now, bills: [bill()], plans: lines })))).toBe('Good work. No one is waiting, the power bill is due tonight and you finished three of five.');
+  expect(spokenDay(facts({ now, plans: lines }), true)).toMatch(/Left over: Call the bank, Buy milk\. Still tonight: Take medicine at 10 pm\./);
+});
+
+test('what Dex does by itself is marked', () => {
+  const job = { id: 'j', kind: 'reminder' as const, title: 'Tell me the weather', at: at(18), timeLabel: 'x', sub: 'Reminder', job: true };
+  expect(planLines({ agenda: [job], todos: [], bills: [] }, TODAY, NOW)[0]).toMatchObject({ job: true, from: 'Dex does this' });
+});
+
+test.each([
+  ['Meeting with Priya', true], ['Team meeting', true], ["Doctor's appointment", true], ['Lunch with Ravi', true], ['Flight to Chennai', true],
+  ['Buy milk', false], ['Book flight', false], ['Cancel appointment', false], ['Call the bank', false], ['Prepare for the interview', false], ['Order lunch', false],
+])('"%s" takes place at its time: %s', (text, want) => expect(takesPlace(text)).toBe(want));
 
 describe('the day as lines', () => {
   test('in order, untimed last, a to-do with a reminder once', () => {

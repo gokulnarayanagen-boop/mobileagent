@@ -13,7 +13,11 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.HeadlessJsTaskService
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import com.mobileagent.MainActivity
 import com.mobileagent.R
 import org.json.JSONObject
@@ -130,4 +134,17 @@ class ScheduledTaskService : HeadlessJsTaskService() {
         }
         super.onDestroy()
     }
+}
+
+/**
+ * React Native (JS) looks for a module of this name to say that a task is done.
+ * Its new architecture leaves the module out, so the service above never heard
+ * and kept the phone awake until the time limit.
+ */
+class TaskDoneModule(ctx: ReactApplicationContext) : ReactContextBaseJavaModule(ctx) {
+    override fun getName() = "HeadlessJsTaskSupport"
+
+    @ReactMethod
+    fun notifyTaskFinished(taskId: Double) =
+        HeadlessJsTaskContext.getInstance(reactApplicationContext).finishTask(taskId.toInt())
 }

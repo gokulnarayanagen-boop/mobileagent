@@ -39,6 +39,7 @@ import { chatPreview, isSameDay, whenLabel } from '../chatPreview';
 import { colors, tints, type TintName } from '../theme';
 import { BreathingMark } from './BreathingMark';
 import { Text, TextInput } from '../Text';
+import { backInModal } from './KeyboardPad';
 
 interface HistoryDrawerProps {
   visible: boolean;
@@ -565,7 +566,7 @@ export const HistoryDrawer: React.FC<HistoryDrawerProps> = ({
       animationType="none"
       statusBarTranslucent
       navigationBarTranslucent
-      onRequestClose={onClose}>
+      onRequestClose={backInModal(onClose)}>
       <View style={styles.overlay}>
         <Animated.View style={[styles.scrim, { opacity: scrimOpacity }]}>
           <Pressable
