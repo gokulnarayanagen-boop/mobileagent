@@ -131,7 +131,9 @@ function plainRequest(inner: string): string {
     return `open and search for ${search[1]}`;
   }
   const play = inner.match(/^play\s+(.+)$/i);
-  if (play && !parseScreenControl(inner) && !parseDeviceCommand(inner) && !/\b(?:on|in)\s+\w+$/i.test(inner)) {
+  const known = play ? parseDeviceCommand(inner) : null;
+  const justPlays = !known || (known.kind === 'play_query' && !known.app);
+  if (play && !parseScreenControl(inner) && justPlays && !/\b(?:on|in)\s+\w+$/i.test(inner)) {
     return `play ${play[1]} on youtube`;
   }
   return inner;

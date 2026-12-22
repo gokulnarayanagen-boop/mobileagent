@@ -9,6 +9,8 @@ import type {
   SystemSettingTarget,
   WifiPanelResult,
 } from '../native/DeviceAgent';
+import { parsePick } from './AppSearch';
+import { parseDuration, percents } from './Numbers';
 
 export type HotspotRequest = {
   action: 'on' | 'off' | 'open';
@@ -37,6 +39,8 @@ export type DeviceCommand =
       percent: number;
     }
   | { kind: 'brightness'; percent: number }
+  | { kind: 'volume_step'; stream: 'media' | 'ring' | 'alarm' | 'notification'; up: boolean; by: number }
+  | { kind: 'brightness_step'; up: boolean; by: number }
   | { kind: 'media'; action: MediaAction }
   | { kind: 'wifi'; enabled: boolean; label: 'Wi-Fi' | 'Mobile data' }
   | { kind: 'bluetooth'; enabled: boolean }
@@ -65,11 +69,18 @@ const INFORMATIONAL_RE =
 const OPEN_SETTINGS_RE =
   /\b(?:open|show|go\s+to)\b.*\bsettings\b|\b(?:hotspot|tethering)\s+settings\b/i;
 
-const TURN_OFF_RE =
-  /\b(?:turn|switch|shut|power)\s+off\b|\b(?:turn|switch|shut|power)\b.*\boff\b|\b(?:disable|stop|close|deactivate|exit)\b|\b(?:hotspot|tethering|dnd|wi-?fi|wifi|bluetooth|flashlight|torch|auto-?rotate|airplane\s+mode|battery\s+saver|mobile\s+data)\s+off\b/i;
+const SWITCHES =
+  '(?:hotspot|tethering|dnd|do\\s+not\\s+disturb|wi-?fi|bluetooth|flash\\s?light|torch(?:\\s*light)?|lights?|auto-?\\s?rotate|rotation|airplane\\s+mode|battery\\s+saver|power\\s+saving(?:\\s+mode)?|mobile\\s+data|data|internet|location|gps|dark\\s+mode|night\\s+mode)';
 
-const TURN_ON_RE =
-  /\b(?:turn|switch|power)\s+on\b|\b(?:turn|switch|power)\b.*\bon\b|\b(?:enable|start|activate)\b|\bshare\s+(?:my\s+)?(?:mobile\s+|wi-?fi\s+|wifi\s+)?hotspot\b|\b(?:hotspot|tethering|dnd|wi-?fi|wifi|bluetooth|flashlight|torch|auto-?rotate|airplane\s+mode|battery\s+saver|mobile\s+data)\s+on\b/i;
+const TURN_OFF_RE = new RegExp(
+  `\\b(?:turn|switch|shut|power|put)\\s+(?:it\\s+)?off\\b|\\b(?:turn|switch|shut|power|put)\\b.*\\boff\\b|\\b(?:disable|stop|close|deactivate|exit|disconnect|kill)\\b|\\b${SWITCHES}\\s+off\\b|^off\\s+(?:the\\s+|my\\s+)?${SWITCHES}\\b`,
+  'i',
+);
+
+const TURN_ON_RE = new RegExp(
+  `\\b(?:turn|switch|power|put)\\s+(?:it\\s+)?on\\b|\\b(?:turn|switch|power|put)\\b.*\\bon\\b|\\b(?:enable|start|activate|connect)\\b|\\bshare\\s+(?:my\\s+)?(?:mobile\\s+|wi-?fi\\s+|wifi\\s+)?hotspot\\b|\\b${SWITCHES}\\s+on\\b|^on\\s+(?:the\\s+|my\\s+)?${SWITCHES}\\b`,
+  'i',
+);
 
 export function parseHotspotRequest(prompt: string): HotspotRequest | null {
   const normalized = prompt.trim().replace(/\s+/g, ' ').replace(/[?.!]+$/, '');
@@ -163,14 +174,56 @@ export function parseIrCommand(
   return { deviceType, brand, action };
 }
 
+/** "Increase by 20", "turn it up", "louder": which way, and how much if said. */
+function stepOf(lower: string, up: RegExp, down: RegExp): { up: boolean; by: number | null } | null {
+  // "Increase the volume to 60%" is a level, not a step.
+  if (/\bto\s+(?:\d|max|full|half|the\s+max|maximum|min|zero|the\s+(?:highest|lowest|full))/i.test(lower)) return null;
+  const goesUp = up.test(lower) || /\b(?:increase|raise|boost|turn\b.*\bup|bump\s+up|up|more|higher)\b/i.test(lower);
+  const goesDown = down.test(lower) || /\b(?:decrease|reduce|lower|turn\b.*\bdown|bring\s+down|down|less)\b/i.test(lower);
+  if (goesUp === goesDown) return null;
+  const by = lower.match(/\bby\s+(\d{1,3})\b/) ?? lower.match(/\b(\d{1,3})\s*%\s*(?:more|less|up|down)\b/);
+  // "Volume up 60%" names a level all the same.
+  if (!by && /\d/.test(lower)) return null;
+  return { up: goesUp, by: by ? Math.min(100, Number(by[1])) : null };
+}
+
+/** "40%", "full", "half", "max": the level asked for. */
+function levelOf(lower: string): number | null {
+  const pct = lower.match(/\b(\d{1,3})\s*%?/);
+  if (pct) return Math.max(0, Math.min(100, Number(pct[1])));
+  if (/\b(?:max|maximum|full|highest)\b/i.test(lower)) return 100;
+  if (/\bhalf\b/i.test(lower)) return 50;
+  return null;
+}
+
+/** Questions that are really requests: what is playing, the way somewhere, the nearest anything. */
+function parsePhoneQuestion(normalized: string): DeviceCommand | null {
+  if (
+    /\b(?:what(?:['’]?s|\s+is)\s+(?:currently\s+|now\s+)?playing(?:\s+(?:now|right\s+now))?$|(?:what|which)\s+(?:song|music|track)\s+is\s+(?:this|playing|that)|now\s+playing|current(?:ly)?\s+playing\s+song|(?:what(?:['’]?s|\s+is)\s+)?(?:the\s+)?name\s+of\s+(?:this|the)\s+song)\b/i.test(normalized)
+  ) {
+    return { kind: 'now_playing' };
+  }
+  const way = normalized.match(/^how\s+(?:do|can)\s+(?:i|we)\s+(?:get|go|reach)\s+(?:to\s+)?(?:the\s+)?(.+)$/i);
+  if (way && !/\b(?:rid|better|money|rich|started|my|job|visa)\b/i.test(way[1]) && way[1].split(' ').length <= 6) {
+    return { kind: 'navigate', destination: way[1].trim(), mode: 'drive' };
+  }
+  const near =
+    normalized.match(/^(?:where(?:['’]?s|\s+is|\s+are|\s+can\s+i\s+find)|find(?:\s+me)?|show(?:\s+me)?|search(?:\s+for)?|any|locate|get\s+me)\s+(?:the\s+|an?\s+|some\s+|my\s+)*(?:nearest|closest|nearby)\s+(.+)$/i) ??
+    normalized.match(/^(?:where(?:['’]?s|\s+is|\s+are)|find(?:\s+me)?|show(?:\s+me)?|search(?:\s+for)?|any)\s+(?:the\s+|an?\s+|some\s+)*(.+?)\s+(?:near\s*by|near\s+me|near\s+here|around\s+(?:here|me)|close\s+(?:by|to\s+me))$/i) ??
+    normalized.match(/^(?:the\s+)?(?:nearest|closest|nearby)\s+(.+)$/i);
+  if (near) return { kind: 'maps_search', query: `${near[1].trim()} near me` };
+  return null;
+}
+
 export function parseDeviceCommand(
   prompt: string,
   defaults?: { tvBrand?: string; acBrand?: string },
 ): DeviceCommand | null {
-  const normalized = normalizeCommandPrompt(prompt);
-  if (!normalized || INFORMATIONAL_RE.test(normalized)) {
-    return null;
-  }
+  const normalized = percents(normalizeCommandPrompt(prompt));
+  if (!normalized) return null;
+  const asked = parsePhoneQuestion(normalized);
+  if (asked) return asked;
+  if (INFORMATIONAL_RE.test(normalized)) return null;
   const lower = normalized.toLowerCase();
 
   // 1. Banking mode / pause Screen reader & taps (Accessibility)
@@ -213,7 +266,8 @@ export function parseDeviceCommand(
     /\b(?:mute|unmute)\s+(?:the\s+)?(?:phone|ringer|ringtone|alerts?)\b/i.test(
       lower,
     ) ||
-    /\bsound\s+on\b/i.test(lower)
+    /\bsound\s+on\b/i.test(lower) ||
+    /\b(?:silence|quieten)\s+(?:my\s+|the\s+)?phone\b|\bgeneral\s+mode\b/i.test(lower)
   ) {
     if (
       /\b(?:turn|switch|shut)\s+off\s+(?:the\s+)?(?:silent|vibrate)\b/i.test(
@@ -223,7 +277,7 @@ export function parseDeviceCommand(
         lower,
       ) ||
       /\b(?:silent|vibrate)(?:\s+mode)?\s+off\b/i.test(lower) ||
-      /\b(?:unmute\s+(?:the\s+)?(?:phone|ringer|ringtone)|ring\s+mode|normal\s+mode|ringer\s+on|sound\s+on)\b/i.test(
+      /\b(?:unmute\s+(?:the\s+)?(?:phone|ringer|ringtone)|ring\s+mode|normal\s+mode|general\s+mode|ringer\s+on|sound\s+on)\b/i.test(
         lower,
       ) ||
       /\bturn\s+on\s+(?:the\s+)?(?:ringer|ringtone|ring\s+mode)\b/i.test(lower)
@@ -234,7 +288,7 @@ export function parseDeviceCommand(
       return { kind: 'ringer', mode: 'vibrate' };
     }
     if (
-      /\bsilent\b/i.test(lower) ||
+      /\bsilent\b|\bsilence\b|\bquieten\b/i.test(lower) ||
       /\bmute\s+(?:the\s+)?(?:phone|ringer|ringtone|alerts?)\b/i.test(lower)
     ) {
       return { kind: 'ringer', mode: 'silent' };
@@ -249,11 +303,11 @@ export function parseDeviceCommand(
     }
   }
 
-  // 6. Flashlight / torch
-  if (/\b(?:flashlight|torch)\b/i.test(lower)) {
+  // 6. Flashlight / torch. "Turn on the light" on a phone is the torch.
+  if (/\b(?:flash\s?light|torch)\b/i.test(lower) || /^(?:(?:turn|switch|put)\s+(?:on|off)\s+(?:the\s+)?lights?|(?:turn|switch|put)\s+(?:the\s+)?lights?\s+(?:on|off)|(?:the\s+)?lights?\s+(?:on|off)|(?:on|off)\s+(?:the\s+)?lights?)$/i.test(lower)) {
     const desired = TURN_OFF_RE.test(lower)
       ? false
-      : TURN_ON_RE.test(lower)
+      : TURN_ON_RE.test(lower) || /^(?:the\s+|my\s+)?(?:flash\s?light|torch(?:\s*light)?)$/i.test(lower)
         ? true
         : null;
     if (desired !== null) {
@@ -261,64 +315,47 @@ export function parseDeviceCommand(
     }
   }
 
-  // 7. Volume (only when an explicit level or mute/max is given)
-  if (/\bvolume\b/i.test(lower)) {
-    const stream = /\bring(?:er)?\b/i.test(lower)
+  // 7. Volume: a level, or a step up or down
+  const loudness = /\b(?:louder|quieter|too\s+(?:loud|low|quiet))\b/i.test(lower) && !/\b(?:tv|television)\b/i.test(lower);
+  if (/\bvolume\b/i.test(lower) || loudness || /\b(?:increase|raise|decrease|reduce|lower)\s+(?:the\s+)?sound\b/i.test(lower)) {
+    const stream = /\bring(?:er|tone|ing)?\b/i.test(lower)
       ? 'ring'
       : /\balarm\b/i.test(lower)
         ? 'alarm'
-        : /\bnotif(?:ication)?\b/i.test(lower)
+        : /\bnotif(?:ication)?s?\b/i.test(lower)
           ? 'notification'
           : 'media';
-    const pctMatch = lower.match(/\b(\d{1,3})\s*%?/);
-    if (pctMatch) {
-      const percent = Math.max(0, Math.min(100, Number(pctMatch[1])));
-      return { kind: 'volume', stream, percent };
-    }
-    if (/\b(?:max|full|highest)\b/i.test(lower)) {
-      return { kind: 'volume', stream, percent: 100 };
-    }
+    const step = stepOf(lower, /\b(?:louder|too\s+(?:low|quiet))\b/i, /\b(?:quieter|too\s+loud)\b/i);
+    if (step && !/\b(?:tv|television)\b/i.test(lower)) return { kind: 'volume_step', stream, up: step.up, by: step.by ?? 15 };
+    const level = levelOf(lower);
+    if (level !== null) return { kind: 'volume', stream, percent: level };
     if (/\b(?:mute|zero|min|minimum|silent)\b/i.test(lower)) {
       return { kind: 'volume', stream, percent: 0 };
     }
   }
 
-  // 8. Brightness (only when an explicit level or max/dim is given)
+  // 8. Brightness: a level, or a step up or down
   if (
     /\bbrightness\b/i.test(lower) ||
-    /\bdim\s+(?:the\s+)?screen\b/i.test(lower)
+    /\bdim\s+(?:the\s+|my\s+)?screen\b/i.test(lower) ||
+    /\b(?:brighter|dimmer)\b/i.test(lower) ||
+    /\bscreen\b.*\btoo\s+(?:dark|bright|dim)\b/i.test(lower)
   ) {
-    const pctMatch = lower.match(/\b(\d{1,3})\s*%?/);
-    if (pctMatch) {
-      const percent = Math.max(5, Math.min(100, Number(pctMatch[1])));
-      return { kind: 'brightness', percent };
-    }
-    if (/\b(?:max|full|highest)\b/i.test(lower)) {
-      return { kind: 'brightness', percent: 100 };
-    }
-    if (/\b(?:dim|min|minimum|low)\b/i.test(lower)) {
+    const step = stepOf(lower, /\b(?:brighter|too\s+(?:dark|dim))\b/i, /\b(?:dimmer|darker|too\s+bright)\b/i);
+    if (step) return { kind: 'brightness_step', up: step.up, by: step.by ?? 20 };
+    const level = levelOf(lower);
+    if (level !== null) return { kind: 'brightness', percent: Math.max(5, level) };
+    if (/\b(?:dim|min|minimum|low|lowest)\b/i.test(lower)) {
       return { kind: 'brightness', percent: 15 };
     }
   }
 
   // 9. Media playback controls & Now Playing / Seek / Play Query
-  if (
-    /\b(?:what(?:'s|\s+is)\s+(?:currently\s+)?playing|what\s+song\s+is\s+(?:this|playing)|now\s+playing|current(?:ly)?\s+playing\s+song)\b/i.test(
-      lower,
-    )
-  ) {
-    return { kind: 'now_playing' };
-  }
-
-  const seekMatch = lower.match(
-    /\b(?:skip\s+(?:forward|ahead)|fast\s*forward|seek\s+forward|rewind|skip\s+back(?:ward)?|go\s+back)\s+(\d+)\s*(?:s|sec|secs|seconds?|m|min|mins|minutes?)\b/i,
-  );
-  if (seekMatch) {
-    const val = Number(seekMatch[1]);
-    const isMin = /\b(?:m|min|mins|minutes?)\b/i.test(seekMatch[0]);
-    const isBack = /\b(?:rewind|back)\b/i.test(seekMatch[0]);
-    const secs = (isMin ? val * 60 : val) * (isBack ? -1 : 1);
-    return { kind: 'seek_media', offsetSeconds: secs };
+  const seek = /\b(?:skip\s+(?:forward|ahead)|(?:fast\s*)?forward|seek\s+forward|rewind|skip\s+back(?:ward)?|go\s+back)\b/i.test(lower)
+    ? parseDuration(lower)
+    : null;
+  if (seek && seek.seconds <= 3600) {
+    return { kind: 'seek_media', offsetSeconds: seek.seconds * (/\b(?:rewind|back(?:ward)?)\b/i.test(lower) ? -1 : 1) };
   }
 
   const playOnApp = normalized.match(
@@ -343,8 +380,26 @@ export function parseDeviceCommand(
     return { kind: 'play_query', query: ytSearch[1].trim(), app: 'youtube' };
   }
 
+  // "Play Arijit Singh songs": something to find, not "press play".
+  const wanted = normalized.match(/^play\s+(?:me\s+)?(?:the\s+song\s+|the\s+)?(.+)$/i)?.[1].replace(/\s+(?:please|now)$/i, '').trim();
   if (
-    /\b(?:music|song|songs|track|audio|video|playback|media)\b/i.test(lower)
+    wanted &&
+    !parsePick(normalized) &&
+    !/^(?:(?:the|my|some|any|a|this|that|it|again|more|next|previous|last|good|nice)\s*)*(?:music|songs?|tracks?|audio|videos?|playback|media|something|anything|it|this|that|again|one|on|now)?$/i.test(wanted) &&
+    !/\b(?:games?|store|next|previous|last|first|second|third)\b/i.test(wanted) &&
+    !/^(?:spotify|netflix|you\s?tube(?:\s+music)?|jiosaavn|gaana|wynk|hotstar|prime(?:\s+video)?)$/i.test(wanted) &&
+    !/\b(?:tv|television)\b/i.test(wanted)
+  ) {
+    return { kind: 'play_query', query: wanted.replace(/^["']|["']$/g, '') };
+  }
+
+  if (/^(?:skip|next|skip\s+(?:this|it))$/i.test(lower)) return { kind: 'media', action: 'next' };
+  if (/^previous$/i.test(lower)) return { kind: 'media', action: 'previous' };
+  if (/^mute(?:\s+it)?$/i.test(lower)) return { kind: 'media', action: 'mute' };
+  if (/^unmute(?:\s+it)?$/i.test(lower)) return { kind: 'media', action: 'unmute' };
+  if (
+    /\b(?:music|song|songs|track|audio|video|playback|media|spotify)\b/i.test(lower) &&
+    !/\b(?:open|launch|search|find|download|send|share)\b/i.test(lower)
   ) {
     if (/\bpause\b/i.test(lower)) return { kind: 'media', action: 'pause' };
     if (/\b(?:play|resume)\b/i.test(lower)) return { kind: 'media', action: 'play' };
@@ -381,30 +436,33 @@ export function parseDeviceCommand(
   }
 
   // 9c. Show / dismiss alarms & timers
-  if (/\b(?:show|view|open|my)\s+(?:my\s+)?alarms\b/i.test(lower)) {
+  if (/\b(?:show|view|open|see|check|list|my|cancel|delete|remove|clear|edit|change|turn\s+off|switch\s+off|disable)\s+(?:me\s+)?(?:all\s+)?(?:my\s+|the\s+)?(?:all\s+)?alarms\b/i.test(lower) || /\b(?:cancel|delete|remove|edit|change)\s+(?:the\s+|my\s+)?(?:\S+\s+){0,3}alarm\b/i.test(lower)) {
     return { kind: 'clock', target: 'alarms' };
   }
-  if (/\b(?:dismiss|stop|turn\s+off)\s+(?:the\s+|my\s+)?alarm\b/i.test(lower)) {
+  if (/\b(?:dismiss|stop|turn\s+off|switch\s+off|silence|snooze)\s+(?:the\s+|my\s+|this\s+)?alarm\b/i.test(lower)) {
     return { kind: 'clock', target: 'dismiss' };
   }
-  if (/\b(?:show|view|open|my)\s+(?:my\s+)?timers\b/i.test(lower)) {
+  if (/\b(?:show|view|open|see|check|my|cancel|stop|pause|delete|clear)\s+(?:me\s+)?(?:all\s+)?(?:my\s+|the\s+)?timers?\b/i.test(lower)) {
     return { kind: 'clock', target: 'timers' };
   }
 
   // 9d. Clear / dismiss notifications
   const clearNotifFrom = normalized.match(
-    /^(?:clear|dismiss)\s+(?:all\s+)?(?:my\s+)?notifications?\s+(?:from|for)\s+(.+)$/i,
+    /^(?:clear|dismiss|remove|delete)\s+(?:all\s+)?(?:the\s+|my\s+)?notifications?\s+(?:from|for|of)\s+(.+)$/i,
   );
   if (clearNotifFrom && clearNotifFrom[1].trim()) {
     return { kind: 'dismiss_notifs', appFilter: clearNotifFrom[1].trim() };
   }
-  if (/^(?:clear|dismiss)\s+(?:all\s+)?(?:my\s+)?notifications?$/i.test(lower)) {
+  if (/^(?:clear|dismiss|remove|delete)\s+(?:all\s+)?(?:the\s+|my\s+)?(?:all\s+)?notifications?$/i.test(lower)) {
     return { kind: 'dismiss_notifs' };
   }
 
   // 10. Wi-Fi / Mobile data
-  if (/\b(?:wi-?fi|wifi|mobile\s+data|cellular\s+data)\b/i.test(lower)) {
-    const isMobileData = /\b(?:mobile|cellular)\s+data\b/i.test(lower);
+  if (
+    /\b(?:wi-?fi|wifi|mobile\s+data|cellular\s+data|mobile\s+(?:internet|network))\b/i.test(lower) ||
+    /^(?:(?:turn|switch|put)\s+(?:on|off)\s+(?:the\s+|my\s+)?(?:data|internet|net)|(?:turn|switch|put)\s+(?:the\s+|my\s+)?(?:data|internet|net)\s+(?:on|off)|(?:data|internet|net)\s+(?:on|off)|(?:on|off)\s+(?:the\s+|my\s+)?(?:data|internet|net))$/i.test(lower)
+  ) {
+    const isMobileData = !/\bwi-?fi\b/i.test(lower);
     const label = isMobileData ? 'Mobile data' : 'Wi-Fi';
     if (/\bsettings\b/i.test(lower)) {
       return {
@@ -442,7 +500,7 @@ export function parseDeviceCommand(
   if (/\bstop\s+(?:ringing|ring)\b/i.test(lower) && /\bphone\b/i.test(lower)) {
     return { kind: 'ring_phone', stop: true };
   }
-  if (/^\s*(?:please\s+)?(?:ring|ping|find)\s+(?:this\s+|my\s+)?phone\s*$/i.test(normalized)) {
+  if (/^\s*(?:please\s+)?(?:ring|ping|find|locate)\s+(?:this\s+|my\s+)?(?:phone|mobile)\s*$/i.test(normalized)) {
     return { kind: 'ring_phone', stop: false };
   }
 
@@ -466,22 +524,28 @@ export function parseDeviceCommand(
       supportsDesired: true,
     },
     {
-      re: /\bbattery\s+saver\b/i,
+      re: /\bbattery\s+saver\b|\bpower\s+sav(?:ing|er)(?:\s+mode)?\b/i,
       target: 'battery_saver',
       label: 'Battery saver',
       supportsDesired: true,
     },
     {
-      re: /\blocation\b/i,
+      re: /\b(?:location|gps)\b/i,
       target: 'location',
       label: 'Location',
+      supportsDesired: true,
+    },
+    {
+      re: /\b(?:dark|night)\s+(?:mode|theme)\b/i,
+      target: 'display',
+      label: 'Dark mode',
       supportsDesired: true,
     },
     { re: /\bdisplay\s+settings\b/i, target: 'display', label: 'Display' },
     { re: /\bsound\s+settings\b/i, target: 'sound', label: 'Sound' },
     { re: /\bstorage\s+settings\b/i, target: 'storage', label: 'Storage' },
     {
-      re: /^(?:open|show)\s+(?:phone\s+)?settings$/i,
+      re: /^(?:(?:open|show|go\s+to)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:phone\s+)?)?settings$/i,
       target: 'settings',
       label: 'Settings',
     },

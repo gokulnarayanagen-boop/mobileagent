@@ -4,6 +4,8 @@
  * No search, no model.
  */
 
+import { digits, parseClock, parseDuration, percents } from './Numbers';
+
 export interface TimeQuestion {
   kind: 'time' | 'date' | 'day';
   /** "what time is it in London" → "London" (needs the internet for its time zone). */
@@ -223,12 +225,13 @@ function evalSafeArithmetic(expr: string): number | null {
 }
 
 export function evaluateMathQuestion(prompt: string): string | null {
-  const raw = prompt
+  const raw = percents(prompt)
     .trim()
     .replace(/^[=\s]+/, '')
     .replace(/[?=!\s]+$/, '')
     .replace(/^(?:hey|hi|please|can you|could you)\s+/i, '')
-    .replace(/^(?:what(?:'s|\s+is)|how\s+much\s+is|calculate|compute|solve)\s+/i, '')
+    .replace(/^(?:what(?:['’]s|\s+is|\s+are)|how\s+much\s+(?:is|are)|calculate|compute|solve|work\s+out)\s+/i, '')
+    .replace(/\s*(?:rupees|rs\.?)\b/gi, '')
     .trim();
   if (!raw) return null;
 
@@ -407,7 +410,7 @@ function convertTemp(val: number, fromLabel: string, toLabel: string): number {
 }
 
 export function convertUnitsQuestion(prompt: string): string | null {
-  const cleaned = prompt
+  const cleaned = digits(prompt)
     .trim()
     .replace(/[?.!]+$/, '')
     .replace(/^(?:hey|hi|please|can you|could you)\s+/i, '')
@@ -516,25 +519,134 @@ export type QuickActionIntent =
   | { kind: 'open_app'; query: string }
   | { kind: 'device_status' }
   | { kind: 'read_screen' }
-  | { kind: 'set_timer'; durationLabel: string; seconds: number }
-  | { kind: 'set_alarm'; hour: number; minute: number; label: string }
+  | { kind: 'set_timer'; durationLabel: string; seconds: number; label?: string }
+  | ({ kind: 'set_alarm'; label: string } & AlarmTime)
+  /** Asked for without saying how long, or when: Dex asks, it never guesses. */
+  | { kind: 'ask_timer' }
+  | { kind: 'ask_alarm'; label?: string }
   | { kind: 'read_clipboard' };
+
+export interface AlarmTime {
+  /** 0–23 */
+  hour: number;
+  minute: number;
+  /** Days it repeats on: 1 Sunday … 7 Saturday, the way Android counts them. */
+  days?: number[];
+  /** Set when it is for a day the clock app can't take a one-time alarm for. */
+  laterAt?: number;
+}
+
+const DAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/** When an alarm request means, or null when it doesn't say. */
+export function resolveAlarm(text: string, now = new Date()): AlarmTime | null {
+  const wake = /\bwake\b|\bget\s+me\s+up\b/i.test(text);
+  // "in 20 minutes", "after 2 hours"
+  const from = text.match(/\b(?:in|after)\s+(.+)$/i);
+  const wait = from ? parseDuration(from[1].split(/\b(?:to|for|because|so)\b/i)[0]) : null;
+  if (wait && !parseClock(text)) {
+    const at = new Date(now.getTime() + wait.seconds * 1000);
+    if (at.getSeconds() > 0) at.setMinutes(at.getMinutes() + 1, 0, 0);
+    return { hour: at.getHours(), minute: at.getMinutes() };
+  }
+  const clock = parseClock(text);
+  if (!clock) return null;
+
+  const lower = text.toLowerCase();
+  let days: number[] | undefined;
+  if (/\b(?:every\s?day|daily|each\s+day|everyday)\b/.test(lower) || /\bevery\s+(?:morning|evening|night)\b/.test(lower)) days = [1, 2, 3, 4, 5, 6, 7];
+  else if (/\b(?:every\s+weekday|(?:on\s+)?weekdays|monday\s+to\s+friday)\b/.test(lower)) days = [2, 3, 4, 5, 6];
+  else if (/\b(?:every\s+weekend|(?:on\s+)?weekends)\b/.test(lower)) days = [1, 7];
+  else {
+    const each = DAY_NAMES.map((d, i) => (new RegExp(`\\bevery\\b[^.]*\\b${d}s?\\b|\\b${d}s\\b`).test(lower) ? i + 1 : 0)).filter(Boolean);
+    if (each.length) days = each;
+  }
+  const named = DAY_NAMES.findIndex(d => new RegExp(`\\b${d}\\b`).test(lower));
+  const ahead = /\bday\s+after\s+tomorrow\b/.test(lower)
+    ? 2
+    : /\b(?:tomorrow|tmrw|tmr)\b/.test(lower)
+      ? 1
+      : !days && named >= 0
+        ? (named - now.getDay() + 7) % 7 || 7
+        : /\b(?:today|tonight)\b/.test(lower) ? 0 : null;
+
+  let hour = clock.hour;
+  if (clock.half === 'pm' && hour < 12) hour += 12;
+  else if (clock.half === 'am' && hour === 12) hour = 0;
+  else if (!clock.half && hour >= 1 && hour <= 12) {
+    const am = hour % 12;
+    const pm = am + 12;
+    // "Wake me at 6" and "alarm for 6 tomorrow" mean the morning.
+    if (wake || days || (ahead !== null && ahead > 0)) hour = hour === 12 ? 12 : hour >= 4 ? am : pm;
+    else {
+      const mins = now.getHours() * 60 + now.getMinutes();
+      const gap = (h: number) => (h * 60 + clock.minute - mins + 1440) % 1440 || 1440;
+      hour = gap(am) <= gap(pm) ? am : pm;
+    }
+  }
+  const out: AlarmTime = { hour, minute: clock.minute };
+  if (days) return { ...out, days };
+  if (ahead !== null) {
+    const want = new Date(now);
+    want.setDate(want.getDate() + ahead);
+    want.setHours(hour, clock.minute, 0, 0);
+    const next = new Date(now);
+    next.setHours(hour, clock.minute, 0, 0);
+    if (next.getTime() <= now.getTime()) next.setDate(next.getDate() + 1);
+    // The clock app rings at the next time the clock shows this, and no later.
+    if (want.getTime() > now.getTime() && want.getTime() !== next.getTime()) return { ...out, laterAt: want.getTime() };
+  }
+  return out;
+}
 
 const NON_APP_OPEN_WORD_RE =
   /\b(?:a|an|my|your|this|that|to|for|with|about|from|in|on|at|how|what|why|when|where|settings|setting|file|link|url|website|page|pdf|photo|image|chat|tab|door|window|eyes|mind|account|discussion|conversation|sms|messages|notifications|alarms|timers|hotspot|wifi|wi-fi|bluetooth)\b/i;
 
-function formatTimerDuration(val: number, rawUnit: string): { label: string; seconds: number } {
-  const u = rawUnit.toLowerCase();
-  if (u.startsWith('h')) {
-    return { label: `${val}h`, seconds: val * 3600 };
-  }
-  if (u.startsWith('s')) {
-    return { label: `${val}s`, seconds: val };
-  }
-  return { label: `${val}m`, seconds: val * 60 };
+const LABEL_NOISE =
+  /\b(?:set|start|create|put|make|give|keep|run|add|begin|schedule|fix|please|me|my|an?|the|new|timer|countdown|count\s+down|alarm|for|of|on|at|to|called|named|with|name|label|and|up|wake|in|after|by|from|every|day|daily|everyday|weekdays?|weekends?|today|tomorrow|tonight|morning|evening|afternoon|night|am|pm|o'?clock|early)\b/gi;
+
+/** What the alarm or timer is for: "a 10 minute tea timer" → "Tea". */
+function labelFrom(rest: string): string | undefined {
+  const words = rest
+    .replace(new RegExp(`\\b(?:${DAY_NAMES.join('|')})s?\\b`, 'gi'), ' ')
+    .replace(LABEL_NOISE, ' ')
+    .replace(/[\d:.,!?%'"-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (words.length < 3 || words.split(' ').length > 5) return undefined;
+  return words[0].toUpperCase() + words.slice(1);
 }
 
-export function parseQuickActionIntent(prompt: string): QuickActionIntent | null {
+function parseTimer(clean: string): QuickActionIntent | null {
+  const counts = /\b(?:timer|countdown|count\s+down)\b/i.test(clean) || /^time\s+me\b/i.test(clean);
+  if (!counts) return null;
+  if (/\b(?:show|view|open|see|list|cancel|stop|pause|delete|remove|dismiss|clear|how|what|when|which|timers)\b/i.test(clean)) return null;
+  const length = parseDuration(clean);
+  if (length && length.seconds <= 24 * 3600) {
+    const label = labelFrom(length.rest);
+    return { kind: 'set_timer', durationLabel: length.label, seconds: length.seconds, ...(label ? { label } : null) };
+  }
+  // Only a request for a timer, not a sentence that mentions one.
+  return /^(?:set|start|create|put|make|give\s+me|add|run|begin|a|the|new)?\s*(?:up\s+)?(?:a\s+|the\s+|new\s+)*(?:timer|countdown)$/i.test(clean)
+    ? { kind: 'ask_timer' }
+    : null;
+}
+
+function parseAlarm(clean: string, now: Date): QuickActionIntent | null {
+  const wakes = /\bwake\s+me\b/i.test(clean) || /^get\s+me\s+up\b/i.test(clean);
+  const sets = /\b(?:set|create|add|schedule|put|make|start|keep|fix|need|want|give)\b[^.]*\balarms?\b/i.test(clean) || /^(?:an?\s+|the\s+)?(?:\S+\s+){0,3}?alarm\b/i.test(clean);
+  if (!wakes && !sets) return null;
+  if (/\balarm\s+(?:volume|sound|tone|clock|app|settings?)\b|\bfalse\s+alarm\b/i.test(clean)) return null;
+  if (/\b(?:show|view|see|list|dismiss|stop|cancel|delete|remove|snooze|turn\s+off|switch\s+off|disable|change|edit|what|which|when|did|is|do|my\s+alarms)\b/i.test(clean)) return null;
+  const at = resolveAlarm(clean, now);
+  const label = labelFrom(clean);
+  if (at) return { kind: 'set_alarm', label: label ?? 'Dex', ...at };
+  // "Wake me when we get there": not something a clock can do.
+  if (wakes && /\bwhen\b|\bonce\b|\bif\b/i.test(clean)) return null;
+  return { kind: 'ask_alarm', ...(label ? { label } : null) };
+}
+
+export function parseQuickActionIntent(prompt: string, now = new Date()): QuickActionIntent | null {
   const clean = normalizeQuickPrompt(prompt);
   if (!clean) return null;
 
@@ -584,53 +696,15 @@ export function parseQuickActionIntent(prompt: string): QuickActionIntent | null
 
   if (isInfoQuestion) return null;
 
-  // 4. Countdown timer
-  const timerSetMatch = clean.match(
-    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:set|start|create|put)\s+(?:a\s+)?(?:(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\s+)?timer(?:\s+(?:for\s+)?(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds))?$/i,
-  );
-  if (timerSetMatch) {
-    const rawNum = timerSetMatch[1] ?? timerSetMatch[3];
-    const rawUnit = timerSetMatch[2] ?? timerSetMatch[4] ?? 'm';
-    const val = rawNum ? Number(rawNum) : 15;
-    if (Number.isFinite(val) && val > 0 && val <= 720) {
-      const { label, seconds } = formatTimerDuration(val, rawUnit);
-      return { kind: 'set_timer', durationLabel: label, seconds };
-    }
-  }
-  const timerShortMatch =
-    clean.match(
-      /^(?:a\s+)?(\d+)[\s-]*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\s+timer$/i,
-    ) ??
-    clean.match(
-      /^timer\s+(?:for\s+)?(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)$/i,
-    );
-  if (timerShortMatch) {
-    const val = Number(timerShortMatch[1]);
-    if (Number.isFinite(val) && val > 0 && val <= 720) {
-      const { label, seconds } = formatTimerDuration(val, timerShortMatch[2]);
-      return { kind: 'set_timer', durationLabel: label, seconds };
-    }
-  }
-
-  // 5. Alarm
-  if (
-    /\b(?:set|create|add|schedule)\s+(?:an?\s+)?alarm\b/i.test(clean) ||
-    /\bwake\s+me\s+up\s+at\b/i.test(clean)
-  ) {
-    const timeMatch = clean.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-    let hour = timeMatch ? Number(timeMatch[1]) : 7;
-    const minute = timeMatch && timeMatch[2] ? Number(timeMatch[2]) : 0;
-    const ampm = timeMatch?.[3]?.toLowerCase();
-    if (ampm === 'pm' && hour < 12) hour += 12;
-    if (ampm === 'am' && hour === 12) hour = 0;
-    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
-      return { kind: 'set_alarm', hour, minute, label: 'Dex' };
-    }
-  }
+  // 4. Countdown timer, 5. Alarm
+  const timer = parseTimer(clean);
+  if (timer) return timer;
+  const alarm = parseAlarm(clean, now);
+  if (alarm) return alarm;
 
   // 6. Open / Launch an installed app
   const openMatch = clean.match(
-    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch)\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .&'+\-]{0,35}?)(?:\s+app)?$/i,
+    /^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch)(?:\s+up)?\s+(?:the\s+)?([A-Za-z0-9][A-Za-z0-9 .&'+\-]{0,35}?)(?:\s+app)?$/i,
   );
   if (openMatch) {
     const target = openMatch[1].trim();
@@ -645,4 +719,20 @@ export function parseQuickActionIntent(prompt: string): QuickActionIntent | null
   }
 
   return null;
+}
+
+/**
+ * "Open my photos", "start Netflix", "go to Instagram", "open the camera app":
+ * maybe an app. Whoever asks checks the name against the apps on the phone,
+ * so "open the door" and "start the meeting" are left for others.
+ */
+export function parseOpenRequest(prompt: string): { query: string } | null {
+  const clean = normalizeQuickPrompt(prompt);
+  const m = clean.match(
+    /^(?:open|launch|start|run|go\s+(?:in)?to|switch\s+to|take\s+me\s+to|play|show(?:\s+me)?|bring\s+up)(?:\s+up)?\s+(?:the\s+|my\s+)?(.{2,40}?)(?:\s+(?:app|application))?(?:\s+(?:on|in)\s+(?:my\s+|the\s+|this\s+)?(?:phone|mobile))?$/i,
+  );
+  if (!m) return null;
+  const query = m[1].trim();
+  if (query.split(/\s+/).length > 5 || /https?:|\band\b/i.test(query)) return null;
+  return { query };
 }
