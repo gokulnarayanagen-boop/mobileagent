@@ -1638,7 +1638,7 @@ describe('AgentOrchestrator', () => {
 
       const alarmSpy = makeCallbacks();
       await orchestrator.runAgentTurn('Set alarm for 7:30 am', [], makeContext(), { cancelled: false }, alarmSpy.callbacks);
-      expect(device.setAlarm).toHaveBeenCalledWith(7, 30, 'Dex');
+      expect(device.setAlarm).toHaveBeenCalledWith(7, 30, 'Dex', []);
 
       const clipSpy = makeCallbacks();
       await orchestrator.runAgentTurn('Read my clipboard', [], makeContext(), { cancelled: false }, clipSpy.callbacks);

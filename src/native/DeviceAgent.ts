@@ -184,6 +184,8 @@ export interface NativeDeviceStatus {
   networkType: string;
   mediaVolumePct: number;
   ringVolumePct: number;
+  alarmVolumePct?: number;
+  notificationVolumePct?: number;
   brightnessPct: number;
   dndEnabled: boolean;
   ringerMode?: 'normal' | 'vibrate' | 'silent';
@@ -376,8 +378,9 @@ export const DeviceAgent = {
     return requireNative().openUrl(url);
   },
 
-  async setAlarm(hour: number, minute: number, label = ''): Promise<boolean> {
-    return requireNative().setAlarm(hour, minute, label);
+  /** `days`: repeats on those days, 1 Sunday … 7 Saturday. */
+  async setAlarm(hour: number, minute: number, label = '', days: number[] = []): Promise<boolean> {
+    return requireNative().setAlarm(hour, minute, label, days);
   },
 
   async setTimer(seconds: number, label = ''): Promise<boolean> {

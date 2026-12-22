@@ -1,4 +1,5 @@
 import type { CapturedNotificationInfo, SmsMessageInfo } from '../native/DeviceAgent';
+import { digits } from './Numbers';
 
 // ---------------------------------------------------------------------------
 // 1. Instant OTP Extractor
@@ -22,17 +23,15 @@ const OTP_KEYWORD_RE =
   /\b(?:otp|verification\s+code|security\s+code|login\s+code|auth(?:entication)?\s+code|one[-\s]?time\s+(?:password|code|pin)|passcode|secret\s+code|confirm(?:ation)?\s+code|code\s+is|use\s+code)\b/i;
 
 export function parseOtpIntent(prompt: string): { copy: boolean } | null {
-  const p = prompt.trim().replace(/[?.!]+$/, '');
-  if (!p) return null;
-  if (/\b(?:what\s+is\s+an\s+otp|explain\s+otp|define\s+otp|why\s+didn'?t\s+i\s+get)\b/i.test(p)) {
+  const p = prompt.trim().replace(/[?.!]+$/, '').replace(/\s+/g, ' ');
+  if (!p || p.split(' ').length > 12) return null;
+  const otp = /\b(?:otps?|one[-\s]?time\s+(?:password|code|pin)|(?:verification|login|security|sign[-\s]?in|auth(?:entication)?)\s+code)\b/i;
+  if (/\b(?:what\s+is\s+an?\s+|explain|define|meaning|full\s+form|why|how|never|nobody|scam|safe|share|send|forward|remind|asked|asking)\b/i.test(p) && !/^send\s+me\b/i.test(p)) {
     return null;
   }
-  if (
-    /\b(?:my\s+(?:latest\s+|recent\s+|last\s+)?otp|latest\s+otp|last\s+otp|recent\s+otp|copy\s+(?:my\s+|the\s+|latest\s+)?otp|get\s+(?:my\s+|the\s+|latest\s+)?otp|read\s+(?:my\s+|the\s+)?otp|what(?:'s|\s+is)\s+(?:my\s+|the\s+)?(?:latest\s+)?(?:otp|verification\s+code))\b/i.test(
-      p,
-    ) ||
-    /^otp$/i.test(p)
-  ) {
+  const asks =
+    /^(?:(?:show|tell|get|give|read|send|copy|check|find|see|fetch|paste|any|the|my|last|latest|recent|new|what(?:'s|\s+is|\s+was)?|whats|is\s+there|did\s+i\s+get|have\s+i\s+got|do\s+i\s+have|where(?:'s|\s+is))\b)/i;
+  if ((otp.test(p) && (asks.test(p) || /^\S+(?:\s\S+){0,3}\s+(?:otp|code)$/i.test(p) || /^(?:otp|one[-\s]?time)/i.test(p))) || /^(?:what(?:'s|\s+is)|whats|copy|read(?:\s+me)?|tell\s+me|show\s+me|get)\s+(?:the|my)\s+(?:latest\s+|last\s+)?code$/i.test(p)) {
     return { copy: !/\bdon'?t\s+copy\b/i.test(p) };
   }
   return null;
@@ -122,7 +121,7 @@ export function mergeOtpSources(
 // ---------------------------------------------------------------------------
 // 2. Private On-Device SMS / UPI Expense Tracker
 
-export type ExpensePeriod = 'today' | 'week' | 'month';
+export type ExpensePeriod = 'today' | 'yesterday' | 'week' | 'month';
 
 export type ExpenseCategory =
   | 'Food & Dining'
@@ -156,29 +155,59 @@ export interface ExpenseSummary {
   hidden: ParsedTransaction[];
 }
 
-export function parseExpenseIntent(
-  prompt: string,
-): { period: ExpensePeriod } | null {
-  const p = prompt.trim().toLowerCase();
-  if (!p) return null;
-  const asksSpend =
-    /\b(?:how\s+much\s+(?:did\s+i|have\s+i)\s+spen[dt]|my\s+(?:expenses?|spending|upi\s+spends?|transactions?|bank\s+spends?)|expense\s+(?:summary|tracker|report)|spending\s+(?:summary|report)|upi\s+(?:expenses?|spending|summary)|track\s+my\s+expenses?)\b/i.test(
-      p,
-    );
-  if (!asksSpend) return null;
-  if (/\btoday\b/.test(p)) return { period: 'today' };
-  if (/\b(?:week|7\s*days)\b/.test(p)) return { period: 'week' };
-  return { period: 'month' };
+export interface ExpenseQuestion {
+  period: ExpensePeriod;
+  /** "on food": that kind first. */
+  category?: ExpenseCategory;
+}
+
+/** "Tell me my total expenses today", "what did I spend yesterday", "how much on food this week". */
+export function parseExpenseIntent(prompt: string): ExpenseQuestion | null {
+  const p = prompt.trim().toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ');
+  if (!p || p.split(' ').length > 16) return null;
+  // Advice, reminders and lessons about money are not "what did I spend".
+  if (
+    /\b(?:how\s+to|how\s+(?:do|can|should)\s+i|should\s+i|tips?|advice|save|reduce|cut|avoid|manage|plan|remind|explain|meaning|difference|ratio|account|write|template|excel|sheet|app|apps|why|average|people|country|government|india\s+spend|delete|clear|remove|add|log|record)\b/.test(p) &&
+    !/\bhow\s+do\s+my\s+(?:expenses|spending)\b/.test(p)
+  ) {
+    return null;
+  }
+  const things = /\b(?:expenses?|expenditures?|spend(?:ing|ings|s)?|spent|transactions?|kharcha)\b/;
+  if (!things.test(p)) return null;
+  const mine =
+    // "how much did I spend", "what have I spent", "how much I spent today"
+    /\b(?:how\s+much|what(?:\s+all)?|where)\b.*\b(?:i|i've|we)\b.*\b(?:spen[dt]|spending)\b/.test(p) ||
+    /\b(?:how\s+much)\s+(?:money\s+)?(?:is\s+|was\s+)?(?:spent|spend)\b/.test(p) ||
+    /\b(?:my|our|total|overall|today'?s|yesterday'?s|this\s+(?:week|month)'?s|weekly|monthly|daily|recent|latest|last|all|bank|upi)\s+(?:\S+\s+){0,2}(?:expenses?|expenditures?|spend(?:ing|ings|s)?|transactions?|kharcha)\b/.test(p) ||
+    /^(?:show|tell|give|check|get|see|list|what(?:'s|\s+is|\s+are|\s+were|\s+was)?|whats|view|track|summari[sz]e|read)\b.*\b(?:expenses?|expenditures?|spend(?:ing|ings|s)?|transactions?|kharcha)\b/.test(p) ||
+    /^(?:expenses?|spending|spends?|transactions?|kharcha)(?:\s+(?:summary|report|tracker|today|yesterday|this|last|of|for|in|on)\b.*)?$/.test(p) ||
+    /\b(?:expenses?|spending|spends?)\s+(?:summary|report|today|yesterday|this\s+(?:week|month))\b/.test(p);
+  if (!mine) return null;
+  const period: ExpensePeriod = /\byesterday\b/.test(p)
+    ? 'yesterday'
+    : /\b(?:today|tonight|daily)\b/.test(p)
+      ? 'today'
+      : /\b(?:week|weekly|7\s*days|seven\s+days)\b/.test(p)
+        ? 'week'
+        : 'month';
+  const on = p.match(/\b(?:on|for|at)\s+(?!(?:today|yesterday|this|last|the\s+(?:week|month)|my\s+(?:phone|card))\b)([a-z][a-z &]{2,24}?)(?:\s+(?:today|yesterday|this|last|in|so)\b.*)?$/)?.[1];
+  const category = on ? classifyMerchant(on, on) : 'Other';
+  return category !== 'Other' ? { period, category } : { period };
 }
 
 export function periodCutoffMs(period: ExpensePeriod, now = new Date()): {
   sinceMs: number;
+  /** Where the period stops; not set when it runs up to now. */
+  untilMs?: number;
   label: string;
 } {
-  if (period === 'today') {
-    const d = new Date(now);
-    d.setHours(0, 0, 0, 0);
-    return { sinceMs: d.getTime(), label: 'Today' };
+  const midnight = new Date(now);
+  midnight.setHours(0, 0, 0, 0);
+  if (period === 'today') return { sinceMs: midnight.getTime(), label: 'Today' };
+  if (period === 'yesterday') {
+    const from = new Date(midnight);
+    from.setDate(from.getDate() - 1);
+    return { sinceMs: from.getTime(), untilMs: midnight.getTime(), label: 'Yesterday' };
   }
   if (period === 'week') {
     return { sinceMs: now.getTime() - 7 * 86400_000, label: 'Last 7 days' };
@@ -331,11 +360,12 @@ export function summarizeExpenses(
   /** Expenses the user added by hand ("add 30rs for tea"). */
   manual: ParsedTransaction[] = [],
 ): ExpenseSummary {
-  const { sinceMs, label } = periodCutoffMs(period, now);
-  const filtered = messages.filter(m => !m.timestamp || m.timestamp >= sinceMs);
+  const { sinceMs, untilMs, label } = periodCutoffMs(period, now);
+  const inside = (t: number) => t >= sinceMs && (untilMs === undefined || t < untilMs);
+  const filtered = messages.filter(m => (m.timestamp ? inside(m.timestamp) : untilMs === undefined));
   const all = [
     ...parseExpenseTransactions(filtered),
-    ...manual.filter(t => t.timestamp >= sinceMs),
+    ...manual.filter(t => inside(t.timestamp)),
   ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
   const hidden = all.filter(t => excluded.has(t.id));
   const txns = all.filter(t => !excluded.has(t.id));
@@ -386,17 +416,22 @@ export interface AddExpenseRequest {
   amount: number;
   note: string;
   category: ExpenseCategory;
+  /** "… yesterday": counted on that day. */
+  yesterday?: boolean;
 }
 
 const MONEY = String.raw`(?:₹|rs\.?|inr)?\s*(\d{1,7}(?:\.\d{1,2})?)\s*(?:₹|rs\.?|inr|rupees?|bucks|\/-)?`;
 
 export function parseAddExpense(prompt: string): AddExpenseRequest | null {
-  const p = prompt
+  const said = digits(prompt)
     .trim()
     .replace(/[?!]+$/, '')
     .replace(/\.$/, '')
     .replace(/(\d),(?=\d{2,3}\b)/g, '$1') // 1,200 → 1200
-    .replace(/\s+/g, ' ');
+    .replace(/\s+/g, ' ')
+    .replace(/\s+(?:to|in|into|on)\s+(?:my\s+|the\s+)?(?:expenses?|spending|expense\s+(?:list|tracker))$/i, ' expense');
+  const yesterday = /\s+yesterday\b/i.test(said);
+  const p = said.replace(/\s+yesterday\b/i, '').replace(/^yesterday\s+/i, '');
   if (!p || /^(?:how|what|show|did|do|list)\b/i.test(p)) return null;
   const patterns = [
     // "add 30rs expense", "add ₹30 for tea", "log 120 for lunch", "add expense 50 auto"
@@ -411,7 +446,15 @@ export function parseAddExpense(prompt: string): AddExpenseRequest | null {
     if (!Number.isFinite(amount) || amount <= 0) return null;
     const note = (m[2] ?? m[3] ?? '').replace(/\b(?:expense|spend|spent)\b/gi, '').trim();
     const category = note ? classifyMerchant(note, note) : 'Other';
-    return { amount, note: note ? note[0].toUpperCase() + note.slice(1) : 'Cash', category };
+    // "Add 2 more chairs" has a number too: it takes a money word, or a thing people buy.
+    const money = /₹|\b(?:rs|inr|rupees?|bucks|expense|spend|spent|paid|gave)\b|\d\s*(?:rs|\/-)|\d\s+(?:for|on|at|towards)\s/i.test(p);
+    if (!money && category === 'Other') return null;
+    return {
+      amount,
+      note: note ? note[0].toUpperCase() + note.slice(1) : 'Cash',
+      category,
+      ...(yesterday ? { yesterday: true } : null),
+    };
   }
   return null;
 }
@@ -421,6 +464,7 @@ export function parseClearExpenses(prompt: string): { period: ExpensePeriod | 'a
   const p = prompt.trim().toLowerCase().replace(/[?!.]+$/, '');
   if (!/\b(?:clear|delete|remove|reset|erase|wipe|undo)\b/.test(p)) return null;
   if (!/\bexpenses?\b|\bspends?\b|\bspending\b/.test(p)) return null;
+  if (/\byesterday\b/.test(p)) return { period: 'yesterday' };
   if (/\btoday\b/.test(p)) return { period: 'today' };
   if (/\b(?:this\s+)?week\b/.test(p)) return { period: 'week' };
   if (/\b(?:this\s+)?month\b/.test(p)) return { period: 'month' };

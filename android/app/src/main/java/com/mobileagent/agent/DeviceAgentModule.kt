@@ -432,6 +432,9 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             val ringMax = audio.getStreamMaxVolume(AudioManager.STREAM_RING).coerceAtLeast(1)
             val ringPct = (audio.getStreamVolume(AudioManager.STREAM_RING) * 100) / ringMax
 
+            fun volumePct(stream: Int): Int =
+                (audio.getStreamVolume(stream) * 100) / audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+
             val rawBrightness = Settings.System.getInt(
                 reactApplicationContext.contentResolver,
                 Settings.System.SCREEN_BRIGHTNESS,
@@ -465,6 +468,8 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 putString("networkType", networkType)
                 putInt("mediaVolumePct", mediaPct)
                 putInt("ringVolumePct", ringPct)
+                putInt("alarmVolumePct", volumePct(AudioManager.STREAM_ALARM))
+                putInt("notificationVolumePct", volumePct(AudioManager.STREAM_NOTIFICATION))
                 putInt("brightnessPct", brightnessPct)
                 putBoolean("dndEnabled", dndEnabled)
                 putString("ringerMode", ringerMode)
@@ -1043,11 +1048,17 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun setAlarm(hour: Int, minute: Int, label: String, promise: Promise) {
+    fun setAlarm(hour: Int, minute: Int, label: String, days: ReadableArray?, promise: Promise) {
         try {
+            val repeat = ArrayList<Int>()
+            for (i in 0 until (days?.size() ?: 0)) {
+                val day = days!!.getInt(i)
+                if (day in 1..7) repeat.add(day)
+            }
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, hour.coerceIn(0, 23))
                 putExtra(AlarmClock.EXTRA_MINUTES, minute.coerceIn(0, 59))
+                if (repeat.isNotEmpty()) putIntegerArrayListExtra(AlarmClock.EXTRA_DAYS, repeat)
                 if (label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, label)
                 putExtra(AlarmClock.EXTRA_SKIP_UI, true)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1083,7 +1094,10 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                 promise.reject("INVALID_NUMBER", "Phone number is empty")
                 return
             }
-            val canCallDirectly = hasPerm(Manifest.permission.CALL_PHONE)
+            // Android never lets an app place an emergency call itself: the
+            // dialer opens with the number, and the user presses Call.
+            val emergency = clean.filter { it.isDigit() } in setOf("112", "911", "100", "101", "102", "108")
+            val canCallDirectly = !emergency && hasPerm(Manifest.permission.CALL_PHONE)
             val action = if (canCallDirectly) Intent.ACTION_CALL else Intent.ACTION_DIAL
             val intent = Intent(action, Uri.parse("tel:${Uri.encode(clean)}")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

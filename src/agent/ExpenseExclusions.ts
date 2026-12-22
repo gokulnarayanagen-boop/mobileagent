@@ -93,10 +93,11 @@ export const ManualExpenses = {
     return tx;
   },
   /** Removes the hand-added expenses from sinceMs on (all of them by default). */
-  async clear(sinceMs = 0): Promise<ParsedTransaction[]> {
+  async clear(sinceMs = 0, untilMs = Infinity): Promise<ParsedTransaction[]> {
     const list = await ManualExpenses.list();
-    const removed = list.filter(t => t.timestamp >= sinceMs);
-    manualCache = list.filter(t => t.timestamp < sinceMs);
+    const inside = (t: ParsedTransaction) => t.timestamp >= sinceMs && t.timestamp < untilMs;
+    const removed = list.filter(inside);
+    manualCache = list.filter(t => !inside(t));
     await storage()?.setItem(MANUAL_KEY, JSON.stringify(manualCache)).catch(() => undefined);
     return removed;
   },

@@ -15,9 +15,11 @@ import {
   summarizeExpenses,
   type ExpensePeriod,
 } from '../agent/OtpAndExpenses';
-import { matchAppName } from '../agent/AppNames';
+import { findInstalledApp } from '../agent/AppNames';
+import { bestTitle } from '../plans/planRequests';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
+import { callKey, closingAt, looseJson, readSegment, toolNamed, writtenCall } from './ToolCalls';
 
 export interface ParsedToolCall {
   name: string;
@@ -87,8 +89,8 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         return await device.openApp(query);
       } catch (err) {
         if ((err as { code?: string })?.code !== 'APP_NOT_FOUND') throw err;
-        // Misheard or misspelt: "brae" for Brave.
-        const match = matchAppName(query, await device.listInstalledApps());
+        // A nickname, or misheard: "insta", "brae" for Brave.
+        const match = findInstalledApp(query, await device.listInstalledApps());
         if (!match) throw new Error(`I couldn't find an app called "${query}" on this device.`);
         if ('choices' in match) throw new Error(`Did you mean ${match.choices.join(' or ')}?`);
         return device.openApp(match.app.packageName);
@@ -333,6 +335,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
         Number(args.hour ?? 7),
         Number(args.minute ?? 0),
         String(args.label ?? ''),
+        Array.isArray(args.days) ? args.days.map(Number).filter(d => d >= 1 && d <= 7) : [],
       ),
   },
   set_timer: {
@@ -427,7 +430,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       const q = String(args.title ?? '').toLowerCase();
       const match =
         PlansStore.find(id) ??
-        (q ? PlansStore.all().find(r => r.title.toLowerCase().includes(q)) : undefined);
+        (q ? PlansStore.all().find(r => !r.done && r.title.toLowerCase().includes(q)) ?? bestTitle(q, PlansStore.all().filter(r => !r.done)) : undefined);
       if (!match) throw new Error('No matching reminder found');
       await PlansStore.remove(match.id);
       return { removed: true, id: match.id, title: match.title };
@@ -495,7 +498,7 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       if (!query) throw new Error('Event title is required');
       const range = parseDayRange(String(args.range ?? args.when ?? 'this week'));
       const events = await PlansNativeApi.getCalendarEvents(range.start, range.end);
-      const match = events.find(ev => ev.title.toLowerCase().includes(query));
+      const match = events.find(ev => ev.title.toLowerCase().includes(query)) ?? bestTitle(query, events);
       if (!match) {
         throw new Error(`No calendar event matching "${query}" in ${range.label.toLowerCase()}`);
       }
@@ -636,13 +639,13 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
   get_expense_summary: {
     name: 'get_expense_summary',
     description:
-      'Analyze bank and UPI SMS alerts locally on the phone to summarize spending and credits for today, week, or month.',
+      'Analyze bank and UPI SMS alerts locally on the phone to summarize spending and credits for today, yesterday, week, or month.',
     parametersHint: '{"period": "month"}',
     defaultConfirm: false,
     execute: async (args, device) => {
       const pRaw = String(args.period ?? 'month').trim().toLowerCase();
       const period: ExpensePeriod =
-        pRaw === 'today' ? 'today' : pRaw === 'week' ? 'week' : 'month';
+        pRaw === 'today' || pRaw === 'yesterday' ? pRaw : /week/.test(pRaw) ? 'week' : 'month';
       const { sinceMs } = periodCutoffMs(period);
       let sms = await device
         .readSmsSince?.(sinceMs, 1500)
@@ -925,94 +928,101 @@ export function promptTime(iso: string): string {
   return `${WEEKDAYS[d.getDay()]} ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
+/** The names an action takes, in the order of its example. */
+function hintKeys(name: string): string[] {
+  try {
+    return Object.keys(JSON.parse(TOOL_SPECS[name].parametersHint) as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+}
+
+export interface ParsedReply {
+  cleanText: string;
+  calls: ParsedToolCall[];
+  /** Actions asked for that Dex doesn't have. */
+  unknown?: string[];
+  /** A call was meant, but nothing in it could be read. */
+  broken?: boolean;
+}
+
 export function parseToolCalls(
   text: string,
   nativeCalls?: Array<{ name: string; arguments: Record<string, unknown> }>,
-): { cleanText: string; calls: ParsedToolCall[] } {
+): ParsedReply {
+  const names = Object.keys(TOOL_SPECS);
   const calls: ParsedToolCall[] = [];
-
-  if (Array.isArray(nativeCalls)) {
-    for (const nc of nativeCalls) {
-      if (nc.name && TOOL_SPECS[nc.name]) {
-        calls.push({
-          name: nc.name,
-          arguments: nc.arguments ?? {},
-        });
-      }
+  const unknown: string[] = [];
+  let broken = false;
+  const seen = new Set<string>();
+  const add = (list: ParsedToolCall[]) => {
+    for (const c of list) {
+      const id = callKey(c);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      calls.push(c);
     }
+  };
+  const take = (segment: string): boolean => {
+    const got = readSegment(segment, names, hintKeys);
+    add(got.calls);
+    unknown.push(...got.unknown);
+    if (got.broken && !got.calls.length) broken = true;
+    return got.calls.length > 0 || got.unknown.length > 0;
+  };
+
+  for (const nc of nativeCalls ?? []) {
+    const name = nc.name ? toolNamed(nc.name, names) : null;
+    if (name) add([{ name, arguments: nc.arguments ?? {} }]);
+    else if (nc.name) unknown.push(nc.name);
   }
 
-  const tagRegex = /<tool_call>([\s\S]*?)<\/tool_call>/gi;
-  let cleanText = text.replace(tagRegex, (_match, rawInner: string) => {
-    const trimmed = rawInner.trim();
-    try {
-      const parsed = JSON.parse(trimmed) as {
-        name?: string;
-        arguments?: Record<string, unknown>;
-      };
-      if (parsed.name && TOOL_SPECS[parsed.name]) {
-        calls.push({
-          name: parsed.name,
-          arguments: parsed.arguments ?? {},
-        });
-      }
-    } catch {
-      // Ignore malformed JSON tool call
-    }
+  // <tool_call>…</tool_call>, or an opening tag that was never closed.
+  let cleanText = text.replace(/<tool_call>([\s\S]*?)(?:<\/tool_call>|(?=<tool_call>)|$)/gi, (_m, inner: string) => {
+    if (inner.trim()) take(inner);
     return '';
   });
+  const none = () => calls.length === 0 && unknown.length === 0;
 
-  // Fallback for ```json {"name": "...", "arguments": ...} ``` when model omits <tool_call> tags
-  if (calls.length === 0) {
-    const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
-    cleanText = cleanText.replace(fencedRegex, (fullMatch, inner: string) => {
-      try {
-        const parsed = JSON.parse(inner.trim()) as {
-          name?: string;
-          arguments?: Record<string, unknown>;
-        };
-        if (parsed.name && TOOL_SPECS[parsed.name]) {
-          calls.push({
-            name: parsed.name,
-            arguments: parsed.arguments ?? {},
-          });
-          return '';
-        }
-      } catch {
-        // Keep regular code block
-      }
-      return fullMatch;
+  // ```json {"name": …} ```, without the tags
+  if (none()) {
+    cleanText = cleanText.replace(/```(?:json|tool_call|python)?\s*([\s\S]*?)```/gi, (block, inner: string) => {
+      const got = readSegment(inner, names, hintKeys);
+      if (!got.calls.length) return block;
+      add(got.calls);
+      return '';
     });
   }
 
-  // Small models sometimes write a call as plain text: send_sms{"recipient": …}
-  // or send_sms({…}). Catch those for known tools instead of showing them.
-  if (calls.length === 0) {
-    const bareRegex = /\b([a-z_]{3,40})\s*\(?\s*(\{[^{}]*\})\s*\)?/g;
-    let sawBare = false;
-    cleanText = cleanText.replace(bareRegex, (fullMatch, name: string, json: string) => {
-      if (!TOOL_SPECS[name]) return fullMatch;
-      try {
-        const args = JSON.parse(json) as Record<string, unknown>;
-        calls.push({ name, arguments: args });
-        sawBare = true;
-        return '';
-      } catch {
-        return fullMatch;
-      }
+  // send_sms{"recipient": …} or send_sms({…}) in the text
+  if (none()) {
+    const before = calls.length;
+    cleanText = cleanText.replace(/\b([a-z_]{3,40})\s*\(?\s*(\{[^{}]*\})\s*\)?/g, (full, name: string, json: string) => {
+      if (!TOOL_SPECS[name]) return full;
+      const args = looseJson(json);
+      if (!args || typeof args !== 'object') return full;
+      add([{ name, arguments: args as Record<string, unknown> }]);
+      return '';
     });
-    if (sawBare) {
+    if (calls.length > before) {
       // "Performing the action:" and similar lead-ins say nothing to the user.
       cleanText = cleanText.replace(/^[^\n]*\b(?:performing|calling|executing|running)\b[^\n]*:\s*$/gim, '');
     }
   }
 
-  // …or with no tags at all, or only the opening one.
-  if (calls.length === 0) {
-    const whole = untaggedCall(cleanText);
-    if (whole) {
-      calls.push(whole);
-      cleanText = '';
+  // A reply that is nothing but calls, with no tags at all or only a closing one.
+  if (none()) {
+    const whole = cleanText.replace(/<\/?tool_call>/gi, '').trim();
+    // Code from start to end; words around it say the model was not sure.
+    const outside = whole.replace(/"(?:[^"\\]|\\.)*"/g, '').replace(/[\s{}[\]()<>:,;.\d-]|\b(?:true|false|null|[a-z]+(?:_[a-z]+)+)\b/gi, '');
+    if (/^[{[]/.test(whole) && CALL_START.test(whole) && !outside) {
+      if (take(whole)) cleanText = '';
+    } else {
+      const written = writtenCall(whole, names, hintKeys);
+      if (written) {
+        add([written]);
+        cleanText = '';
+      }
     }
   }
 
@@ -1023,38 +1033,21 @@ export function parseToolCalls(
   return {
     cleanText: cleanText.replace(/\n{3,}/g, '\n\n').trim(),
     calls,
+    ...(unknown.length ? { unknown } : null),
+    ...(broken && !calls.length ? { broken } : null),
   };
 }
 
-const CALL_START = /\{\s*"name"\s*:\s*"([a-z_]{3,40})"/;
-
-/** Where the {…} starting at `from` closes; -1 when it never does. */
-function closingBrace(text: string, from: number): number {
-  let depth = 0;
-  let quoted = false;
-  for (let i = from; i < text.length; i += 1) {
-    const c = text[i];
-    if (quoted) {
-      if (c === '\\') i += 1;
-      else if (c === '"') quoted = false;
-    } else if (c === '"') quoted = true;
-    else if (c === '{') depth += 1;
-    else if (c === '}') {
-      depth -= 1;
-      if (depth === 0) return i;
-    }
-  }
-  return -1;
-}
+const CALL_START = /\{\s*"name"\s*:\s*"([A-Za-z_]{3,40})"/;
 
 /** Takes {"name":"some_tool",…} out of a reply, with any stray braces after it. */
 export function dropWrittenCalls(text: string): string {
   let out = text;
   for (let i = 0; i < 5; i += 1) {
     const m = out.match(CALL_START);
-    if (!m || m.index === undefined || !TOOL_SPECS[m[1]]) return out;
-    const end = closingBrace(out, m.index);
-    const rest = end < 0 ? '' : out.slice(end + 1).replace(/^[\s}]+/, '');
+    if (!m || m.index === undefined || !(TOOL_SPECS[m[1]] || /_/.test(m[1]))) return out;
+    const end = closingAt(out, m.index);
+    const rest = end < 0 ? '' : out.slice(end + 1).replace(/^[\s}>]+/, '');
     out = `${out.slice(0, m.index).replace(/<\/?tool_call>\s*$/i, '')}${rest.replace(/^<\/tool_call>\s*/i, '')}`;
   }
   return out;
@@ -1069,47 +1062,4 @@ export function dropToolNames(text: string): string {
     .map(line => (names(line) ? line.split(/(?<=[.!?])\s+/).filter(x => !names(x)).join(' ') : line))
     .join('\n')
     .trim();
-}
-
-/** A reply that is nothing but a call: {"name": …} or get_clipboard() or search_contacts(Ravi, 5). */
-function untaggedCall(text: string): ParsedToolCall | null {
-  const t = text.replace(/<\/?tool_call>/gi, '').trim();
-  if (t.startsWith('{')) {
-    const end = t.lastIndexOf('}');
-    // Small models drop the last brace now and then, or add one too many.
-    const closed = closingBrace(t, 0);
-    const extra = closed >= 0 && /^[\s}]*$/.test(t.slice(closed + 1)) ? [t.slice(0, closed + 1)] : [];
-    for (const json of [...extra, t.slice(0, end + 1), `${t}}`]) {
-      try {
-        const parsed = JSON.parse(json) as { name?: string; arguments?: Record<string, unknown> };
-        if (parsed.name && TOOL_SPECS[parsed.name]) {
-          return { name: parsed.name, arguments: parsed.arguments ?? {} };
-        }
-      } catch {
-        // Try the next reading.
-      }
-    }
-    return null;
-  }
-  const m = t.match(/^([a-z_]{3,40})\(([^()\n]*)\)[.;]?$/);
-  const spec = m ? TOOL_SPECS[m[1]] : undefined;
-  if (!m || !spec) return null;
-  let keys: string[] = [];
-  try {
-    keys = Object.keys(JSON.parse(spec.parametersHint) as Record<string, unknown>);
-  } catch {
-    keys = [];
-  }
-  const parts = m[2].trim() ? m[2].split(',').map(x => x.trim()) : [];
-  if (parts.length > keys.length) return null;
-  const args: Record<string, unknown> = {};
-  for (let i = 0; i < parts.length; i += 1) {
-    const named = parts[i].match(/^(\w+)\s*[=:]\s*(.+)$/);
-    const key = named && keys.includes(named[1]) ? named[1] : keys[i];
-    const raw = named && keys.includes(named[1]) ? named[2] : parts[i];
-    if (/^(?:true|false)$/i.test(raw)) args[key] = /^true$/i.test(raw);
-    else if (/^-?\d{1,9}(?:\.\d+)?$/.test(raw)) args[key] = Number(raw);
-    else args[key] = raw.replace(/^["']|["']$/g, '');
-  }
-  return { name: m[1], arguments: args };
 }

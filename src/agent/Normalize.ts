@@ -47,7 +47,9 @@ const SPELLINGS: Array<[RegExp, string]> = [
   [/\bscreen\s+shot\b/gi, 'screenshot'],
   [/\bflash\s+light\b/gi, 'flashlight'],
   [/\bblue\s+tooth\b/gi, 'Bluetooth'],
-  [/\b(?:wi\s+fi|why\s+fi|wife\s+i|wy\s?fi|y\s?fi)\b/gi, 'Wi-Fi'],
+  [/\b(?:wi\s+fi|why\s+fi|wy\s?fi|y\s?fi)\b/gi, 'Wi-Fi'],
+  // "turn on wife I", but never "tell my wife I'll be late".
+  [/\b((?:turn|switch|put)\s+(?:on|off)\s+(?:the\s+)?)wife\s+i\b(?!['’])/gi, '$1Wi-Fi'],
   [/\bo\.\s?t\.\s?p\b\.?|\bo\s+t\s+p\b/gi, 'OTP'],
   [/\b(?:phone\s?pay|phone\s+pe|phon\s?pe|fone\s?pay|fone\s?pe|phone\s+pae)\b/gi, 'PhonePe'],
   [/\b(?:g\s+pay|g-pay|gee\s+pay)\b/gi, 'GPay'],

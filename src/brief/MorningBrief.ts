@@ -166,5 +166,11 @@ export function nextBriefTime(time: string, now = new Date()): number {
 
 /** "morning brief", "brief me", "my day", "daily brief". */
 export function isBriefRequest(prompt: string): boolean {
-  return /\b(?:morning brief(?:ing)?|daily brief(?:ing)?|evening brief(?:ing)?|brief me|briefing|my day|what'?s my day)\b/i.test(prompt);
+  const p = prompt.trim().replace(/[?.!]+$/, '');
+  if (/^(?:write|draft|create|make|explain|what\s+is\s+an?)\b/i.test(p)) return false;
+  return (
+    /\b(?:(?:morning|daily|evening|today'?s)\s+brief(?:ing)?|brief\s+me|briefing)\b/i.test(p) ||
+    /^(?:(?:what|how)(?:['’]?s|\s+is)?\s+)?(?:about\s+)?my\s+day(?:\s+(?:today|look(?:ing)?(?:\s+like)?|like))*$/i.test(p) ||
+    /^(?:start|plan|tell\s+me\s+about|give\s+me|show(?:\s+me)?)\s+my\s+day$/i.test(p)
+  );
 }

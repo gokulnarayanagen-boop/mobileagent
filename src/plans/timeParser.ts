@@ -4,6 +4,8 @@
  * "in 20 minutes", "tomorrow morning", "every Monday at 9", "on Friday".
  */
 
+import { clockTimes, parseDuration } from '../agent/Numbers';
+
 export type RepeatKind = 'none' | 'daily' | 'weekdays' | 'weekly';
 
 export interface ParsedReminder {
@@ -12,6 +14,8 @@ export interface ParsedReminder {
   repeat: RepeatKind;
   /** False when no time was given and a default was picked. */
   hadTime: boolean;
+  /** Asked to repeat in a way reminders can't ("every hour", "every month"). */
+  cantRepeat?: string;
 }
 
 const WEEKDAYS = [
@@ -38,25 +42,8 @@ const MONTH_SHORT = [
   'Nov',
   'Dec',
 ];
-const WORD_NUMBERS: Record<string, number> = {
-  a: 1,
-  an: 1,
-  one: 1,
-  two: 2,
-  three: 3,
-  four: 4,
-  five: 5,
-  six: 6,
-  ten: 10,
-  fifteen: 15,
-  twenty: 20,
-  thirty: 30,
-  forty: 40,
-  'forty-five': 45,
-};
-
 export const REMINDER_INTENT =
-  /\b(remind me|set (?:a |an )?reminder|add (?:a )?reminder|create (?:a )?reminder|reminder (?:to|for|at))\b/i;
+  /\b(?:remind(?:s|ed|er)?\s+(?:me|us)|(?:set|add|create|make|put|keep|need|want|give\s+me|schedule)\s+(?:up\s+)?(?:an?\s+|the\s+|one\s+|another\s+|my\s+)?(?:new\s+)?reminder|reminder\s+(?:to|for|at|on|that|about)|don['’]?t\s+let\s+me\s+forget)\b/i;
 
 export function startOfDay(d: Date): Date {
   const x = new Date(d);
@@ -127,35 +114,80 @@ export function repeatLabel(r: RepeatKind | undefined): string {
   }
 }
 
-function parseNumberWord(w: string): number | null {
-  if (/^\d+$/.test(w)) return parseInt(w, 10);
-  return WORD_NUMBERS[w.toLowerCase()] ?? null;
-}
-
 interface Extracted {
   text: string;
   dayOffset: number | null;
   weekday: number | null;
+  /** "25th December": midnight of that day. */
+  date: number | null;
   hour: number | null;
   minute: number;
   meridiem: 'am' | 'pm' | null;
   relativeMs: number | null;
   partOfDay: 'morning' | 'afternoon' | 'evening' | 'night' | 'noon' | null;
   repeat: RepeatKind;
+  cantRepeat: string | null;
 }
 
-function extract(input: string): Extracted {
-  let text = ` ${input} `;
+const MONTH_RE = MONTH_SHORT.join('|');
+const MONTH = `(${MONTH_RE})(?:uary|ruary|ch|il|e|y|ust|t(?:ember)?|ober|ember)?`;
+
+/** Midnight of the next time that day of the month comes round. */
+function nextDate(day: number, month: number | null, year: number | null, now: Date): number | null {
+  if (day < 1 || day > 31) return null;
+  const today = startOfDay(now);
+  const d = new Date(year ?? now.getFullYear(), month ?? now.getMonth(), day);
+  if (d.getDate() !== day) return null;
+  if (year === null && d.getTime() < today.getTime()) {
+    if (month === null) d.setMonth(d.getMonth() + 1);
+    else d.setFullYear(d.getFullYear() + 1);
+  }
+  return d.getTime();
+}
+
+/** Takes "in an hour and a half" out of the text: the longest run of words after it that is a length of time. */
+function cutWait(text: string): { text: string; ms: number } | null {
+  const later = text.match(/\b((?:\S+\s+){1,5}?)(?:from\s+now|later)\b/i);
+  const starts = [...text.matchAll(/\b(?:in|after)\s+/gi)].map(m => ({ from: m.index ?? 0, body: (m.index ?? 0) + m[0].length }));
+  for (const at of starts) {
+    const words = text.slice(at.body).split(/(\s+)/);
+    for (let n = Math.min(words.length, 15); n >= 1; n -= 2) {
+      const said = words.slice(0, n).join('');
+      const length = /[a-z]/i.test(said) ? parseDuration(said.replace(/[,.]+$/, '')) : null;
+      if (length && !length.rest) return { text: `${text.slice(0, at.from)} ${text.slice(at.body + said.length)}`, ms: length.seconds * 1000 };
+    }
+  }
+  if (later) {
+    const words = later[1].trim().split(/\s+/);
+    for (let i = 0; i < words.length; i += 1) {
+      const length = parseDuration(words.slice(i).join(' '));
+      if (length && !length.rest) {
+        const from = text.indexOf(words.slice(i).join(' '), later.index);
+        return { text: `${text.slice(0, from)} ${text.slice((later.index ?? 0) + later[0].length)}`, ms: length.seconds * 1000 };
+      }
+    }
+  }
+  return null;
+}
+
+function extract(input: string, now: Date): Extracted {
+  // "tomorrow morning 6 to call Ravi": the hour, without "at".
+  let text = ` ${clockTimes(input)} `.replace(
+    /\b(morning|afternoon|evening|night|tonight|tomorrow|today)\s+(\d{1,2}(?::\d{2})?)(?=\s*(?:$|,|\.|(?:to|for|that|about)\s))/gi,
+    '$1 at $2',
+  );
   const out: Extracted = {
     text: '',
     dayOffset: null,
     weekday: null,
+    date: null,
     hour: null,
     minute: 0,
     meridiem: null,
     relativeMs: null,
     partOfDay: null,
     repeat: 'none',
+    cantRepeat: null,
   };
   const cut = (re: RegExp, fn: (m: RegExpMatchArray) => void) => {
     const m = text.match(re);
@@ -166,14 +198,20 @@ function extract(input: string): Extracted {
   };
 
   // Repeats
+  cut(/\b(?:every|each)\s+((?:\d+|two|three|four|five|six|ten|fifteen|twenty|thirty|other|alternate)\s+(?:minutes?|mins?|hours?|days?|weeks?|months?)|minute|hour|month|year)\b|\b(hourly|monthly|yearly|annually)\b|\balternate\s+days?\b/i, m => {
+    out.cantRepeat = (m[1] ? `every ${m[1]}` : m[2] ?? 'on alternate days').toLowerCase();
+  });
+  cut(/\b(?:every|each)\s+(?=(?:morning|afternoon|evening|night)\b)/i, () => {
+    out.repeat = 'daily';
+  });
   cut(/\b(every\s?day|daily|each day)\b/i, () => {
     out.repeat = 'daily';
   });
-  cut(/\b(every\s+weekday|on\s+weekdays|weekdays)\b/i, () => {
+  cut(/\b(every\s+(?:week|working)\s?day|on\s+week\s?days|weekdays|monday\s+to\s+friday)\b/i, () => {
     out.repeat = 'weekdays';
   });
   cut(
-    /\bevery\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i,
+    /\bevery\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)s?\b/i,
     m => {
       out.repeat = 'weekly';
       out.weekday = WEEKDAYS.indexOf(m[1].toLowerCase());
@@ -183,23 +221,27 @@ function extract(input: string): Extracted {
     out.repeat = 'weekly';
   });
 
-  // Relative: in 20 minutes / in an hour / in 2 days / in half an hour
-  cut(/\bin\s+half\s+an?\s+hour\b/i, () => {
-    out.relativeMs = 30 * 60000;
+  // Relative: in 20 minutes / after an hour and a half / 10 minutes from now / in 2 days
+  const wait = cutWait(text);
+  if (wait) {
+    out.relativeMs = wait.ms;
+    text = wait.text;
+  }
+  cut(/\b(?:in|after)\s+(\d+|an?|one|two|three|four|five|six|seven|ten)\s+(days?|weeks?)\b/i, m => {
+    const n = /^an?$/i.test(m[1]) ? 1 : /^\d+$/.test(m[1]) ? Number(m[1]) : ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'].indexOf(m[1].toLowerCase());
+    out.dayOffset = n * (/^w/i.test(m[2]) ? 7 : 1);
   });
-  cut(
-    /\b(?:in|after)\s+(\d+|an?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty-five)\s*(min(?:ute)?s?|hours?|hrs?|h|days?)\b/i,
-    m => {
-      const n = parseNumberWord(m[1]) ?? 1;
-      const unit = m[2].toLowerCase();
-      const mult = unit.startsWith('d')
-        ? 86400000
-        : unit.startsWith('h')
-        ? 3600000
-        : 60000;
-      out.relativeMs = n * mult;
-    },
-  );
+
+  // Dates: 25th December, December 25, on the 5th
+  const setDate = (day: string, month: string | null, year: string | null) => {
+    const at = month === null ? null : MONTH_SHORT.findIndex(x => x.toLowerCase() === month.slice(0, 3).toLowerCase());
+    out.date = nextDate(Number(day), at, year ? Number(year) : null, now);
+  };
+  cut(new RegExp(`\\b(?:on\\s+)?(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH}\\b(?:,?\\s+(20\\d{2}))?`, 'i'), m => setDate(m[1], m[2], m[3] ?? null));
+  if (out.date === null) {
+    cut(new RegExp(`\\b(?:on\\s+)?${MONTH}\\s+(?:the\\s+)?(\\d{1,2})(?:st|nd|rd|th)?\\b(?!:)(?:,?\\s+(20\\d{2}))?`, 'i'), m => setDate(m[2], m[1], m[3] ?? null));
+  }
+  if (out.date === null) cut(/\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\b(?!\s+(?:floor|class|standard|grade|time|birthday|anniversary|chapter|page|sem))/i, m => setDate(m[1], null, null));
 
   // Day words
   cut(/\b(day after tomorrow)\b/i, () => {
@@ -207,6 +249,12 @@ function extract(input: string): Extracted {
   });
   cut(/\b(tomorrow|tmrw|tmr)\b/i, () => {
     out.dayOffset = 1;
+  });
+  cut(/\bnext\s+week\b/i, () => {
+    out.dayOffset = out.dayOffset ?? 7;
+  });
+  cut(/\b(?:this|on\s+the|on|the)\s+weekend\b/i, () => {
+    out.weekday = 6;
   });
   cut(/\btonight\b/i, () => {
     out.dayOffset = 0;
@@ -221,7 +269,10 @@ function extract(input: string): Extracted {
       out.weekday = WEEKDAYS.indexOf(m[1].toLowerCase());
     },
   );
-  cut(/\b(?:this\s+|in\s+the\s+)?(morning|afternoon|evening)\b/i, m => {
+  cut(/\b(?:(?:in|at)\s+(?:the\s+)?|this\s+)night\b|(?<=\s)night(?=\s*$|\s+(?:to|at|by|that|about)\b)/i, () => {
+    out.partOfDay = 'night';
+  });
+  cut(/\b(?:this\s+|in\s+the\s+)?(morning|afternoon|evening)\b(?!\s+(?:walk|class|meeting|pills?|tablets?|medicines?|batch|shift|prayers?|tea|coffee|show|run|jog))/i, m => {
     out.partOfDay = m[1].toLowerCase() as Extracted['partOfDay'];
   });
   cut(/\b(?:at\s+)?(noon|midday)\b/i, () => {
@@ -267,7 +318,10 @@ function resolveDue(x: Extracted, now: Date): { dueAt: number; hadTime: boolean 
 
   let base = startOfDay(now);
   let explicitDay = false;
-  if (x.dayOffset !== null) {
+  if (x.date !== null) {
+    base = new Date(x.date);
+    explicitDay = true;
+  } else if (x.dayOffset !== null) {
     base = addDays(base, x.dayOffset);
     explicitDay = true;
   } else if (x.weekday !== null) {
@@ -284,6 +338,10 @@ function resolveDue(x: Extracted, now: Date): { dueAt: number; hadTime: boolean 
       hour = to24(x.hour, x.meridiem);
     } else if (x.hour >= 13 || x.hour === 0) {
       hour = x.hour;
+    } else if (x.partOfDay === 'night' && (x.hour === 12 || x.hour <= 4)) {
+      // "Tonight at 12" is the small hours of the next day.
+      hour = x.hour % 12;
+      if (explicitDay) base = addDays(base, 1);
     } else if (x.partOfDay === 'evening' || x.partOfDay === 'night' || x.partOfDay === 'afternoon') {
       hour = x.hour === 12 ? 12 : x.hour + 12;
     } else if (x.partOfDay === 'morning') {
@@ -347,10 +405,11 @@ function cleanTitle(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
   t = t
-    .replace(/^(?:to|about|for|that|of)\s+/i, '')
-    .replace(/\s+(?:at|on|by|in|for|around)\s*$/i, '')
     .replace(/[\s,.;:!?-]+$/g, '')
     .replace(/^[\s,.;:-]+/g, '')
+    .replace(/^(?:(?:at|on|by|in|and|for)\s+)?(?:to|about|for|that|of)\s+/i, '')
+    .replace(/\s+(?:at|on|by|in|for|around)\s*$/i, '')
+    .replace(/[\s,.;:!?-]+$/g, '')
     .trim();
   if (!t) return 'Reminder';
   return t.charAt(0).toUpperCase() + t.slice(1);
@@ -360,13 +419,14 @@ export function parseReminderRequest(
   input: string,
   now = new Date(),
 ): ParsedReminder {
-  const x = extract(input);
+  const x = extract(input, now);
   const { dueAt, hadTime } = resolveDue(x, now);
   return {
     title: cleanTitle(x.text),
     dueAt,
     repeat: x.repeat,
     hadTime,
+    ...(x.cantRepeat ? { cantRepeat: x.cantRepeat } : null),
   };
 }
 
@@ -375,7 +435,7 @@ export function parseWhen(
   input: string,
   now = new Date(),
 ): { dueAt: number; hadTime: boolean; rest: string } {
-  const x = extract(input);
+  const x = extract(input, now);
   const { dueAt, hadTime } = resolveDue(x, now);
   return { dueAt, hadTime, rest: x.text.replace(/\s+/g, ' ').trim() };
 }
@@ -393,6 +453,14 @@ export function parseDayRange(input: string, now = new Date()): DayRange {
       label: 'Next 7 days',
       days: 7,
     };
+  }
+  if (/\bweekend\b/.test(lower)) {
+    const sat = addDays(today, (6 - now.getDay() + 7) % 7);
+    return { start: sat.getTime(), end: addDays(sat, 2).getTime(), label: 'This weekend', days: 2 };
+  }
+  const dated = extract(input, now).date;
+  if (dated !== null) {
+    return { start: dated, end: addDays(new Date(dated), 1).getTime(), label: longDayLabel(dated), days: 1 };
   }
   if (/\bday after tomorrow\b/.test(lower)) {
     const d = addDays(today, 2);
