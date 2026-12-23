@@ -1,5 +1,5 @@
 import { extractA2UIFromText } from '../a2ui/engine';
-import { ActivityLog, describeToolRun } from '../activity/ActivityLog';
+import { ActivityLog, describeToolRun, logOutgoing } from '../activity/ActivityLog';
 import { buildAgenda, PlansStore } from '../plans/PlansStore';
 import { parseTaskRequest } from '../plans/ScheduledTasks';
 import { buildAgendaSurface, buildReminderSurface, buildTodoSurface } from '../plans/planSurfaces';
@@ -2999,16 +2999,6 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const sid = nextAgentId('surf_inbox');
     callbacks.onA2UIMessages(buildRealInboxSurface(sid, notifications, smsList), sid);
     callbacks.onFollowUps?.(['Phone controls', 'Check expenses']);
-  }
-
-  /** Every request that leaves the phone goes in the Activity log. */
-  function logOutgoing(what: string, ok = true, error?: string) {
-    try {
-      const entry = describeToolRun('web_search', { query: what, removed: [] }, { ok, result: null, error }, false);
-      if (entry) ActivityLog.record(entry);
-    } catch {
-      // Logging must never break an answer.
-    }
   }
 
   /** Is this in the name of someone in the contacts, or of the user? */

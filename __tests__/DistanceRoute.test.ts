@@ -1,5 +1,6 @@
 /** Distances and places in the chat: the words, the map, what is sent and what never is. */
 import { createAgentOrchestrator, type AgentContext } from '../src/agent/AgentOrchestrator';
+import { ActivityLog } from '../src/activity/ActivityLog';
 import { PlacesStore } from '../src/day/places';
 import { NetSecrets } from '../src/native/NetSecrets';
 import { PlacesNative } from '../src/native/Places';
@@ -25,6 +26,8 @@ const realFetch = globalThis.fetch;
 beforeEach(() => {
   forgetMaps();
   PlacesStore.reset();
+  // It saves a little later, when the test is over.
+  jest.spyOn(ActivityLog, 'record').mockImplementation(() => undefined as never);
   jest.spyOn(NetSecrets, 'getCountry').mockResolvedValue('IN');
   jest.spyOn(PlacesNative, 'list').mockResolvedValue('[]');
   jest.spyOn(PlacesNative, 'save').mockResolvedValue(null);
@@ -90,6 +93,7 @@ test('the question that went wrong: by road, on foot, and the way on a map', asy
   expect(r.map?.to).toMatchObject({ lat: 17.3982, lng: 78.4568 });
   expect(decodeURIComponent(r.map!.link)).toContain('origin=Sitapuram Basti, Ramapur, Sitanagar, Telangana&destination=Ramapur, Sitanagar, Telangana');
   expect(d.urls.some(u => u.includes('wikipedia'))).toBe(false);
+  expect((ActivityLog.record as jest.Mock).mock.calls.map(c => c[0].detail).join()).toMatch(/sitapuram basti.*ramapur.*Sitapuram Basti to Ramapur/);
   expect(d.generate).not.toHaveBeenCalled();
   // Asked again, nothing but the roads is asked for.
   d.urls.length = 0;
@@ -164,8 +168,11 @@ test('a map service that hangs is not waited for: the other one is asked', async
 test('a place that is not on the map is said, not made up', async () => {
   const d = dex();
   const r = await d.say('distance between ramapur and blorptown nagar');
-  expect(r.reply).toBe('I couldn’t find **blorptown nagar** on the map. Check the spelling, or add the city: “blorptown nagar, Hyderabad”. Google Maps may know it.');
-  expect(r.node('go')).toBeTruthy();
+  expect(r.reply).toBe('I couldn’t find **blorptown nagar** on the map. Check the spelling, or add the city: “blorptown nagar, Hyderabad”. If you know where it is, press and hold there on this map and I’ll find the way. Google Maps may know it.');
+  // The map around the one that is known, and Start with both names.
+  expect(r.map).toMatchObject({ to: { name: 'Ramapur' }, ways: [] });
+  expect(decodeURIComponent(r.map!.link)).toContain('origin=ramapur&destination=blorptown nagar');
+  expect((await d.say('distance between blorp nagar and plorp nagar')).node('go')).toBeTruthy();
   expect(d.generate).not.toHaveBeenCalled();
 });
 
@@ -233,6 +240,14 @@ test('kinds of places without a name, and where the user is', async () => {
   const me = await d.say('where am i');
   expect(me.reply).toBe('Dex sends your location nowhere, so it can’t look up the street. Google Maps shows where you are.');
   expect(d.urls).toEqual([]);
+});
+
+test('to pick a point: the map of the area they name, the last one offered', async () => {
+  const d = dex();
+  expect((await d.say('can i select a pin point')).reply).toBe('Which area should the map show? Then press and hold on the map where you want the pin, and I’ll find the way to it.');
+  const r = await d.say('Ramapur');
+  expect(r.map).toMatchObject({ to: { name: 'Ramapur' }, ways: [] });
+  expect((await d.say('drop a pin on the map')).chips).toEqual(['Ramapur']);
 });
 
 test('files, own things and other questions go where they went', async () => {

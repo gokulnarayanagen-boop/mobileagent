@@ -1,6 +1,6 @@
 /** Distances and places: reading the question, picking the right place, and the way drawn on the map. */
 import { fit, forgetMaps, mapsLink, type MapAsk, parseMapAsk, parsePhoton, pickOne, pickPair, sayKm, sayTime, straightKm, surelyPlace } from '../src/web/distance';
-import { decodeLine, lookAt, moved, parseWay, spotOn, thinLine, tilesFor } from '../src/web/route';
+import { decodeLine, lookAt, moved, parseWay, pointAt, spotOn, thinLine, tilesFor } from '../src/web/route';
 
 beforeEach(forgetMaps);
 
@@ -44,6 +44,11 @@ test.each<[string, MapAsk]>([
   ['which district is ramapur in', at('ramapur', false)],
   ['pin code of ramapur', at('ramapur')],
   ['ramapur pincode', at('ramapur')],
+  ['can i select a pin point', { kind: 'pick' }],
+  ['drop a pin', { kind: 'pick' }],
+  ['let me pick a place on the map', { kind: 'pick' }],
+  ['how to select a point on map', { kind: 'pick' }],
+  ['set a pin on google maps', { kind: 'pick' }],
   ['where am i', { kind: 'me' }],
   ['what is my location', { kind: 'me' }],
   ['show my current location', { kind: 'me' }],
@@ -148,6 +153,11 @@ test('the map: all of the way is seen, and moving it keeps what is under the fin
   const dragged = spotOn(moved(look, 340, 200, 25, -10), 340, 200, a.lat, a.lng);
   expect(dragged.left).toBeCloseTo(before.left + 25, 3);
   expect(dragged.top).toBeCloseTo(before.top - 10, 3);
+
+  // Where the finger is held is where the pin goes.
+  const held = pointAt(look, 340, 200, before.left, before.top);
+  expect(held.lat).toBeCloseTo(a.lat, 6);
+  expect(held.lng).toBeCloseTo(a.lng, 6);
 
   const tiles = tilesFor(look, 340, 200);
   expect(tiles.length).toBeLessThan(16);

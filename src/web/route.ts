@@ -25,6 +25,8 @@ export interface MapPoint {
   area: string;
   lat: number;
   lng: number;
+  /** Put there with a finger: Google Maps gets the point itself, not its name. */
+  pin?: true;
 }
 
 /** What the map in the chat and the big map show: one place, or the way to it. */
@@ -208,6 +210,14 @@ export const spotOn = (look: Look, width: number, height: number, lat: number, l
   const w = worldSize(look.zoom);
   return { left: (across(lng) - look.x) * w + width / 2, top: (down(lat) - look.y) * w + height / 2 };
 };
+
+/** What is under this point of the screen. */
+export function pointAt(look: Look, width: number, height: number, left: number, top: number): { lat: number; lng: number } {
+  const w = worldSize(look.zoom);
+  const x = look.x + (left - width / 2) / w;
+  const y = Math.min(1, Math.max(0, look.y + (top - height / 2) / w));
+  return { lat: (Math.atan(Math.sinh(Math.PI * (1 - 2 * y))) * 180) / Math.PI, lng: (x - Math.floor(x)) * 360 - 180 };
+}
 
 export interface Tile {
   key: string;

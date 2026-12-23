@@ -759,3 +759,13 @@ export function describeToolRun(
       };
   }
 }
+
+/** Every request that leaves the phone goes in the Activity log. */
+export function logOutgoing(what: string, ok = true, error?: string): void {
+  try {
+    const entry = describeToolRun('web_search', { query: what, removed: [] }, { ok, result: null, error }, false);
+    if (entry) ActivityLog.record(entry);
+  } catch {
+    // Logging must never break an answer.
+  }
+}

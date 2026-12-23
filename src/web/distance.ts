@@ -6,7 +6,7 @@
 import { editDistance } from '../agent/AppNames';
 import { NetSecrets } from '../native/NetSecrets';
 import { asksFact, bareQuestion } from './facts';
-import { parseWay, type Way } from './route';
+import { type MapPoint, parseWay, type Way } from './route';
 import { getJson, newsRegion, officialPlaceName } from './WebSearch';
 
 export type MapAsk =
@@ -14,7 +14,9 @@ export type MapAsk =
   | { kind: 'distance'; from: string; to: string; sure: boolean; time?: true; walk?: true }
   /** `map`: a map or location was asked for; without it, "where is X" may also be for Wikipedia. */
   | { kind: 'where'; place: string; map: boolean }
-  | { kind: 'me' };
+  | { kind: 'me' }
+  /** To put a pin on the map by hand. */
+  | { kind: 'pick' };
 
 // ------------------------------------------------------------------ reading
 
@@ -97,6 +99,8 @@ const WHERE: Array<[RegExp, boolean]> = [
   [re(String.raw`^(.+?)\s+map$`), true],
 ];
 
+const PICK = re(String.raw`^(?:(?:(?:can|could|may)\s+(?:i|you)|let\s+me|i\s+(?:want|need|would\s+like)\s+to|how\s+(?:to|(?:do|can)\s+i))\s+)?(?:please\s+)?(select|pick|choose|drop|put|place|set|mark|add)\s+(?:(?:a|an|the|my|one)\s+)?(pin\s?points?|pins?|points?|place|location|spot|position)(\s+(?:on|in|from)\s+(?:(?:a|the|google)\s+)*maps?)?$`);
+
 /** Null when it isn't about places on the map. */
 export function parseMapAsk(prompt: string): MapAsk | null {
   if (prompt.length > 200 || /\n/.test(prompt)) return null;
@@ -105,6 +109,9 @@ export function parseMapAsk(prompt: string): MapAsk | null {
   const p = whole.replace(VERB, '');
   if (!p) return null;
   if (ME.test(p)) return { kind: 'me' };
+  const pick = whole.match(PICK);
+  // "Set a PIN" is about locking the phone.
+  if (pick && (pick[3] || /^pin\s?points?$/i.test(pick[2]) || (/^pins?$/i.test(pick[2]) && /^(?:drop|put|place)$/i.test(pick[1])))) return { kind: 'pick' };
 
   const q = p.replace(TAIL, '');
   let m = q.match(BETWEEN);
@@ -261,6 +268,11 @@ function typeOff(key: string, value: string, asked: string): number {
 
 const tidyArea = (s: string) => s.replace(/\s+(?:mandal|taluka?|tehsil|sub-?district)$/i, '').trim();
 
+/** Names only the city's offices use. */
+const OFFICE = /\bward\b|municipal|corporation|\bzone\b/i;
+/** Still "near" a point on the map. */
+const NEAR_KM = 0.5;
+
 /** "Ramapur, Hyderabad, Telangana": from small to big, without repeating, wards and offices. */
 function areaOf(raw: Raw, home: string, big = false): string {
   const out: string[] = [];
@@ -269,7 +281,7 @@ function areaOf(raw: Raw, home: string, big = false): string {
   // For a city its state is enough.
   for (const part of [...(big ? [] : [...raw.parts, raw.city ?? raw.county]), raw.state, abroad ? raw.countryName : undefined]) {
     const t = tidyArea(part ?? '');
-    if (!t || /\bward\b|municipal|corporation|\bzone\b|\d{3}/i.test(t) || t.toLowerCase() === name || out.some(o => o.toLowerCase() === t.toLowerCase())) continue;
+    if (!t || OFFICE.test(t) || /\d{3}/.test(t) || t.toLowerCase() === name || out.some(o => o.toLowerCase() === t.toLowerCase())) continue;
     out.push(t);
   }
   // The smallest two and the biggest say enough.
@@ -357,9 +369,14 @@ const found = new Map<string, Spot[]>();
 /** Where the last answers were, so that "Hitech City" after "Ramapur" is the one near it. Only used here. */
 let lately: Array<{ lat: number; lng: number }> = [];
 
+let lastName = '';
+/** The last place shown, to offer it again. */
+export const lastPlace = (): string => lastName;
+
 export const forgetMaps = (): void => {
   found.clear();
   lately = [];
+  lastName = '';
 };
 
 /** From the SIM; a tablet without one still has its time zone, which says more than the language. */
@@ -437,8 +454,9 @@ export function pickOne(spots: Spot[], near: Array<{ lat: number; lng: number }>
   return namesakes(spots).sort((a, b) => score(a) - score(b))[0] ?? null;
 }
 
-export const remember = (...spots: Array<{ lat: number; lng: number }>): void => {
+export const remember = (...spots: Array<{ name: string; lat: number; lng: number }>): void => {
   lately = [...spots, ...lately].slice(0, 4);
+  lastName = spots[spots.length - 1]?.name ?? lastName;
 };
 
 /** "Ramapur, Hyderabad, Telangana 500001", in full, and its district; the short form when that can't be had. */
@@ -463,9 +481,11 @@ const ROADS = {
   foot: ['https://routing.openstreetmap.de/routed-foot/route/v1/foot/'],
 };
 
+type Place = Pick<MapPoint, 'name' | 'lat' | 'lng'>;
+
 /** By road or on foot, with its turns; null when there is no way, or it can't be had. */
-export async function wayBetween(a: Spot, b: Spot, how: 'car' | 'foot'): Promise<Way | null> {
-  const at = (s: Spot) => `${s.lng.toFixed(5)},${s.lat.toFixed(5)}`;
+export async function wayBetween(a: Place, b: Place, how: 'car' | 'foot'): Promise<Way | null> {
+  const at = (s: Place) => `${s.lng.toFixed(5)},${s.lat.toFixed(5)}`;
   for (const host of ROADS[how]) {
     try {
       const json = (await within(getJson(`${host}${at(a)};${at(b)}?overview=false&steps=true&geometries=polyline`), how === 'car' ? PATIENCE_MS + 1000 : PATIENCE_MS * 2)) as Json;
@@ -478,6 +498,49 @@ export async function wayBetween(a: Spot, b: Spot, how: 'car' | 'foot'): Promise
   }
   return null;
 }
+
+/** All of one lookup: the first service, and the other when that one is slow. */
+export const WAIT_MS = 10_000;
+
+/** By car, and on foot when it is near enough to walk. Empty when there is no way. */
+export async function waysBetween(a: Place, b: Place, walk = false): Promise<Way[]> {
+  const straight = straightKm(a, b);
+  const ways = await Promise.all([
+    within(wayBetween(a, b, 'car'), WAIT_MS).catch(() => null),
+    straight < 12 || (walk && straight < 100) ? within(wayBetween(a, b, 'foot'), WAIT_MS).catch(() => null) : null,
+  ]);
+  return ways.filter((w): w is Way => !!w);
+}
+
+/** The street or area a pin is in. Only that point is sent. Null when the map has no name for it. */
+export async function placeAt(lat: number, lng: number): Promise<{ name: string; area: string } | null> {
+  const home = await homeCountry();
+  const at = `lat=${lat.toFixed(5)}&lon=${lng.toFixed(5)}`;
+  // 17: streets, not the nearest shop.
+  const json = (await within(getJson(`${NOMINATIM}/reverse?format=jsonv2&addressdetails=1&accept-language=en&zoom=17&${at}`), 6000)) as Json;
+  if (!json || json.error || !json.address) return null;
+  const a: Json = json.address;
+  const raw = parseNominatim([json])[0];
+  const first = (names: unknown[]) => names.find((n): n is string => typeof n === 'string' && /\p{L}{2}/u.test(n) && !OFFICE.test(n));
+  let name = first([json.name, a.road, a.neighbourhood, a.suburb, a.village]);
+  if (!name) {
+    // A lane without a name: the nearest street or colony that has one.
+    const near = await within(getJson(`https://photon.komoot.io/reverse?lang=en&limit=5&radius=1&layer=street&layer=locality&${at}`), PATIENCE_MS)
+      .then(parsePhoton)
+      .catch(() => []);
+    const close = near.filter(n => first([n.name]) && straightKm({ lat, lng }, n) < NEAR_KM);
+    name = close.length ? `Near ${close[0].name}` : first([a.town, a.city, a.county, a.state]);
+  }
+  if (!name) return null;
+  // Some roads are only called "Number 4A" there.
+  if (/^(?:no\.?|number)\s*\d/i.test(name)) name = `Road ${name}`;
+  const code = String(a.postcode ?? '');
+  const area = areaOf({ ...raw, name }, home);
+  return { name, area: area && raw.country === home && /^\d{5,6}$/.test(code) ? `${area} ${code}` : area };
+}
+
+/** For Google Maps: the name with where it is, so that it finds the same one; a pin as the point it is. */
+export const forMaps = (p: MapPoint): string => (p.pin ? `${p.lat.toFixed(6)},${p.lng.toFixed(6)}` : [p.name, p.area].filter(Boolean).join(', '));
 
 // ------------------------------------------------------------------ words
 

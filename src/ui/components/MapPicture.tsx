@@ -9,6 +9,8 @@ const BLUE = '#1F6FEB';
 const EDGE = '#0B3F96';
 const GREY = '#7C8E8B';
 const PIN = '#D9381E';
+const MINE = '#6D3FC0';
+const drop = (left: number, top: number) => `M${left} ${top} c-3 -9 -11 -13 -11 -22 a11 11 0 1 1 22 0 c0 9 -8 13 -11 22 z`;
 
 const MapTile = memo(({ url, left, top, size }: { url: string; left: number; top: number; size: number }) => (
   // A hair bigger, or thin lines show between them.
@@ -26,10 +28,12 @@ interface MapPictureProps {
   to: MapPoint;
   /** A turn to point at. */
   at?: { lat: number; lng: number } | null;
+  /** Put there with a finger. */
+  pin?: { lat: number; lng: number } | null;
 }
 
 /** The map with the way drawn on it. Works out nothing about the user: it only shows the places asked for. */
-export const MapPicture: React.FC<MapPictureProps> = ({ look, width, height, ways, how, from, to, at }) => {
+export const MapPicture: React.FC<MapPictureProps> = ({ look, width, height, ways, how, from, to, at, pin }) => {
   if (width < 1 || height < 1) return null;
   const main = ways.find(w => w.how === how) ?? ways[0];
   const others = ways.filter(w => w !== main);
@@ -37,8 +41,10 @@ export const MapPicture: React.FC<MapPictureProps> = ({ look, width, height, way
   const end = spot(to);
   const start = from ? spot(from) : null;
   const turn = at ? spot(at) : null;
+  const mine = pin ? spot(pin) : null;
   return (
-    <View style={[styles.map, { width, height }]}>
+    // Touches go to what is around it: their place is told from the corner of the map, not of a tile.
+    <View style={[styles.map, { width, height }]} pointerEvents="none">
       {/* A rough one first, so that there is something while the sharp one loads. */}
       {tilesFor(look, width, height, -2).map(t => <MapTile key={`far ${t.key}`} url={t.url} left={t.left} top={t.top} size={t.size} />)}
       {tilesFor(look, width, height).map(t => <MapTile key={t.key} url={t.url} left={t.left} top={t.top} size={t.size} />)}
@@ -55,12 +61,18 @@ export const MapPicture: React.FC<MapPictureProps> = ({ look, width, height, way
         {start ? <Circle cx={start.left} cy={start.top} r={7} fill="#FFFFFF" stroke="#10201E" strokeWidth={4} /> : null}
         {turn ? <Circle cx={turn.left} cy={turn.top} r={9} fill="#FFFFFF" stroke={BLUE} strokeWidth={5} /> : null}
         <Path
-          d={`M${end.left} ${end.top} c-3 -9 -11 -13 -11 -22 a11 11 0 1 1 22 0 c0 9 -8 13 -11 22 z`}
+          d={drop(end.left, end.top)}
           fill={PIN}
           stroke="#FFFFFF"
           strokeWidth={1.5}
         />
         <Circle cx={end.left} cy={end.top - 22} r={4} fill="#FFFFFF" />
+        {mine ? (
+          <>
+            <Path d={drop(mine.left, mine.top)} fill={MINE} stroke="#FFFFFF" strokeWidth={1.5} />
+            <Circle cx={mine.left} cy={mine.top - 22} r={4} fill="#FFFFFF" />
+          </>
+        ) : null}
       </Svg>
       <View style={styles.credit} pointerEvents="none">
         <Text style={styles.creditText}>© OpenStreetMap</Text>

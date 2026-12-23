@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { StyleSheet, TouchableOpacity, View } from 'react-native';
 import { ListOrdered, Map as MapIcon, Navigation } from 'lucide-react-native';
-import { mapsLink } from '../../web/distance';
-import { lookAt, type MapPoint, type MapView, type Way } from '../../web/route';
+import { forMaps, mapsLink } from '../../web/distance';
+import { lookAt, pointAt, type MapPoint, type MapView, type Way } from '../../web/route';
 import { card as colors, radii, spacing } from '../theme';
 import { Text } from '../Text';
 import { ActionButton } from './ActionButton';
@@ -33,11 +33,12 @@ export const RouteMap: React.FC<{ view: MapView }> = ({ view }) => {
     <View style={styles.box}>
       <TouchableOpacity
         accessibilityRole="imagebutton"
-        accessibilityLabel={`Map of ${view.from ? `the way from ${view.from.name} to ` : ''}${view.to.name}. Show it big`}
+        accessibilityLabel={`Map of ${view.from ? `the way from ${view.from.name} to ` : ''}${view.to.name}. Show it big. Press and hold to drop a pin`}
         activeOpacity={0.9}
         style={[styles.map, { height }]}
         onLayout={e => setWidth(Math.round(e.nativeEvent.layout.width))}
-        onPress={big}>
+        onPress={big}
+        onLongPress={e => look && showMap(view, how, pointAt(look, width, height, e.nativeEvent.locationX, e.nativeEvent.locationY))}>
         {look ? <MapPicture look={look} width={width} height={height} ways={view.ways} how={how} from={view.from} to={view.to} /> : null}
       </TouchableOpacity>
       {view.ways.length ? <WayPills ways={view.ways} how={how} onPick={setHow} /> : null}
@@ -50,10 +51,10 @@ export const RouteMap: React.FC<{ view: MapView }> = ({ view }) => {
         {way?.turns.length ? (
           <ActionButton onCard compact variant="secondary" style={styles.flex} label="Turns" accessibilityLabel="Show the turns on the map" icon={<ListOrdered size={16} color={colors.accentBright} />} onPress={big} />
         ) : !goes ? (
-          <ActionButton onCard compact variant="secondary" style={styles.flex} label="Take me there" icon={<Navigation size={16} color={colors.accentBright} />} onPress={() => openMaps(mapsLink([view.to.name, view.to.area].filter(Boolean).join(', '), null))} />
+          <ActionButton onCard compact variant="secondary" style={styles.flex} label="Take me there" icon={<Navigation size={16} color={colors.accentBright} />} onPress={() => openMaps(mapsLink(forMaps(view.to), null))} />
         ) : null}
       </View>
-      <Text style={styles.note}>{view.ways.length ? 'Start opens Google Maps, with live traffic and voice. Not the right place? Add the city’s name.' : 'Not the right place? Add the city’s name.'}</Text>
+      <Text style={styles.note}>{`${view.ways.length ? 'Start opens Google Maps, with live traffic and voice. ' : ''}Press and hold the map to drop a pin. Not the right place? Add the city’s name.`}</Text>
     </View>
   );
 };

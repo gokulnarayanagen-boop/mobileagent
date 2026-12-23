@@ -5,7 +5,7 @@ import { loadJson, saveJson } from '../day/keep';
 import { placeName, PlacesStore } from '../day/places';
 import { PlacesNative } from '../native/Places';
 import {
-  findSpots, fullArea, homeCountry, isAnyPlace, isOwnPlace, isSomeonesPlace, mapsLink, pickOne, pickPair, remember, sayKm, sayTime, straightKm, surelyPlace, wayBetween, within,
+  findSpots, forMaps, fullArea, homeCountry, isAnyPlace, isOwnPlace, isSomeonesPlace, lastPlace, mapsLink, pickOne, pickPair, remember, sayKm, sayTime, straightKm, surelyPlace, WAIT_MS, waysBetween, within,
   type MapAsk, type Spot,
 } from './distance';
 import type { MapPoint, MapView, Way } from './route';
@@ -25,9 +25,6 @@ export interface MapDeps {
   step?: (what: string) => (ok: boolean, summary: string) => void;
 }
 
-/** All of one lookup: the first service, and the other when that one is slow. */
-const WAIT_MS = 10_000;
-
 // ------------------------------------------------------------------ cards
 
 const surface = (surfaceId: string, components: A2UIComponentNode[]): A2UIMessage[] => [
@@ -37,8 +34,6 @@ const surface = (surfaceId: string, components: A2UIComponentNode[]): A2UIMessag
 ];
 
 const point = (s: Spot, area = s.area): MapPoint => ({ name: s.name, area, lat: s.lat, lng: s.lng });
-/** For Google Maps: the name with where it is, so that it finds the same one. */
-const full = (p: { name: string; area: string }) => [p.name, p.area].filter(Boolean).join(', ');
 
 export const buildMapSurface = (surfaceId: string, view: MapView, allow?: string): A2UIMessage[] =>
   surface(surfaceId, [
@@ -130,11 +125,16 @@ async function lookUp(names: string[], kit: RouteKit, deps: MapDeps, sure: boole
     if (kit.cancelled()) return 'gone';
   }
   const missing = names.filter((_, i) => !out[i].length);
-  done?.(!missing.length, missing.length ? `${missing.join(' and ')} not found` : out.map(s => full(s[0])).join(' → '));
+  done?.(!missing.length, missing.length ? `${missing.join(' and ')} not found` : out.map(s => forMaps(s[0])).join(' → '));
   if (!missing.length) return out;
   if (!sure) return null;
-  kit.say(`I couldn’t find ${missing.map(n => `**${n}**`).join(' and ')} on the map. Check the spelling, or add the city: “${missing[0]}, Hyderabad”. Google Maps may know it.`);
-  kit.card(id => buildLinkSurface(id, link));
+  // The other end is known: the map around it, to show this one with a finger.
+  const other = pickOne(out.find(s => s.length) ?? []);
+  kit.say(
+    `I couldn’t find ${missing.map(n => `**${n}**`).join(' and ')} on the map. Check the spelling, or add the city: “${missing[0]}, Hyderabad”. ${other ? `If you know where it is, press and hold there on this map and I’ll find the way. ` : ''}Google Maps may know it.`,
+  );
+  if (other) remember(other);
+  kit.card(id => (other ? buildMapSurface(id, { to: point(other), ways: [], link }) : buildLinkSurface(id, link)));
   return 'gone';
 }
 
@@ -215,7 +215,7 @@ async function answerDistance(ask: Extract<MapAsk, { kind: 'distance' }>, kit: R
     if (spot) remember(spot);
     const [a, b] = own.map((o, i) => (o === null ? spot : mine[i]));
     const label = (i: number) => (own[i] === null ? spot!.name : own[i] === 'here' ? 'where you are' : your((own[i] as { name: string }).name));
-    const view: MapView | null = spot ? { to: point(spot), ways: [], link: mapsLink(full(spot), null, how) } : null;
+    const view: MapView | null = spot ? { to: point(spot), ways: [], link: mapsLink(forMaps(spot), null, how) } : null;
     if (!a || !b) {
       // Without its location only the place itself can be shown.
       const may = await PlacesNative.status().catch(() => null);
@@ -239,18 +239,13 @@ async function answerDistance(ask: Extract<MapAsk, { kind: 'distance' }>, kit: R
   remember(a, b);
   const straight = straightKm(a, b);
   const done = deps.step?.(`the way from ${a.name} to ${b.name}`);
-  const ways = (
-    await Promise.all([
-      within(wayBetween(a, b, 'car'), WAIT_MS).catch(() => null),
-      straight < 12 || (ask.walk && straight < 100) ? within(wayBetween(a, b, 'foot'), WAIT_MS).catch(() => null) : null,
-    ])
-  ).filter((w): w is Way => !!w);
+  const ways = await waysBetween(a, b, ask.walk);
   deps.log(`Road route (OSRM): ${a.name} to ${b.name}`, ways.length > 0, ways.length ? undefined : 'no way by road');
   done?.(ways.length > 0, ways.map(w => `${w.how === 'car' ? 'by car' : 'on foot'} ${sayKm(w.km)}`).join(', ') || 'no way by road');
   if (kit.cancelled()) return true;
   if (ask.walk) ways.reverse();
   kit.say(describeWays(a.name, b.name, straight, ways, ask, a.country !== b.country));
-  kit.card(id => buildMapSurface(id, { from: point(a), to: point(b), ways, link: mapsLink(full(b), full(a), how) }));
+  kit.card(id => buildMapSurface(id, { from: point(a), to: point(b), ways, link: mapsLink(forMaps(b), forMaps(a), how) }));
   return true;
 }
 
@@ -295,7 +290,7 @@ async function answerWhere(ask: Extract<MapAsk, { kind: 'where' }>, kit: RouteKi
   const at = point(spot, area);
   const close = PlacesStore.places().map(p => ({ name: p.name, km: straightKm(p, spot) })).sort((x, y) => x.km - y.km)[0];
   kit.say(`**${spot.name}** is ${an(spot.what)}${area ? ` in ${area}` : ''}.${district && /\bdistrict\b/i.test(deps.prompt) ? ` Its district is **${district}**.` : ''}${close && close.km < 60 ? ` It’s about ${sayKm(close.km)} from ${your(close.name)} in a straight line.` : ''}`);
-  kit.card(id => buildMapSurface(id, { to: at, ways: [], link: mapsLink(full(at)) }));
+  kit.card(id => buildMapSurface(id, { to: at, ways: [], link: mapsLink(forMaps(at)) }));
   return true;
 }
 
@@ -310,9 +305,20 @@ async function answerMe(kit: RouteKit, deps: MapDeps): Promise<boolean> {
   return true;
 }
 
+/** "Drop a pin": on the map of an area they name. */
+function answerPick(kit: RouteKit): boolean {
+  const last = lastPlace();
+  kit.ask('Which area should the map show? Then press and hold on the map where you want the pin, and I’ll find the way to it.', last ? [last] : [], a => {
+    const area = a.trim().replace(/[.!?\s]+$/, '').replace(/^(?:show|open|in|near|around)\s+/i, '').replace(/\s+(?:on|in)\s+(?:the\s+)?map$/i, '');
+    return area.length > 1 && area.split(/\s+/).length <= 6 ? `show ${area} on the map` : null;
+  });
+  return true;
+}
+
 /** False when it is better answered another way. `ok`: the user already said yes to looking it up. */
 export async function answerMap(ask: MapAsk, kit: RouteKit, deps: MapDeps, ok = false): Promise<boolean> {
   await PlacesStore.load();
   if (ask.kind === 'me') return answerMe(kit, deps);
+  if (ask.kind === 'pick') return answerPick(kit);
   return ask.kind === 'where' ? answerWhere(ask, kit, deps, ok) : answerDistance(ask, kit, deps, ok);
 }

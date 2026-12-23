@@ -1,11 +1,14 @@
 /** The map in an answer and the big one, tapped through as a person would. */
 import React from 'react';
-import { Linking } from 'react-native';
+import { Linking, View } from 'react-native';
 import TestRenderer, { act } from 'react-test-renderer';
 import { DeviceAgent } from '../src/native/DeviceAgent';
+import { MapPicture } from '../src/ui/components/MapPicture';
 import { MapScreen } from '../src/ui/components/MapScreen';
 import { openMaps } from '../src/ui/components/mapParts';
 import { RouteMap } from '../src/ui/components/RouteMap';
+import { ActivityLog } from '../src/activity/ActivityLog';
+import { NetSecrets } from '../src/native/NetSecrets';
 import { mapsLink } from '../src/web/distance';
 import type { MapView, Way } from '../src/web/route';
 
@@ -92,6 +95,98 @@ test('one place: no turns; to Google Maps, or the way there', async () => {
   await tap(/^Take me there$/);
   expect(opened[0]).toContain('/maps/search/');
   expect(opened[1]).toMatch(/\/maps\/dir\/\?api=1&destination=Ramapur/);
+});
+
+describe('a pin', () => {
+  let asked: string[];
+  let roads = true;
+  let found: Record<string, unknown>;
+  let near: unknown[];
+  beforeEach(() => {
+    asked = [];
+    roads = true;
+    found = { name: 'Market Lane', address: { road: 'Market Lane', suburb: 'Ramapur', city: 'Hyderabad', state: 'Telangana', postcode: '500001', country_code: 'in' } };
+    near = [];
+    jest.spyOn(ActivityLog, 'record').mockImplementation(() => undefined as never);
+    jest.spyOn(NetSecrets, 'getCountry').mockResolvedValue('IN');
+    jest.spyOn(NetSecrets, 'httpGet').mockImplementation(async url => {
+      asked.push(url);
+      const body = url.includes('photon') ? { features: near } : url.includes('/reverse') ? { osm_type: 'way', osm_id: 5, ...found } : roads ? { code: 'Ok', routes: [{ distance: 800, duration: 120, legs: [{ steps: [{ name: 'Market Lane', distance: 800, geometry: '_p~iF~ps|U_ulLnnqC_mqNvxq`@', maneuver: { type: 'depart', location: [78.46, 17.39] } }] }] }] } : { code: 'NoRoute' };
+      return { status: 200, url, body: JSON.stringify(body) };
+    });
+  });
+  const hold = async (online = true) => {
+    await draw(<><RouteMap view={VIEW} /><MapScreen online={online} /></>);
+    await act(async () => r.root.findAll(x => typeof x.props?.onLayout === 'function')[0].props.onLayout({ nativeEvent: { layout: { width: 320, height: 200 } } }));
+    await act(async () => r.root.findAll(x => typeof x.props?.onLongPress === 'function')[0].props.onLongPress({ nativeEvent: { locationX: 160, locationY: 100 } }));
+  };
+
+  test('held on the map: its name, how far, and the way to it, drawn', async () => {
+    const log = ActivityLog.record as jest.Mock;
+    await hold();
+    // Else the finger's place would be told from the corner of a tile.
+    for (const pic of r.root.findAllByType(MapPicture)) expect(pic.findAllByType(View)[0].props.pointerEvents).toBe('none');
+    for (const t of ['Market Lane', 'Ramapur, Hyderabad, Telangana 500001', 'from Sitapuram Basti', 'in a straight line']) expect(words()).toContain(t);
+    // Only the point itself was asked about.
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/nominatim.*\/reverse\?.*lat=17\.39\d+&lon=78\.46\d+$/);
+    await tap(/^From Sitapuram Basti to this pin$/);
+    expect(words()).toContain('Sitapuram Basti to Market Lane');
+    expect(find(/^By car, 2 minutes/)).toBeTruthy();
+    expect(log.mock.calls.map(c => c[0].detail).join()).toMatch(/a point you picked.*Sitapuram Basti to Market Lane/);
+    // Google Maps gets the point itself: a street is long.
+    await act(async () => r.root.findAll(x => typeof x.props?.onPress === 'function' && /^Start in Google Maps$/.test(x.props.label ?? '')).slice(-1)[0].props.onPress());
+    expect(decodeURIComponent(opened[0])).toMatch(/origin=Sitapuram Basti, Ramapur, Telangana&destination=17\.\d{6},78\.\d{6}&travelmode=driving/);
+  });
+
+  test('a lane without a name: never the ward, but the nearest street that has one', async () => {
+    found = { name: '', address: { suburb: 'Ward 12 Ramapur', city_district: 'Greater Hyderabad Municipal Corporation Central Zone', city: 'Hyderabad', state: 'Telangana', postcode: '500001', country_code: 'in' } };
+    const street = (name: string, lat: number) => ({ properties: { name, osm_key: 'highway', osm_value: 'tertiary' }, geometry: { coordinates: [(from.lng + to.lng) / 2, lat] } });
+    near = [street('Ward 12', (from.lat + to.lat) / 2), street('Station Road', (from.lat + to.lat) / 2 + 0.001)];
+    await hold();
+    expect(asked.map(u => new URL(u).host)).toEqual(['nominatim.openstreetmap.org', 'photon.komoot.io']);
+    expect(words()).toContain('Near Station Road');
+    expect(words()).toContain('Hyderabad, Telangana 500001');
+    expect(words()).not.toContain('Ward');
+    await tap(/^From Sitapuram Basti to this pin$/);
+    expect(words()).toContain('Sitapuram Basti to near Station Road');
+  });
+
+  test('a road that is only a number says that it is a road', async () => {
+    found = { name: 'Number 4A', address: { road: 'Number 4A', city: 'Hyderabad', state: 'Telangana', country_code: 'in' } };
+    await hold();
+    expect(words()).toContain('"Road Number 4A"');
+  });
+
+  test('nothing with a name close by: the city', async () => {
+    found = { name: 'Ward 12 Ramapur', address: { suburb: 'Ward 12 Ramapur', city: 'Hyderabad', state: 'Telangana', country_code: 'in' } };
+    near = [{ properties: { name: 'Far Road' }, geometry: { coordinates: [VIEW.to.lng, VIEW.to.lat + 0.5] } }];
+    await hold();
+    expect(words()).toContain('Hyderabad');
+    expect(words()).not.toMatch(/Ward|Far Road/);
+  });
+
+  test('from the pin; no way there; and Back takes the pin away before it closes the map', async () => {
+    await hold();
+    roads = false;
+    await tap(/^From this pin to Ramapur$/);
+    expect(words()).toContain('I couldn’t find the way');
+    const back = () => act(async () => r.root.findAll(x => typeof x.props?.onRequestClose === 'function')[0].props.onRequestClose());
+    await back();
+    expect(words()).not.toContain('this pin');
+    expect(words()).toContain('Start car');
+    await back();
+    expect(words()).not.toContain('Start car');
+  });
+
+  test('web search off: nothing is asked, only how far it is', async () => {
+    await hold(false);
+    expect(asked).toEqual([]);
+    expect(words()).toContain('Web search is turned off');
+    expect(find(/to this pin$/)).toBeUndefined();
+    await tap(/^Take me to this pin/);
+    expect(opened[0]).not.toContain('origin');
+  });
 });
 
 test('without the Maps app: the browser; and only Google Maps links', async () => {

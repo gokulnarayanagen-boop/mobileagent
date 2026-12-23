@@ -1939,7 +1939,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         )}
       </View>
 
-      <MapScreen />
+      <MapScreen online={webAllowed} />
       <PhotoViewer onAsk={(path, name, stays) => askAboutFileRef.current(path, name, stays)} />
 
       <VoiceOverlay
