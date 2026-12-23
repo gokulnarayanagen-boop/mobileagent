@@ -6,6 +6,7 @@ import {
 } from 'react-native';
 import { ArrowLeft, Calendar, ChevronRight, IndianRupee, MessageCircle, Sun, User, X, type LucideIcon } from 'lucide-react-native';
 import type { Piece } from '../../day/headline';
+import { tallLine } from '../tall';
 import { day, face, GUTTER, ink, PAGE, tintOf, type Face } from './look';
 
 interface TxtProps extends TextProps {
@@ -17,13 +18,10 @@ interface TxtProps extends TextProps {
   style?: StyleProp<TextStyle>;
 }
 
-export const Txt: React.FC<TxtProps> = ({ w = 'regular', s = 16, l, c = day.text, style, ...rest }) => (
-  <Text
-    maxFontSizeMultiplier={1.25}
-    {...rest}
-    style={[{ fontFamily: face[w], fontSize: s, lineHeight: l ?? Math.round(s * 1.3), color: c, includeFontPadding: false }, style]}
-  />
-);
+export const Txt: React.FC<TxtProps> = ({ w = 'regular', s = 16, l, c = day.text, style, ...rest }) => {
+  const own: TextStyle = { fontFamily: face[w], fontSize: s, lineHeight: l ?? Math.round(s * 1.3), color: c, includeFontPadding: false };
+  return <Text maxFontSizeMultiplier={1.25} {...rest} style={[own, style, tallLine(own, rest.children)]} />;
+};
 
 /** True for what lies under another page. */
 export const Covered = React.createContext(false);

@@ -1,8 +1,9 @@
 /** Under a message in Telugu, say, when Telugu isn't on the phone yet: one tap gets it. */
 import React from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, TouchableOpacity, View } from 'react-native';
 import { langOf } from '../../language/script';
 import { DOWNLOAD_MB, Languages, useLanguages } from '../../language/translate';
+import { Text } from '../Text';
 import { colors } from '../theme';
 
 interface Props {

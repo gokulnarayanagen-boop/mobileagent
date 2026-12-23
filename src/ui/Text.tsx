@@ -2,6 +2,7 @@
 import React, { createContext, useContext } from 'react';
 import { StyleSheet, Text as PlainText, TextInput as PlainInput, type TextInputProps, type TextProps, type TextStyle } from 'react-native';
 import { face } from './day/look';
+import { flat, tallLine } from './tall';
 
 /** Words inside a sentence keep its face, unless they ask for a weight of their own. */
 const Inside = createContext(false);
@@ -19,9 +20,11 @@ const faceFor = (style: TextProps['style'], inside: boolean): TextStyle | null =
 };
 
 export const Text: React.FC<TextProps & { ref?: React.Ref<React.ComponentRef<typeof PlainText>> }> = ({ style, children, ...rest }) => {
-  const own = faceFor(style, useContext(Inside));
+  const inside = useContext(Inside);
+  const own = faceFor(style, inside);
+  const tall = inside ? null : tallLine(flat(style), children);
   return (
-    <PlainText {...rest} style={own ? [style, own] : style}>
+    <PlainText {...rest} style={own || tall ? [style, own, tall] : style}>
       <Inside.Provider value>{children}</Inside.Provider>
     </PlainText>
   );

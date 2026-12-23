@@ -3,7 +3,7 @@
  * swipe on the picture happens there. The pictures are kept nowhere.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, type GestureResponderEvent, Image, Modal, StyleSheet, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, AppState, type GestureResponderEvent, Image, Modal, StatusBar, StyleSheet, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChevronLeft, Circle, CornerDownLeft, Keyboard as KeyboardIcon, type LucideIcon, Square, Volume1, Volume2, X } from 'lucide-react-native';
 import { DexMesh, type LinkedDevice, type MeshShot, type MeshTouch } from '../../mesh/DexMesh';
@@ -162,21 +162,24 @@ export const RemoteScreen: React.FC<{ device: LinkedDevice; onClose: () => void 
 
   return (
     <Modal visible transparent={false} animationType="fade" statusBarTranslucent navigationBarTranslucent onRequestClose={backInModal(onClose)}>
-      <KeyboardPad style={[styles.screen, { paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
+      <StatusBar barStyle="light-content" />
+      <KeyboardPad style={[styles.screen, { paddingTop: wide ? 4 : insets.top, paddingBottom: wide ? 4 : insets.bottom, paddingLeft: insets.left, paddingRight: insets.right }]}>
         <View style={[styles.fill, wide && styles.across]}>
           <View style={styles.fill}>
-            <View style={styles.top}>
-              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close" style={styles.round} onPress={onClose}>
-                <X size={22} color="#FFFFFF" />
-              </TouchableOpacity>
-              <Text style={styles.title} numberOfLines={1}>{name}</Text>
-              {live ? (
-                <View style={styles.live}>
-                  <View style={styles.dot} />
-                  <Text style={styles.liveText}>Live</Text>
-                </View>
-              ) : null}
-            </View>
+            {wide ? null : (
+              <View style={styles.top}>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close" style={styles.round} onPress={onClose}>
+                  <X size={22} color="#FFFFFF" />
+                </TouchableOpacity>
+                <Text style={styles.title} numberOfLines={1}>{name}</Text>
+                {live ? (
+                  <View style={styles.live}>
+                    <View style={styles.dot} />
+                    <Text style={styles.liveText}>Live</Text>
+                  </View>
+                ) : null}
+              </View>
+            )}
             <View
               style={styles.stage}
               accessible
@@ -226,9 +229,36 @@ export const RemoteScreen: React.FC<{ device: LinkedDevice; onClose: () => void 
               ) : null}
               {mark ? <View style={[styles.mark, styles.pointless, { left: mark.x - 22, top: mark.y - 22 }]} /> : null}
             </View>
+            {typing ? (
+              <View style={styles.typing}>
+                <TextInput
+                  style={styles.input}
+                  value={words}
+                  onChangeText={setWords}
+                  autoFocus
+                  placeholder="Words for the box you tapped there"
+                  placeholderTextColor="#9AA7A3"
+                  returnKeyType="send"
+                  submitBehavior="submit"
+                  onSubmitEditing={put}
+                  accessibilityLabel={`Type on ${name}`}
+                />
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Put the words on ${name}`} disabled={!words} style={[styles.put, !words && styles.off]} onPress={put}>
+                  <Text style={styles.label}>Put</Text>
+                </TouchableOpacity>
+                <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Press Enter on ${name}`} style={styles.put} onPress={() => send({ key: 'enter' })}>
+                  <CornerDownLeft size={20} color="#FFFFFF" />
+                </TouchableOpacity>
+              </View>
+            ) : null}
             {hint || (live && sideways) ? <Text style={styles.hint} accessibilityLiveRegion="polite">{hint || 'Turn your phone sideways for a bigger picture.'}</Text> : null}
           </View>
-          <View style={[styles.buttons, wide && styles.column]}>
+          <View style={[styles.buttons, wide && styles.column, wide && { paddingTop: insets.top }]}>
+            {wide ? (
+              <TouchableOpacity accessibilityRole="button" accessibilityLabel="Close" style={styles.button} onPress={onClose}>
+                <X size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            ) : null}
             {buttons.map(b => (
               <TouchableOpacity key={b.label} accessibilityRole="button" accessibilityLabel={`${b.label} on ${name}`} accessibilityState={{ disabled: !live, selected: b.on }} disabled={!live} activeOpacity={0.7} style={[styles.button, b.on && styles.buttonOn, !live && styles.off]} onPress={b.press}>
                 <b.icon size={21} color="#FFFFFF" />
@@ -237,28 +267,6 @@ export const RemoteScreen: React.FC<{ device: LinkedDevice; onClose: () => void 
             ))}
           </View>
         </View>
-        {typing ? (
-          <View style={styles.typing}>
-            <TextInput
-              style={styles.input}
-              value={words}
-              onChangeText={setWords}
-              autoFocus
-              placeholder="Words for the box you tapped there"
-              placeholderTextColor="#9AA7A3"
-              returnKeyType="send"
-              submitBehavior="submit"
-              onSubmitEditing={put}
-              accessibilityLabel={`Type on ${name}`}
-            />
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Put the words on ${name}`} disabled={!words} style={[styles.put, !words && styles.off]} onPress={put}>
-              <Text style={styles.label}>Put</Text>
-            </TouchableOpacity>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Press Enter on ${name}`} style={styles.put} onPress={() => send({ key: 'enter' })}>
-              <CornerDownLeft size={20} color="#FFFFFF" />
-            </TouchableOpacity>
-          </View>
-        ) : null}
       </KeyboardPad>
     </Modal>
   );
@@ -284,13 +292,13 @@ const styles = StyleSheet.create({
   againText: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
   mark: { position: 'absolute', zIndex: 4, width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(255,255,255,0.28)', borderWidth: 2, borderColor: 'rgba(255,255,255,0.8)' },
   hint: { color: '#C9D3D0', fontSize: 14, lineHeight: 19, textAlign: 'center', paddingHorizontal: 20, paddingVertical: 8 },
-  buttons: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 8, paddingVertical: 8, gap: 4 },
-  column: { flexDirection: 'column', width: 88, justifyContent: 'center' },
-  button: { flex: 1, minHeight: 54, maxHeight: 62, alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.09)' },
+  buttons: { flexDirection: 'row', height: 74, justifyContent: 'space-between', paddingHorizontal: 8, paddingVertical: 8, gap: 4 },
+  column: { flexDirection: 'column', width: 88, justifyContent: 'center', paddingVertical: 2, height: 'auto' },
+  button: { flexGrow: 1, flexShrink: 1, flexBasis: 0, maxHeight: 62, minHeight: 44, alignItems: 'center', justifyContent: 'center', gap: 3, borderRadius: 14, backgroundColor: 'rgba(255,255,255,0.09)' },
   buttonOn: { backgroundColor: 'rgba(255,255,255,0.26)' },
   off: { opacity: 0.4 },
   label: { color: '#FFFFFF', fontSize: 12.5, fontWeight: '500' },
-  typing: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingBottom: 10 },
+  typing: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
   input: { flex: 1, height: 50, borderRadius: 14, paddingHorizontal: 14, color: '#FFFFFF', fontSize: 16, backgroundColor: 'rgba(255,255,255,0.12)' },
   put: { minWidth: 54, height: 50, borderRadius: 14, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12, backgroundColor: 'rgba(255,255,255,0.18)' },
 });

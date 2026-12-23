@@ -111,8 +111,9 @@ object MeshRemote {
             for (turn in 1..2) {
                 val wait = lastShot + gap - SystemClock.elapsedRealtime()
                 if (wait > 0) Thread.sleep(wait)
-                got = AgentAccessibilityService.grabScreen()
+                // Android counts from when it was asked, not from when the picture came.
                 lastShot = SystemClock.elapsedRealtime()
+                got = AgentAccessibilityService.grabScreen()
                 if (got.second != TOO_SOON) break
             }
             got
