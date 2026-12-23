@@ -81,6 +81,7 @@ const STEP_LABELS: Record<string, [string, string]> = {
   summarize_chat: ['Catching up on earlier messages', 'Caught up on earlier messages'],
   read_attachment: ['Reading what you attached', 'Read what you attached'],
   schedule_task: ['Scheduling the task', 'Scheduled the task'],
+  map_search: ['Looking at the map', 'Looked at the map'],
 };
 
 export function stepLabel(trace: ToolCallTrace): string {

@@ -6,6 +6,7 @@
 import { parseTaskRequest } from '../plans/ScheduledTasks';
 import { parseExpiry } from '../day/expiries';
 import { parsePlace } from '../day/places';
+import { parseMapAsk } from '../web/distance';
 import { parseLoan } from '../day/loans';
 import { parsePlanRequest } from '../plans/planRequests';
 import { parseTodoRequest } from '../plans/voiceTodos';
@@ -20,7 +21,7 @@ import { parseTapCommand } from './TapCommand';
 
 export type Understood =
   | 'memory' | 'time' | 'sum' | 'greeting' | 'todo' | 'task' | 'plan' | 'screen' | 'list' | 'search' | 'tap' | 'read' | 'reply'
-  | 'message' | 'call' | 'cannot_send' | 'otp' | 'expense' | 'device' | 'inbox' | 'timer' | 'alarm' | 'open' | 'phone';
+  | 'map' | 'message' | 'call' | 'cannot_send' | 'otp' | 'expense' | 'device' | 'inbox' | 'timer' | 'alarm' | 'open' | 'phone';
 
 /** Null when no reader knows it: a question for the model, or misheard. */
 export function understands(p: string): Understood | null {
@@ -50,7 +51,10 @@ export function understands(p: string): Understood | null {
   if (parseDeviceCommand(p)) return 'device';
   if (parseInboxOrSmsIntent(p)) return 'inbox';
   const quick = parseQuickActionIntent(p);
-  if (!quick) return null;
+  if (!quick) {
+    const map = parseMapAsk(p);
+    return map && (map.kind !== 'distance' || map.sure) && (map.kind !== 'where' || map.map) ? 'map' : null;
+  }
   if (quick.kind === 'open_app') return 'open';
   if (quick.kind === 'set_timer' || quick.kind === 'ask_timer') return 'timer';
   if (quick.kind === 'set_alarm' || quick.kind === 'ask_alarm') return 'alarm';

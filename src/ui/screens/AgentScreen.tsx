@@ -55,11 +55,14 @@ import { parseYesNo, voiceCardAction } from '../../voice/VoiceConfirm';
 import { readableReply } from '../chatPreview';
 import { MarkdownText } from '../components/MarkdownText';
 import { ModelLoadingCard } from '../components/ModelLoadingCard';
+import { MapScreen } from '../components/MapScreen';
 import { PhotoViewer } from '../components/PhotoViewer';
+import { openMaps } from '../components/mapParts';
 import { LanguageCard } from '../components/LanguageCard';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
 import { markdownToPlain, splitThinking } from '../markdown/parse';
+import { PlacesNative } from '../../native/Places';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import type {
   ActiveSheet,
@@ -900,6 +903,10 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           onOpenPage?.(String(context.page) as DayPage);
           return true;
         }
+        case 'open_map': {
+          await openMaps(String(context.url ?? ''));
+          return true;
+        }
         case 'connect_calendar': {
           await requestCalendarAccess();
           onOpenSheet?.('plans');
@@ -950,6 +957,13 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             return false;
           });
           return !on;
+        }
+        case 'map_allow': {
+          // Allowed: a turn starts, with the same question.
+          const may = await PlacesNative.allow(false).catch(() => null);
+          // Only when the phone can't tell without it: that page also turns on Google's Location Accuracy.
+          if (may?.here && !may.on && !(await PlacesNative.here().catch(() => null))) await PlacesNative.turnOn().catch(() => false);
+          return !may?.here;
         }
         case 'place_allow': {
           const { card, still } = await allowPlaces((context.ids ?? []) as string[], surfaceId);
@@ -1925,6 +1939,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         )}
       </View>
 
+      <MapScreen />
       <PhotoViewer onAsk={(path, name, stays) => askAboutFileRef.current(path, name, stays)} />
 
       <VoiceOverlay

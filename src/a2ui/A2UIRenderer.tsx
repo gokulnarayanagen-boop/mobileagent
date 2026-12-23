@@ -39,6 +39,7 @@ import { ActionButton } from '../ui/components/ActionButton';
 import { IconChip } from '../ui/components/IconChip';
 import { PhotoRow, type RowPhoto, viewOf } from '../ui/components/PhotoRow';
 import { showPhotos } from '../ui/components/PhotoViewer';
+import { RouteMap } from '../ui/components/RouteMap';
 import { Thumb } from '../ui/components/Thumb';
 import { ToggleSwitch } from '../ui/components/ToggleSwitch';
 import {
@@ -49,6 +50,7 @@ import {
   type TintName,
   typography,
 } from '../ui/theme';
+import type { MapView } from '../web/route';
 import { webPicture } from '../web/webPicture';
 import { getByPointer, resolveValue } from './engine';
 import type {
@@ -452,6 +454,12 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
       // Photos on this phone.
       case 'PhotoRow':
         return <PhotoRow photos={((node.photos ?? []) as RowPhoto[]).filter(p => typeof p?.path === 'string')} />;
+
+      // A place, or the way to it, on a map.
+      case 'RouteMap': {
+        const view = node.view as MapView | undefined;
+        return view?.to && Array.isArray(view.ways) ? <RouteMap view={view} /> : null;
+      }
 
       case 'Spacer': {
         const size = typeof node.size === 'number' ? node.size : spacing.sm;

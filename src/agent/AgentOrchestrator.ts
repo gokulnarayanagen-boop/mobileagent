@@ -195,6 +195,8 @@ import { answerExpiry, answerExpiryPhoto } from '../day/expiryChat';
 import { answerPlace } from '../day/placeChat';
 import { parsePlace, PlacesStore, placeWhen } from '../day/places';
 import { parseLoan } from '../day/loans';
+import { type MapAsk, parseMapAsk } from '../web/distance';
+import { answerMap } from '../web/mapChat';
 import { answerLoan } from '../day/loanChat';
 import { inLanguage } from '../language/inLanguage';
 import type { LangId } from '../language/script';
@@ -3009,6 +3011,41 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
   }
 
+  /** Is this in the name of someone in the contacts, or of the user? */
+  async function inSomeonesName(place: string, ctx: AgentContext): Promise<boolean> {
+    const own = new Set(personalNames(ctx.preferences).map(n => n.toLowerCase()));
+    const words = place.split(/\s+/).map(w => w.replace(/['’]s$/i, '').replace(/[^A-Za-zÀ-ɏ]/g, '')).filter(w => w.length > 2);
+    for (const w of words.slice(0, 4)) {
+      if (own.has(w.toLowerCase())) return true;
+      const hits = await device.searchContacts(w, 10).catch(() => []);
+      if (hits.some(h => looksLikePerson(h.name, w))) return true;
+    }
+    return false;
+  }
+
+  /** Distances and places, from the map. */
+  function runMapRoute(ask: MapAsk, prompt: string, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks, ok = false): Promise<boolean> {
+    return answerMap(
+      ask,
+      kitOf(callbacks, token),
+      {
+        prompt,
+        online: { ...DEFAULT_WEB_SEARCH, ...(ctx.preferences.webSearch ?? {}) }.enabled,
+        askFirst: requiresApproval('web_search', ctx.toolPolicies),
+        person: place => inSomeonesName(place, ctx),
+        log: logOutgoing,
+        step: what => {
+          const id = nextAgentId('tool');
+          const started = Date.now();
+          const args = { what };
+          callbacks.onToolTraceUpsert({ id, toolName: 'map_search', args, status: 'running' });
+          return (done, summary) => callbacks.onToolTraceUpsert({ id, toolName: 'map_search', args, status: done ? 'success' : 'error', durationMs: Date.now() - started, resultSummary: summary });
+        },
+      },
+      ok,
+    );
+  }
+
   /** "Sensex value", "Reliance share price", "dollar rate": the live price. */
   async function runQuoteRoute(
     prompt: string,
@@ -5260,6 +5297,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     const appSearch = parseAppSearch(prompt);
+    // "Distance between Sitapuram Basti and Ramapur", "Ramapur on the map", "where am I".
+    const onMap = appSearch || file ? null : parseMapAsk(prompt);
+    if (onMap && (onMap.kind !== 'where' || onMap.map) && (await runMapRoute(onMap, prompt, ctx, token, callbacks))) {
+      return;
+    }
+    if (token.cancelled) return;
     if (appSearch) {
       await runAppSearchRoute(appSearch, token, callbacks, Boolean(ctx.skipMeshForward));
       return;
@@ -5413,6 +5456,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     if (token.cancelled) return;
+    // "Where is Sitapuram Basti?": a street or an area here. The rest is for Wikipedia, below.
+    if (onMap?.kind === 'where' && !onMap.map && !past && !wantsCloud && !mayBeAboutChat(prompt, history, personalTurns(history))) {
+      if (await runMapRoute(onMap, prompt, ctx, token, callbacks)) return;
+      if (token.cancelled) return;
+    }
     // Everything above is answered at once. From here on the model matters,
     // so a message sent while it loads waits instead of getting a basic reply.
     if (!wantsCloud) {
@@ -6012,6 +6060,15 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           callbacks.onA2UIMessages([
             { updateDataModel: { surfaceId, path: '/status', value: 'Searched' } },
           ]);
+          return;
+        }
+
+        // "Look up" or "Allow location" on a map card: the same question again.
+        case 'map_look':
+        case 'map_allow': {
+          const text = String(context.text ?? '');
+          const ask = parseMapAsk(text);
+          if (!ask || !(await runMapRoute(ask, text, _ctx, token, callbacks, true))) callbacks.onTextDelta('I couldn’t find that on the map. Try it with the city’s name.');
           return;
         }
 
