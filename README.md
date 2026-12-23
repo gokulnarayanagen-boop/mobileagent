@@ -4,23 +4,26 @@
 
 <br />
 
-### A private AI assistant that lives on your Android phone
+### A private AI assistant redesigned around your day
 
-See your day at a glance, answer people, keep track of money, find the way, and run your phone — with the AI running **on the phone itself**.  
-Your messages, contacts, and voice never leave your device.
+See what matters today, answer people with a safety window, track real spending, find the way on a map, speak in your language, and run your phone — with the AI running **on the phone itself**.  
+Your messages, contacts, location, and voice never leave your device.
 
 <p>
+  <img src="https://img.shields.io/badge/version-1.1.0-2DD4BF?style=for-the-badge" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android 7.0+" />
   <img src="https://img.shields.io/badge/React%20Native-0.83-61DAFB?style=for-the-badge&logo=react&logoColor=black" alt="React Native 0.83" />
   <img src="https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript 5.8" />
-  <img src="https://img.shields.io/badge/Kotlin-Native%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin Native Modules" />
+  <img src="https://img.shields.io/badge/Kotlin-20%20Modules-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="20 Kotlin Native Modules" />
   <img src="https://img.shields.io/badge/AI-llama.cpp%20%2B%20Needle-0D9488?style=for-the-badge" alt="llama.cpp + Needle" />
-  <img src="https://img.shields.io/badge/tests-2505%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
+  <img src="https://img.shields.io/badge/Languages-8%20Indian%20Scripts-FFD95A?style=for-the-badge&labelColor=042F2B" alt="8 Indian Languages" />
+  <img src="https://img.shields.io/badge/Tools-55%20Actions-FF9E86?style=for-the-badge&labelColor=042F2B" alt="55 Phone Tools" />
+  <img src="https://img.shields.io/badge/tests-2505%20passing-2DD4BF?style=for-the-badge" alt="2505 Tests Passing" />
 </p>
 
-**[⬇️ Download Dex for Android](https://github.com/gokulnarayanagen-boop/mobileagent/releases/latest)** · [How to install](#install-the-app)
+**[⬇️ Download Dex v1.1.0 for Android](https://github.com/gokulnarayanagen-boop/mobileagent/releases/latest)** · [How to install](#install-the-app)
 
-[Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
+[Showcase](#-showcase) · [Feature Spotlight](#-feature-spotlight) · [Highlights](#-highlights) · [What Dex can do](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
 
 </div>
 
@@ -30,9 +33,21 @@ Your messages, contacts, and voice never leave your device.
 
 <div align="center">
 
-<img src="assets/readme/ui-showcase.png" alt="Five Dex screens: Today, Money, Plans, a route in the chat, and a pin on the map" width="100%" />
+<img src="assets/readme/ui-showcase.png" alt="Five redesigned Dex screens: Today, Money, Plans, a route in Ask chat, and a dropped pin on the map" width="100%" />
 
-*Real screens, with made-up people and amounts: your day, your money, your plans, the way to a place, and a pin dropped on the map.*
+*Real screens from the redesigned app, with made-up people and amounts: **Today** (mint teal), **Money** (sunny yellow), **Plans** (periwinkle), **Ask** (deep pine with route cards), and **Map** (press-and-hold pin drop). After 8 pm, Today shifts automatically to Night mode.*
+
+</div>
+
+---
+
+## 🧩 Feature Spotlight
+
+<div align="center">
+
+<img src="assets/readme/features-bento.png" alt="Dex v1.1.0 Feature Spotlight: People 5s Undo, Voice Mode, 8 Indian Languages, Smart Money & Bill OCR, Home Widget & Night Diary, Places & Expiries, Scam & Scroll Guard, Assist Overlay & Voice Notes" width="100%" />
+
+*Every screen shares one bold, color-coded visual language using `Anek Latin` — so you know where you are before reading a word.*
 
 </div>
 
@@ -42,43 +57,47 @@ Your messages, contacts, and voice never leave your device.
 
 | | |
 |---|---|
-| ☀️ **Your day on one page** | Who is waiting for an answer, what is planned and what you spent, in one sentence. Also as a home screen widget. |
-| 🧠 **AI on your phone** | Runs open models (Qwen, Llama, Gemma) with `llama.cpp`, from 0.4 GB for 2 GB phones up. Works offline, no account. |
-| 🪡 **Needle** | A 35 MB on-phone helper that picks actions, so even tiny models and phones without a model can control the phone. |
-| 🎙️ **Voice mode** | Talk naturally; Dex answers out loud with live captions and keeps listening, like a call. |
-| 📱 **Does things, not just talks** | 55 phone tools: messages, WhatsApp, calls, reminders, calendar, torch, hotspot, IR remote… |
-| 🗺️ **Maps** | "Distance between Charminar and Golconda Fort" shows the way on a map with its turns. Press and hold to drop a pin. |
-| 💸 **Money** | Adds up your bank SMS, asks about payments it isn't sure of, reads a photo of a bill, and remembers who owes you. |
-| 🔎 **Live answers** | News, weather, share prices, currency rates, and facts looked up with their source. Free sources, no keys. |
-| 📁 **Your files and photos** | "Find my resume", "show my Goa trip photos", "send my resume to Ravi". |
-| 🗣️ **Indian languages** | Ask in Telugu, Hindi and six more, and get the answer in the same language, translated on the phone. |
-| 🪄 **Assist over any app** | Floating bubble or long-press power opens an overlay that reads the screen and answers in place. |
-| 🔗 **Dex Mesh** | Link your phone and tablet. See the tablet's screen on the phone, control it, and send files between the two. |
-| 🔒 **Private by design** | Personal data stays on the phone. Every outgoing request is listed in the Activity log. |
+| ☀️ **Your day on one page** | Color-coded **Today**, **People**, **Money**, **Plans** and **You** pages — opening on one clear sentence about your day, plus an automatic Night look after 8 pm. |
+| 🪟 **Home screen widget** | Shows the one thing that matters now with **Done** and **Later** buttons that work without opening Dex. Toggle names and money off anytime. |
+| 🧠 **AI on your phone** | Runs open models (Qwen, Llama, Gemma) via `llama.cpp`, from 0.4 GB for 2 GB phones up. Works offline with no account. |
+| 🪡 **Needle (35 MB)** | Tiny on-phone helper by Cactus Compute that picks tool actions, so even 0.5–1B models or phones with no chat LLM can control the phone. |
+| 🎙️ **Voice mode** | Talk naturally with live word-by-word captions, 30s follow-up listening, and on-device Whisper or Android offline speech. |
+| 🗣️ **8 Indian languages** | Speak or type in Telugu, Hindi, Tamil, Kannada, Marathi, Bengali, Gujarati or Urdu — answered and spoken back in the same script, translated on-device. |
+| 📱 **55 phone tools** | Messages, WhatsApp, calls, reminders, calendar, torch, hotspot, IR remote, in-app search, YouTube auto-play, screen taps and more. |
+| 🗺️ **Maps & dropped pins** | Real OpenStreetMap routes with turn-by-turn directions right in chat. Press and hold anywhere on the map to drop a pin and measure distance. |
+| 💸 **Smart money & bills** | Filters real bank/UPI SMS, asks about doubtful payments, scans bill photos (never kept), sorts 15 categories, tracks Safe-to-Spend and who owes whom. |
+| 🛡️ **Scam & Scroll guard** | Spots fraud SMS with red-flag explanations and one-tap **1930** helpline dialing, plus mindful check-ins before you doomscroll. |
+| 🔎 **Live answers** | News, weather, share prices, currency rates, photos, and facts checked against free sources with links — no API keys needed. |
+| 📁 **Files & photos** | "Find my resume", "show my Goa trip photos", "send my resume to Ravi" — searches names, dates and folders only. |
+| 🪄 **Assist over any app** | Floating bubble or long-press power opens an overlay that reads text (with Android 11+ screenshot fallback) and answers in place. |
+| 🔗 **Dex Mesh** | Pair your phone and tablet over home Wi-Fi or hotspot. View and touch the tablet's screen live from the phone, send files, and offload AI. |
+| 🔒 **Private by design** | Personal data stays on the phone from the day you install it. Every outgoing request is scrubbed and logged in Activity. |
 
 ---
 
 ## 🧭 What Dex can do
 
-### ☀️ Your day: Today, People, Money and Plans
+### ☀️ Your day: Today, People, Money, Plans and You
 
-Dex opens on **Today**, not on an old chat. The round button in the middle opens the chat from any page.
+Dex opens on **Today**, not on an old chat thread. The round Midnight Orb button in the middle opens **Ask** (chat) from any tab.
 
-| Page | What it shows |
-|---|---|
-| **Today** | One sentence about your day, the people waiting, your next plans and today's spending. **Listen** reads it out. |
-| **People** | Who hasn't had an answer yet, each with a reply drafted for you. Nothing goes out until you tap Send. |
-| **Money** | Spending by day or by type, bills still to come, what is safe to spend today, and who owes whom. |
-| **Plans** | To-dos, reminders and your calendar in one list. Type "gym at 6" and Dex works out the time. |
+| Page | Color | What it shows |
+|---|---|---|
+| **Today** | Mint Teal | One sentence about your day, who is waiting, next plans and today's spending. **Listen** reads it out aloud. Shifts to **Night mode** after 8 pm. |
+| **People** | Coral Peach | Everyone waiting for a reply, one at a time, with 3 replies drafted for you. **Send** waits **5 seconds with Undo** before anything actually leaves. |
+| **Money** | Sunny Yellow | Spending by day or by kind, bills still to come, Safe-to-Spend for today, doubtful payments waiting for review, and who owes whom. |
+| **Plans** | Periwinkle | A week strip with to-dos, reminders and calendar events in one list. Type *"gym at 6"* and Dex works out the time. |
+| **You** | Mist Sage | Morning & evening notes, nudges, scroll guard, AI model, voice, language, expiry dates, automation rules, widget settings, permissions and Activity log. |
 
-- **It starts from the day you install it.** Dex never goes back through older SMS or chats.
-- **Home screen widget:** the one thing that matters now, with buttons such as **Done** and **Later** that work without opening Dex. It shows names, never what a message says, and both names and money can be switched off.
-- **Morning and evening note:** your day in one sentence, at the time you choose.
-- **Fake messages:** Dex warns you about messages that look like fraud, tells you what to do, and can call the 1930 helpline.
-- **Scroll guard:** pick the apps you open too often, and Dex asks before you scroll. It only counts opens and minutes.
-- **Night diary:** talk for a minute before bed, and get a page for each night.
-- **When something happens:** "When Amma messages and I do not look for 10 minutes, ring loudly", "When it is 10 pm, turn on silent".
-- **Memory:** ask about anything your phone has seen since the install, also words in your screenshots.
+- **Starts fresh from install day:** Dex never goes back through old SMS or chat history.
+- **Home screen widget:** Shows the single thing that matters now, with buttons such as **Done**, **Later** and **Got it back** that work straight from your home screen. It shows names, never message contents — and both names and money can be switched off.
+- **Morning & evening notes:** Your day in one sentence at the times you pick.
+- **"Someone needs an answer" nudges:** Pick the people you never want to miss, and Dex reminds you if they have waited too long.
+- **Scam guard:** Flags suspicious SMS that look like fraud, explains what gives them away, and offers a one-tap call to the **1930** helpline.
+- **Scroll guard:** Choose the apps you open too often and let Dex pause and check in before you scroll. It counts opens and minutes only — never what is on the screen.
+- **Night diary:** After 8 pm, talk for a minute while the moon fills up and save a calm page for each night.
+- **When something happens (Rules):** *"When Amma messages and I do not look for 10 minutes, ring loudly"*, *"When it is 10 pm, turn on silent"*.
+- **Memory & retention:** Ask about anything your phone has seen since install — including words inside screenshots. Choose what Dex remembers and for how long, or wipe it all in *You › What Dex remembers*.
 
 ### 💬 Chat with an AI that runs on the phone
 
@@ -96,180 +115,181 @@ Dex opens on **Today**, not on an old chat. The round button in the middle opens
   | Llama 3.2 3B | 2.0 GB | 6 GB RAM | ✅ |
   | Gemma 3 4B (+ photo add-on) | 2.5 GB | 8 GB RAM | Needle does |
 
-- **Best for your phone:** Dex marks the model that suits your phone:
+- **Best for your phone:** Dex marks the model that fits your device:
   - it must fit in memory, and in free storage with 1 GB to spare;
-  - with 4 GB+ it prefers the best model that picks its own actions;
-  - if a speed test showed a model too slow on your phone (under ~5 words a second), it suggests a smaller one.
+  - with 4 GB+ RAM it prefers the strongest model that picks its own actions;
+  - if a speed test shows a model is too slow on your phone (under ~5 words/sec), it suggests a smaller one.
 
-  It also picks starting settings from the phone's specs, and **Find best settings** runs a one-minute speed test (4 / 6 / 8 threads and GPU) and keeps the fastest.
+  It also picks starting settings from device specs, and **Find best settings** runs a one-minute benchmark (4 / 6 / 8 threads and GPU) to keep the fastest configuration.
 - **Fast replies:**
-  - Only the 1–12 tools a request can need are sent to the model, not all 55: "tell me a joke" needs ~120 tokens of instructions instead of ~800.
-  - The parts that never change are read once when the model loads, and reused on every message.
-  - "Thinking" is switched off for models that do it (Qwen 3).
-  - Settings get lighter while the phone is hot or on battery saver.
-- **Remembers your model & waits cleanly:** after a restart or update, the model you had loads again by itself. A live loading card above the composer shows progress, ready state, or load errors — and questions sent while loading automatically wait for the model instead of dropping to a basic reply.
-- **Memory:** "Remember that my sister is Priya" is saved and used in later chats; "what did we talk about yesterday?" searches your past chats. All of it stays on the phone.
-- **Attachments:** add photos and documents; Dex reads them on the phone. Most models only read the words in a picture; Gemma 3 4B with its photo add-on also sees what is in it.
-- **Smart answers (optional, off by default):** for hard questions you can use Claude with your own API key. Anything that touched your phone's data (messages, contacts, calendar…) is never sent, and phone numbers and emails are blanked out.
+  - Only the 1–12 tools a request actually needs are sent to the model, not all 55 — *"tell me a joke"* needs ~120 tokens of instructions instead of ~800.
+  - Static prompt parts are read once at load time and KV-cached across every message.
+  - "Thinking" mode is switched off for reasoning models (Qwen 3).
+  - Settings automatically lighten when the phone gets warm or enters battery saver.
+- **Remembers your model & waits cleanly:** After a restart or update, your last model reloads automatically. A live loading card above the composer shows progress, ready state, or errors — and questions sent while loading wait automatically instead of falling back to a basic reply.
+- **Memory & chat search:** *"Remember that my sister is Priya"* is saved locally and recalled in future chats; *"what did we talk about yesterday?"* searches past chats on-device.
+- **Attachments:** Add photos and documents; Dex reads them locally. Most models read extracted text; Gemma 3 4B with its photo add-on also understands what is in the image.
+- **Smart answers (optional, off by default):** For hard open-ended questions, connect Claude with your own API key. Any turn that touched your phone's data (messages, contacts, calendar, files…) is never sent, and phone numbers and emails are scrubbed first.
 
 ### 🪡 Needle: actions for small models and low-end phones
 
-Small models are good at chatting but poor at *tool calling* (turning "set an alarm for 6" into the right action with the right details). **Needle** by [Cactus Compute](https://huggingface.co/Cactus-Compute/needle3) is a tiny model (35 MB) made only for that.
+Small models chat well but struggle with *tool calling* (turning *"set an alarm for 6"* into the exact action and arguments). **Needle** by [Cactus Compute](https://huggingface.co/Cactus-Compute/needle3) is a tiny 35 MB model built purely for that.
 
-- **Comes with the models that need it:** getting Gemma 3 1B, Llama 3.2 1B or the tiny Qwens also downloads Needle. You can also get it on its own in *Models › Actions on small phones*.
-- **When it's used:** when no chat model is loaded, or the loaded model is weak at tool calling (Gemma, the 0.5–1B models). Models that call tools well keep doing it themselves.
-- **How:** Dex's direct routes go first. Needle then picks from only the relevant tools, and its picks go through the same safety checks and confirm cards as everything else. The chat model, if there is one, writes the reply.
-- **On the phone:** it runs through Cactus's Android engine (Apache-2.0) and a small C++ bridge in `android/needle/`.
+- **Bundled automatically:** Downloading Gemma 3 1B, Llama 3.2 1B or the tiny Qwens also downloads Needle (or grab it solo under *Models › Actions on small phones*).
+- **When it runs:** When no chat LLM is loaded, or when the active model is weak at tool calling (Gemma, 0.5–1B models). Capable tool-calling models keep handling calls themselves.
+- **How it works:** Direct routes run first. Needle then picks only from the filtered relevant tools, and every selection goes through the same safety checks and confirm cards. The chat LLM (if loaded) writes the natural reply.
+- **Native engine:** Runs on-device through Cactus's Android engine (Apache-2.0) and a compact C++ JNI bridge in `android/needle/`.
 
 ### 🎙️ Voice mode
 
-Tap the teal waveform button in chat.
+Tap the teal waveform button in **Ask**.
 
-1. **Listening:** your words appear as you speak. Pause to send, or tap the orb to send now.
-2. **Thinking:** a chip shows what Dex is doing ("Got the live price", "Found the contact").
-3. **Speaking:** the reply is read aloud with captions that light up word by word. Cards (prices, weather, message drafts) appear below.
-4. **Listening again:** after the answer Dex keeps listening for about 30 seconds, so it works like a conversation. Tap the orb to interrupt.
+1. **Listening:** Words appear live as you speak. Pause to send, or tap the orb to send immediately.
+2. **Thinking:** A status chip shows what Dex is doing (*"Got the live price"*, *"Found the contact"*).
+3. **Speaking:** Replies play aloud with captions lighting up word by word, while cards (prices, weather, drafts) appear below.
+4. **Listening again:** After replying, Dex stays open for ~30 seconds of natural follow-up. Tap the orb to interrupt.
 
-- Say **"yes"**, **"send it"**, **"call"**, **"haan"** or **"sari"** to confirm a card, and **"no"**, **"cancel"** or **"nahi"** to cancel it.
-- Dex gives Android's offline recognizer your installed app names, so it hears them better. They stay on the phone.
-- Speech is recognised **on the phone** (Whisper, or Android's offline recognizer), and replies are spoken with an **on-phone voice**. Dex never falls back to an online recognizer or a server voice.
-- The mic stays off while Dex is thinking, and Dex warns you if media volume is at zero.
+- Say **"yes"**, **"send it"**, **"call"**, **"haan"** or **"sari"** to confirm a card — and **"no"**, **"cancel"** or **"nahi"** to cancel.
+- Dex hints Android's offline recognizer with your installed app names so it hears them reliably (they never leave the phone).
+- Speech recognition runs **on-device** (Whisper or Android's offline recognizer) and replies use an **on-device voice**. Dex never falls back to cloud speech APIs.
+- The mic stays off while thinking, and Dex warns you if media volume is muted.
 
-### 🗣️ Telugu, Hindi and other Indian languages
+### 🗣️ Telugu, Hindi and 6 more Indian languages
 
-Ask in **Telugu, Hindi, Tamil, Kannada, Marathi, Bengali, Gujarati or Urdu**, by voice or typed, and Dex answers in the same language. The translation happens on the phone (Google's ML Kit). Each language is a download of about 30 MB, made only when you ask for it. Telugu and Hindi work best; the others go through the translator only.
+Speak or type in **8 Indian languages** and Dex answers and speaks back in the same language, translated on the phone via Google ML Kit:
+
+**Telugu** (`తెలుగు`) · **Hindi** (`हिन्दी`) · **Tamil** (`தமிழ்`) · **Kannada** (`ಕನ್ನಡ`) · **Marathi** (`मराठी`) · **Bengali** (`বাংলা`) · **Gujarati** (`ગુજરાતી`) · **Urdu** (`اردو`)
+
+- Each language pack is a ~30 MB download fetched only when you pick it.
+- Built-in script-aware phonetic matching means contacts, apps, and commands match across scripts and spellings (for example, `యూట్యూబ్` → YouTube, `రవి` → Ravi).
+- Telugu and Hindi have the richest tuned phrasing; the other six run through the on-device translator.
 
 ### 📲 Messages, calls and WhatsApp
 
 | Say | What happens |
 |---|---|
-| "Send hi to Amma on WhatsApp" | Finds Amma in contacts and shows a card with her number to check, then opens WhatsApp with "hi" typed in. |
-| "Call to Yugendher sir" | Drops "to" and "sir", finds him even if he's saved as "Yugender", and shows a call card. |
-| "What did Amma say?" | Reads her latest WhatsApp or SMS messages from notifications. |
-| "Reply: I'll call in 10 minutes" | Replies straight from her notification, without opening WhatsApp. |
+| *"Send hi to Amma on WhatsApp"* | Finds Amma in contacts, shows a check card with her number, then opens WhatsApp pre-filled with "hi". |
+| *"Call to Yugendher sir"* | Drops "to" and "sir", matches even if saved as "Yugender", and shows a call card. |
+| *"What did Amma say?"* | Reads her latest WhatsApp or SMS messages from notifications. |
+| *"Reply: I'll call in 10 minutes"* | Replies directly from her notification without opening WhatsApp. |
 
-- **Finds people the way you say them:** family words (amma → Mom / Mummy / Maa, appa → Dad / Papa…), polite words (sir, madam, ji, garu) and different spellings.
-- **Never uses a made-up number:** a number is only used if you typed it or it belongs to a contact.
-- **Choose contact:** a button on every message and call card opens your phone's contact list.
-- **Send without asking (optional):** turn off asking in *You › Phone access*, and Dex sends texts and makes calls straight away, but only when it's sure who you mean. With **Screen reader & taps** on, Dex can even press WhatsApp's Send button, after checking the typed text is exactly your message.
-
-### 🌐 Live answers from the web
-
-| Ask | Source | Example answer |
-|---|---|---|
-| "Weather in Nellore" | Open-Meteo | ☀️ 29°C, mainly clear · today 20–29°C |
-| "Today gold rate", "latest news" | Google News headlines (your country, from the SIM) | Headlines with publisher and time |
-| "Sensex value", "Reliance share price", "dollar rate" | Yahoo Finance | **84,378.97** ▼ 0.16% · Live |
-| "Who is Sundar Pichai" | Wikipedia + DuckDuckGo | Answer with photo |
-| "Show me pictures of Taj Mahal" | Wikimedia Commons | A row of photos |
-| "How many centuries has Virat Kohli scored" | Wikipedia first | The answer from the page, with its source |
-| "What time is it in London" | Phone clock + time zone | In London it's 7:03 AM, 5 h 30 min behind you |
-
-- **Facts are checked, not guessed:** a fact question is looked up before Dex answers. With no internet, or nothing found, the reply says it wasn't checked. **Google it** under a reply opens the question in the Google app.
-- **Globe button:** tap it in the chat box and every question goes to the web until you tap it off. Small talk and your own things still stay on the phone.
-- Nothing needs a key or an account. Only your search words are sent, with names, numbers and emails removed first.
-- Optional providers: a **Brave Search** key or your own **SearXNG** server, for full web results.
-- With a model loaded, the model writes the answer in its own words from the facts Dex fetched.
+- **Natural Indian matching:** Handles family terms (`amma` → Mom / Mummy / Maa, `appa` → Dad / Papa…), honorifics (`sir`, `madam`, `ji`, `garu`), and spelling variations.
+- **Zero made-up numbers:** A number is only used if you typed it or it comes directly from your contacts.
+- **Choose contact:** Every message and call card includes a button opening your native contact picker.
+- **Send without asking (optional):** Turn off confirmation in *You › Phone access* to send and call straight away when the recipient is unambiguous. With **Screen reader & taps** enabled, Dex can even tap WhatsApp's Send button after verifying the draft matches word-for-word.
 
 ### 🗺️ Maps, distances and pins
 
 | Say | What happens |
 |---|---|
-| "Distance between Charminar and Golconda Fort" | How far by road and on foot, with the way drawn on a map in the chat. |
-| "Where is Golconda Fort" | The place on a map, with **Take me there**. |
-| "How far is Charminar from here" | Worked out on the phone, in a straight line, so your location isn't sent. |
-| "Can I select a pin point" | Asks which area to show, then you drop a pin. |
+| *"Distance between Charminar and Golconda Fort"* | Road and walking distance with the route drawn on a real map inside chat. |
+| *"Where is Golconda Fort"* | Shows the place on a map with **Take me there**. |
+| *"How far is Charminar from here"* | Calculated locally on the phone in a straight line — your location is never sent. |
+| *"Can I select a pin point"* | Asks which area to open so you can drop a pin directly. |
 
-- **Big map:** tap the map to open it. Drag, pinch or double-tap, and see every turn.
-- **Drop a pin:** press and hold anywhere on the map. Dex shows what is there, how far it is, and the way to it or from it.
-- **Start** opens Google Maps for live traffic and voice guidance. Dex's own times are for clear roads; in city traffic it can take two or three times as long.
+- **Full-screen map:** Tap any map card to expand, pan, pinch, double-tap, and inspect every turn.
+- **Drop a pin:** Press and hold anywhere on the map to see the address, straight-line distance, and directions to or from the pin.
+- **Start** hands off to Google Maps for live traffic and voice guidance. (Dex's own ETAs assume clear roads; city traffic can take 2–3× longer.)
 
-### 💸 Money and OTP
+### 💸 Money, bill scanning, loans and OTP
 
-- **"What's my OTP?"** finds the latest one-time code in your SMS and notifications and copies it.
-- **Only real payments count:** Dex reads new bank and UPI SMS on the phone. A clear payment counts by itself; anything doubtful waits for your **Count it** or **Leave it out**. You can also choose to be asked about every payment.
-- **Kinds:** payments are sorted into 15 kinds by the shop's name. Change one, and Dex remembers it.
-- **Add your own:** "add noodles 50", "spent 200 on petrol", "2 coffee 80". Dex finds the kind from a list of over 3,000 everyday things, then asks the AI on the phone.
-- **Photo of a bill:** take one and Dex reads the amount, shop and date. You check it before it counts, and the photo isn't kept.
-- **Who owes me:** "I lent Ravi 500 for lunch" is noted, isn't counted as spending, and you get a reminder.
-- **Safe to spend:** set a monthly limit, and see what is left for today after the bills to come.
-- **"How much did I spend this month?"** shows a summary in the chat.
+- **Instant OTP:** *"What's my OTP?"* grabs the latest one-time code from SMS and notifications and copies it.
+- **Real payments only:** Reads new bank and UPI SMS locally. Clear payments are logged automatically; ambiguous ones wait in your check queue for **Count it** or **Leave it out**. You can also choose to review every payment.
+- **15 spending categories:** Sorted automatically by shop name; reclassify once and Dex remembers it.
+- **Add by hand:** *"add noodles 50"*, *"spent 200 on petrol"*, *"2 coffee 80"* — matched against 3,000+ everyday item words, then the on-device AI if needed.
+- **Photo of a bill:** Snap a receipt and Dex extracts amount, shop and date via on-device ML Kit OCR. You verify it before it counts, and the photo is **never kept**.
+- **Who owes whom:** *"I lent Ravi 500 for lunch"* records a loan without counting it as spending, tracks partial repayments, and sets a reminder.
+- **Safe to spend:** Set a monthly limit to see what is safe to spend today after upcoming bills.
+- **Chat summaries:** *"How much did I spend this month?"* returns a clean visual breakdown card.
+
+### 🌐 Live answers from the web
+
+| Ask | Source | Example |
+|---|---|---|
+| *"Weather in Nellore"* | Open-Meteo | ☀️ 29°C, mainly clear · today 20–29°C |
+| *"Today gold rate"*, *"latest news"* | Google News (country from SIM) | Headlines with publisher and time |
+| *"Sensex value"*, *"Reliance share price"*, *"dollar rate"* | Yahoo Finance | **84,378.97** ▼ 0.16% · Live |
+| *"Who is Sundar Pichai"* | Wikipedia + DuckDuckGo | Answer with photo |
+| *"Show me pictures of Taj Mahal"* | Wikimedia Commons | Horizontal photo strip |
+| *"How many centuries has Virat Kohli scored"* | Wikipedia first | Answer cited with its source |
+| *"What time is it in London"* | Phone clock + time zone | In London it's 7:03 AM, 5 h 30 min behind you |
+
+- **Facts are checked, not guessed:** Fact questions search first; when offline or unverified, Dex tells you plainly. Tap **Google it** under any reply to open it in the Google app.
+- **Globe toggle:** Tap the globe in the chat box to send questions to the web until toggled off. Small talk and personal data always stay on the phone.
+- **No keys required.** Only scrubbed search words leave the device (names, numbers and emails stripped first). Optional **Brave Search** or self-hosted **SearXNG** supported for full web results.
+- With a local LLM loaded, the model summarizes the fetched facts naturally in its own words.
 
 ### 📁 Files and photos
 
-- **Find a file by its name:** "find my resume pdf", "show my downloads". Dex looks at file names only, and opens a file only when you tap it. This needs Android's **All files access**, which you turn on yourself.
-- **Your photos in the chat:** "show my last 10 photos", "show my Goa trip photos". Dex finds them by date and folder, not by what is in them.
-- **Send a file by asking:** "send my resume to Ravi" finds the file and the person, and opens WhatsApp, Telegram or your email with the file ready. You press Send.
+- **Find by name:** *"find my resume pdf"*, *"show my downloads"*. Dex checks filenames only and opens a file only when you tap it (requires Android's **All files access**, enabled manually).
+- **Browse photos in chat:** *"show my last 10 photos"*, *"show my Goa trip photos"*. Matched by date and folder name — never by scanning image contents.
+- **Send by asking:** *"send my resume to Ravi"* matches both file and contact, then opens WhatsApp, Telegram or Email with the attachment staged for you to press Send.
 
-### 🗓️ Plans, to-dos, reminders and the morning brief
+### 🗓️ Plans, voice notes, places and expiry dates
 
-- **Voice notes to to-dos:** share a voice note (`.opus`, `.m4a`, `.mp3`, `.aac`, `.amr`, `.wav`) from WhatsApp, Telegram, or a recorder app to Dex. Android's `MediaCodec` decodes it locally to 16 kHz WAV, Whisper transcribes it on-device, and Dex turns it into a reviewable checklist (deleting the temporary audio file right after).
-- **Say your day or type it:** *"Make a to-do list: call the bank, buy milk, send the report by 3"*, *"add milk to my to-do list"*, or *"mark milk done"*.
-- **Today, Tomorrow & Upcoming:** unfinished to-dos carry over to today automatically, timed items register exact-time reminders, and **Plans** and **Today** show what is left.
-- **Reminders:** "Remind me to pay rent tomorrow at 9" rings exactly on time, even after a restart, with Done and Snooze buttons.
-- **Reminders by place:** "buy milk when I leave office", "remind me when I reach home". Say "this is my home" when you are there. The place stays on the phone.
-- **Expiry dates:** say or scan the date on a licence, insurance or passport, and Dex reminds you well before the day.
-- **Calendar:** shows and adds events, and "what's on tomorrow?" lists them.
-- **Scheduled tasks:** "Every morning at 8, brief me" runs by itself and posts the answer as a notification.
-- **Morning brief:** turn it on in *You › Morning note*, pick a time and your city. Each morning you get the weather, gold rate, today's plans, who messaged you and the top news. You can also just say "brief me" any time.
+- **Voice notes to to-dos:** Share an audio note (`.opus`, `.m4a`, `.mp3`, `.aac`, `.amr`, `.wav`) from WhatsApp, Telegram or a recorder to Dex. Android's `MediaCodec` decodes it locally to 16 kHz WAV, Whisper transcribes it on-device, and Dex turns it into a reviewable checklist (deleting the temp audio copy immediately after).
+- **Say or type your day:** *"Make a to-do list: call the bank, buy milk, send the report by 3"*, *"add milk to my to-do list"*, or *"mark milk done"*.
+- **Carry-over & exact alarms:** Unfinished to-dos carry over to today automatically. Timed items register exact-time alarms that survive restarts, with **Done** and **Snooze** buttons.
+- **Reminders by place:** *"buy milk when I leave office"*, *"remind me when I reach home"*. Say *"this is my home"* while there — coordinates stay strictly on-device.
+- **Expiry dates:** Say or scan the expiry date on a licence, insurance policy or passport, and Dex alerts you well ahead of the day.
+- **Calendar & scheduled tasks:** View/add/delete events, or schedule recurring prompts like *"Every morning at 8, brief me"*.
+- **Morning brief:** Configure time and city under *You › Morning note* for daily weather, gold rate, plans, waiting messages and top news. Say *"brief me"* anytime.
 
-### 🔧 Phone controls
+### 🔧 Phone controls and Assist overlay
 
-- **Settings:** torch, volume, brightness, Do Not Disturb, ringer, Wi-Fi, Bluetooth, auto-rotate, alarms and timers.
-- **Mobile hotspot:** "Turn on hotspot" uses the Quick Settings tile or the phone maker's own hotspot page (vivo, Samsung, Xiaomi…).
-- **IR remote** (phones with an IR blaster): "turn off the TV", "AC to 24". Pick your TV and AC brands in *Linked devices*.
-- **Media and maps:** control playback, see what's playing, navigate, search places.
-- **Open apps by name, even misheard:** "open brae" still opens Brave. If two apps fit equally well, Dex asks which one.
-- **Open and search:** "open Brave and search for cricket scores", "search for lofi on YouTube". Also works with Chrome, Netflix, Spotify, Play Store and Maps. In apps with no search link, Dex taps the app's own Search box and types (needs **Screen reader & taps**).
-- **Play on YouTube:** "search for lofi on YouTube and play it" starts the first video, skipping ads.
-- **Tap and scroll by name** (needs **Screen reader & taps**): "open Netflix and click the Kids profile", or one step at a time: "open Netflix", "click the Kids profile", "scroll down", "go back", "which app is open?". These run straight away because you named the button. Dex refuses buttons labelled Pay, Buy, Send, Delete, Allow and similar; it checks the English label, so icon-only buttons or other languages can be missed. Some video and banking apps hide their screen, so Dex can't tap there.
-- **Screen & Assist:** "read my screen" and taps in other apps (only when you ask), plus a **Floating bubble** and **Assist overlay** (long-press power or Quick Settings tile) that snapshot screen text — with an Android 11+ screenshot fallback while hiding the orb — stream answers directly over the active app, and hand off to full chat via **⤢**.
-- **Shortcuts:** an **Ask Dex** Quick Settings tile, long-press shortcuts on the app icon (Ask, Morning Brief, Expenses, Plans), and Dex as your phone's assistant (long-press power).
+- **Hardware & settings:** Torch, volume, brightness, Do Not Disturb, ringer, Wi-Fi, Bluetooth, auto-rotate, alarms and timers.
+- **Mobile hotspot:** Uses the Quick Settings tile or the OEM hotspot settings page (vivo, Samsung, Xiaomi…).
+- **IR remote** (phones with IR blasters): *"turn off the TV"*, *"AC to 24"*. Pick brands under *Linked devices*.
+- **Media, maps & fuzzy apps:** Control playback, see what's playing, navigate, and open apps even when misheard (*"open brae"* → Brave).
+- **Open & search in-app:** *"open Brave and search for cricket scores"*, *"search for lofi on YouTube"* (also Chrome, Netflix, Spotify, Play Store, Maps). Apps without deep search links get tapped & typed into automatically with **Screen reader & taps**.
+- **Play on YouTube:** *"search for lofi on YouTube and play it"* starts the first result while skipping ads.
+- **Tap & scroll by name** (needs **Screen reader & taps**): *"open Netflix and click the Kids profile"*, *"scroll down"*, *"go back"*, *"which app is open?"*. Actions you name directly run immediately — **except** buttons labelled Pay, Buy, Send, Delete, Allow and similar, which Dex refuses. (Checks English labels; icon-only or other-language buttons may not be matched, and secure video/banking apps hide their screen.)
+- **Floating bubble & Assist overlay:** Long-press power or tap the Quick Settings tile to read the active screen (text snapshot with Android 11+ screenshot fallback while hiding the orb), stream answers right over the app, or expand into full chat via **⤢**.
+- **Shortcuts:** **Ask Dex** Quick Settings tile, long-press app icon shortcuts (Ask, Morning Brief, Expenses, Plans), and default Android assistant role.
 
 ### 🔗 Dex Mesh: phone and tablet together
 
 <div align="center">
 
-<img src="assets/readme/dex-mesh.png" alt="Dex Mesh — Phone and Tablet Connected Over Home Wi-Fi" width="88%" />
+<img src="assets/readme/dex-mesh.png" alt="Dex Mesh — Android Phone and Tablet Linked Over Home Wi-Fi" width="90%" />
 
 </div>
 
-Link a tablet and a phone over **home Wi-Fi or the phone's own hotspot**, using a 6-digit PIN. It works both ways.
+Link a phone and tablet over **home Wi-Fi or the phone's own hotspot** with a 6-digit PIN. Works both ways.
 
 **To pair**
-1. On the phone, open *You › Linked devices* and turn on **Host mode**. It shows an address (with **Copy**) and a PIN.
-2. On the tablet, open *You › Linked devices*, tap **Scan Wi-Fi** or type the address, enter the PIN and tap **Pair device**.
-3. To control the tablet from the phone, turn on **Let your phone control this device** on the tablet. It's off until you do.
+1. On the phone, open *You › Linked devices* and turn on **Host mode** to get an address (**Copy**) and 6-digit PIN.
+2. On the tablet, open *You › Linked devices*, tap **Scan Wi-Fi** (or paste the address), enter the PIN and tap **Pair device**.
+3. To control the tablet from the phone, enable **Let your phone control this device** on the tablet (off by default).
 
-**From the tablet, use the phone:** ring it, share the clipboard, get the latest OTP, check its battery, switch its hotspot, use its IR blaster, or hand questions to its model.
+**See and touch the tablet live:** Say *"control my tablet"*. The tablet screen streams live onto the phone — taps, swipes, typing, Back, Home and volume all carry over. A red indicator dot stays visible on the tablet to show active control and lets you stop it anytime. Screen frames are kept nowhere. (Also enable **Show and touch this screen** on the tablet.)
 
-**See and touch the tablet from the phone:** say "control my tablet". Its screen shows live on the phone, and your taps, swipes, typing, Back, Home and volume work there. It only works while the tablet allows it; a red sign on the tablet says so and stops it. Screen pictures are kept nowhere. For this, also turn on **Show and touch this screen** on the tablet.
+**Send files both ways:** Shared files land in *Downloads* only after you check the card and accept.
 
-**Send files between the two:** they go into *Downloads*, after you look at the card and tap.
+**From the tablet, use the phone:** Ring it, share clipboard, fetch latest OTP, check battery, toggle hotspot, trigger IR blaster, or offload prompts to the phone's AI model.
 
-**From the phone, use the tablet by asking:** the tablet appears under **Connected to this device** with Ring, Battery and Clipboard buttons, and you can say:
+**From the phone, control the tablet by voice or chat:**
 
 | For | Say |
 |---|---|
-| Apps and search | "Open Netflix on my tablet", "Open Brave and search for cricket scores on my tablet" |
-| Getting around | "Go back", "Go to home screen", "Scroll down", "Click the Kids profile" … *on my tablet* |
-| Find and play | "Search for lofi in YouTube on my tablet" lists up to 5 videos on the phone. Then "play 2", "show more", or tap a button |
-| What can be tapped | "What profiles are available?" lists what's on the tablet's screen, with **Click …** buttons |
-| Screen | "What's on my tablet's screen", "Which app is open on my tablet", "Take a screenshot on my tablet" |
-| Media and settings | "Pause music", "Increase volume", "Turn on flashlight", "Set brightness to 40" … *on my tablet* |
-| Time | "Set a timer for 10 minutes on my tablet", "Remind me to study at 6 pm on my tablet" |
-| The tablet itself | "Ring my tablet", "Mute my tablet", "Lock my tablet", "What is the battery percentage in my tab" |
+| Apps & search | *"Open Netflix on my tablet"*, *"Open Brave and search for cricket scores on my tablet"* |
+| Navigation | *"Go back"*, *"Go to home screen"*, *"Scroll down"*, *"Click the Kids profile"* … *on my tablet* |
+| Find & play | *"Search for lofi in YouTube on my tablet"* lists up to 5 videos on the phone; then *"play 2"*, *"show more"*, or tap |
+| What's clickable | *"What profiles are available?"* lists on-screen controls with **Click …** buttons |
+| Screen | *"What's on my tablet's screen"*, *"Which app is open on my tablet"*, *"Take a screenshot on my tablet"* |
+| Media & settings | *"Pause music"*, *"Increase volume"*, *"Turn on flashlight"*, *"Set brightness to 40"* … *on my tablet* |
+| Time | *"Set a timer for 10 minutes on my tablet"*, *"Remind me to study at 6 pm on my tablet"* |
+| Device itself | *"Ring my tablet"*, *"Mute my tablet"*, *"Lock my tablet"*, *"What is the battery percentage in my tab"* |
 
-- Name the tablet to start. For the next 15 minutes, short follow-ups such as "click …", "scroll down", "go back", "pause" or "volume up" carry on there, and the reply names the device. Answers to a list ("play 2", "show more") work for 30 minutes. Opening an app without naming the tablet moves back to the phone.
-- The phone's own SMS, calls and OTPs are never passed on.
-- Tapping and reading the screen need **Screen reader & taps** on the tablet. Opening apps while Dex is in the background needs **Open apps from the background**, also in *Linked devices*.
-- Dex has to be running on both. Removing a device changes the key, so it has to pair again.
-- After the hotspot restarts, the phone's address can change and you may need to pair again.
+- Naming the tablet keeps short follow-ups (*"click …"*, *"scroll down"*, *"go back"*, *"pause"*, *"volume up"*) routed there for 15 minutes (list replies like *"play 2"* last 30 minutes). Opening an app without naming the tablet returns control to the phone.
+- Personal SMS, calls and OTPs on the phone are never relayed over Mesh.
+- Tapping and screen reading require **Screen reader & taps** on the tablet; launching apps from background requires **Open apps from the background** under *Linked devices*.
+- Dex must be running on both devices. Removing a device rotates its key and requires re-pairing. (Hotspot IP changes may also require re-pairing.)
 
-**Offload modes** (tablet to phone): *Phone tasks* · *Smart auto* · *Always phone* · *Off*.
+**Offload modes** (tablet → phone): *Phone tasks* · *Smart auto* · *Always phone* · *Off*.
 
 > [!WARNING]
-> Mesh traffic is not encrypted yet. Use it on your own home Wi-Fi or hotspot, not on shared networks.
+> Mesh traffic is not encrypted yet. Use it only on your own home Wi-Fi or personal hotspot, not on public or shared networks.
 
 ---
 
@@ -277,41 +297,41 @@ Link a tablet and a phone over **home Wi-Fi or the phone's own hotspot**, using 
 
 <div align="center">
 
-<img src="assets/readme/architecture.png" alt="How Dex Works — On-Device Pipeline & Outgoing PII Scrubber" width="100%" />
+<img src="assets/readme/architecture.png" alt="How Dex Works v1.1.0 — On-Device Pipeline, 55 Phone Tools, 20 Kotlin Modules & Outgoing PII Scrubber" width="100%" />
 
 </div>
 
-1. **Direct routes first.** Common requests are understood straight from your words: messages, calls, OTP, expenses, prices, weather, time, reminders. They're fast, they work without a model, and a small model can't misunderstand them.
-2. **Only the tools that fit.** For everything else, Dex picks the 1–12 relevant tools out of 55 from the words of your request (and the previous one, for follow-ups).
-3. **The model, or Needle, picks the action.** A capable model reads your question, recent chat and memories, and calls tools itself (ReAct loop). For small models, or with no model, Needle picks the tools instead.
-4. **Safety checks.** Sending, calling and taps the model chooses show a card to check first (unless you turn that off). A button you name yourself is tapped straight away, except ones that pay, send, delete or allow. Phone numbers must come from you or your contacts.
-5. **Cards.** Results show as interactive cards (message drafts, prices, weather, spend summary), drawn by Dex's own **A2UI** renderer.
+1. **Direct routes first.** Common requests are parsed directly from your words: messages, calls, OTP, bank SMS & bills, who owes whom, reminders & places, maps & pins, files & photos, prices, weather and time. Instant, offline-ready, and impossible for a tiny model to hallucinate.
+2. **Only the tools that fit.** For open-ended asks, Dex selects the 1–12 relevant tools out of **55** using your current prompt and follow-up context (`~120 tokens` vs `~800`).
+3. **The model — or Needle — picks the action.** Capable models drive a KV-cached ReAct loop; small 0.5–1B models or no-LLM setups hand tool selection to **Needle** (35 MB). On-device ML Kit handles bill OCR and 8 Indian languages.
+4. **Safety guard.** Sending, calling and model-chosen taps require confirmation cards (with **5s Undo** on People replies). Directly named buttons run right away except Pay, Buy, Send, Delete and Allow. Phone numbers must come from you or your contacts.
+5. **Cards & logs.** Results render as interactive **A2UI** cards, Day pages, Home Widget updates, or spoken TTS — all recorded in the Activity log with Undo where possible.
 
 <details>
-<summary><b>Under the hood: native Android modules</b></summary>
+<summary><b>Under the hood: 20 native Android Kotlin modules & services</b></summary>
 
 | Module | Job |
 |---|---|
 | `DeviceAgentModule` | Permissions, device status, SMS, calls, contacts, clipboard, settings, apps, WhatsApp, hotspot, IR |
-| `ModelManagerModule` | Model downloads (resumable), device specs, phone state (battery, heat) |
-| `VoiceIOModule` + `VoiceNoteDecoder` | On-device speech recognition, TTS, and native `MediaCodec` audio-to-WAV decoding for shared voice notes |
-| `PlansModule` + `ScheduledTaskService` | Exact-time reminders and background scheduled tasks |
-| `AgentNotificationListenerService` | Reads notifications and keeps their reply handles |
-| `AgentAccessibilityService` | Screen reading, Android 11+ screenshot capture, and taps, only on request |
-| `AssistSupport` + `AssistActivity` | Floating bubble, overlay assist panel, and share sheet for text, files, and voice notes |
-| `DexMeshModule` | Local host, pairing and requests for Dex Mesh, over Wi-Fi or hotspot |
-| `ContactPickerModule` | The phone's own contact picker |
-| `DayModule` + `RulesEngine`, `ScamCheck`, `ScrollGuard` | The day pages: new messages since the install, rules, fake-message check, app guard |
-| `BankSms` | Tells real payments from offers and notices |
-| `DexWidget` | The home screen widget |
-| `PlacesModule` | Location for reminders by place and "how far from here" |
-| `PhoneFilesModule` | Finds files by name, and photos by date and folder |
-| `LanguageModule` | Translation on the phone (ML Kit) |
-| `MeshRemote` | Shows the tablet's screen and passes on taps |
-| `NetSecretsModule` | Private HTTP client and keys stored in the Android Keystore |
-| `FilesModule` | Backups and attachments |
-| `DexTileService` | The "Ask Dex" Quick Settings tile |
-| `NeedleModule` + `android/needle/` | Needle through the Cactus engine (JNI bridge) |
+| `ModelManagerModule` | Resumable model downloads, device specs, thermal and battery state |
+| `VoiceIOModule` + `VoiceNoteDecoder` | On-device speech recognition, TTS, and native `MediaCodec` audio-to-WAV decoding for voice notes |
+| `PlansModule` + `ScheduledTaskService` | Exact-time alarms/reminders and background scheduled tasks |
+| `AgentNotificationListenerService` | Reads incoming notifications and holds reply handles |
+| `AgentAccessibilityService` | Screen reading, Android 11+ screenshot fallback, and user-requested taps |
+| `AssistSupport` + `AssistActivity` | Floating bubble, overlay assist panel, and share sheet for text, files and voice notes |
+| `DexMeshModule` | Local host, 6-digit PIN pairing, and Wi-Fi/hotspot request bridge |
+| `ContactPickerModule` | Android's native contact picker |
+| `DayModule` + `RulesEngine`, `ScamCheck`, `ScrollGuard` | Day screens backend: messages since install, automation rules, fraud check, scroll guard |
+| `BankSms` | Separates real bank/UPI payments from offers and notices |
+| `DexWidget` | Home screen widget with live actions and privacy toggles |
+| `PlacesModule` | On-device location for geofence reminders and local straight-line distances |
+| `PhoneFilesModule` | Finds files by name and photos by date/folder |
+| `LanguageModule` | On-device translation across 8 Indian languages (ML Kit) |
+| `MeshRemote` | Live tablet screen stream and touch forwarding |
+| `NetSecretsModule` | Private HTTP client and secrets stored in Android Keystore |
+| `FilesModule` | Backups and chat attachments |
+| `DexTileService` | "Ask Dex" Quick Settings tile |
+| `NeedleModule` + `android/needle/` | Needle 35 MB model via Cactus engine (JNI bridge) |
 
 </details>
 
@@ -321,26 +341,26 @@ Link a tablet and a phone over **home Wi-Fi or the phone's own hotspot**, using 
 
 <div align="center">
 
-<img src="assets/readme/privacy-vault.png" alt="Privacy by Design — Personal Data Stays on Your Phone" width="88%" />
+<img src="assets/readme/privacy-vault.png" alt="Privacy by Design — Personal Data Encrypted Inside an On-Device Vault" width="90%" />
 
 </div>
 
 Dex is built so your personal data stays on your phone.
 
-- ✅ **AI on the phone:** chats are answered by the model on your phone, not a server.
-- ✅ **Voice on the phone:** speech recognition and spoken replies use on-phone engines only.
-- ✅ **Personal data stays home:** messages, contacts, notifications, calendar, memories and screen text are read on the phone and never uploaded.
-- ✅ **From the install on:** Dex reads only messages that arrive after you install it.
-- ✅ **Minimal web requests:** only your search words go out, with names, numbers and emails removed first. A name that is also in your contacts is asked about before it is looked up on a map, unless it is clearly a place ("Srinivas Nagar").
-- ✅ **Your location is never sent by Dex:** it is used on the phone only, for reminders by place and distances from where you are. On the map, only the places you ask about and the points you pick go to the map services.
-- ✅ **Files stay put:** Dex looks at file names, opens a file only when you tap it, and never deletes or moves one. Files found this way never go to Smart answers.
-- ✅ **Smart answers are opt-in:** off by default, and even when on, they never receive turns that touched your phone's data.
-- ✅ **No ads, no ad ID, and no tracking by Dex.** Google's ML Kit, which reads the text in photos and translates, does this on the phone, but [sends Google usage and performance figures](https://developers.google.com/ml-kit/terms), never your text or pictures.
-- ✅ **Screen reader only when asked:** Dex reads the screen only when you ask, or while you allow control from your phone. With Scroll guard on, it also notices which app is open, not what is in it.
-- ✅ **Activity log:** every outgoing request and every action Dex takes is listed, with Undo where possible.
-- ✅ **Backups without secrets:** keys and passwords are never put in the backup file.
+- ✅ **AI on the phone:** Chats are answered by the model on your device, not a cloud server.
+- ✅ **Voice on the phone:** Speech recognition and spoken replies use on-device engines only.
+- ✅ **Personal data stays home:** Messages, contacts, notifications, calendar, memories and screen text are processed locally and never uploaded.
+- ✅ **From install day forward:** Dex reads only messages arriving after you install it.
+- ✅ **Minimal web requests:** Only your search words leave the phone, with names, numbers and emails stripped first. Any name that matches a contact prompts before map lookup unless it clearly denotes a place (e.g., *"Srinivas Nagar"*).
+- ✅ **Location never leaves via Dex:** Used strictly on-device for place reminders and "distance from here". On maps, only the places you ask about and pins you drop are sent to OpenStreetMap services.
+- ✅ **Bill photos aren't kept:** Scanned receipts are parsed in memory via OCR and discarded immediately.
+- ✅ **Files stay put:** Dex checks file names only, opens files only on tap, and never deletes or moves them. Found files never go to Smart answers.
+- ✅ **Smart answers are opt-in:** Off by default, and even when enabled, turns that touched device data are blocked.
+- ✅ **No ads, no ad ID, no Dex tracking.** Note: Google's ML Kit (used locally for photo text OCR and translation) processes data on-device, but [sends Google usage and performance figures](https://developers.google.com/ml-kit/terms) — never your text or images.
+- ✅ **Screen reader only on request:** Reads the screen only when you ask or during active Mesh control. With Scroll guard enabled, it checks only which app is open, never its contents.
+- ✅ **Activity log & clean backups:** Every outgoing request and action is logged with Undo where possible. Keys and passwords are never written to backup files.
 
-**What Android will ask for:** SMS, contacts, calls, microphone, notifications, calendar, photos, location, all files access, usage access and accessibility. Each one is optional and is asked for when a feature needs it; Dex works without the ones you leave off.
+**Optional Android permissions:** SMS, contacts, calls, microphone, notifications, calendar, photos, location, all files access, usage access and accessibility. Every permission is optional and requested only when you use its feature.
 
 ---
 
@@ -348,48 +368,47 @@ Dex is built so your personal data stays on your phone.
 
 ### Install the app
 
-You need a 64-bit (arm64) phone with Android 7.0 or newer. 6 GB of memory or more is best for the AI models. Dex has been tried on Android 16 and 17.
+Requires a 64-bit (`arm64`) phone running Android 7.0 or newer (6 GB+ RAM recommended for AI models). Tested on Android 16 and 17.
 
-**From a computer, with a cable (works best)**
+**From a computer, with a cable (recommended)**
 
 1. Download **[Dex.apk](https://github.com/gokulnarayanagen-boop/mobileagent/releases/latest/download/Dex.apk)** (170 MB) and Android's [platform tools](https://developer.android.com/tools/releases/platform-tools).
-2. On the phone, open *Settings › About phone* and tap **Build number** seven times. Then turn on **USB debugging** in *Developer options*.
-3. Connect the phone, tap **Allow** on it, and run this in the folder with both downloads:
+2. On your phone, open *Settings › About phone* and tap **Build number** seven times. Turn on **USB debugging** in *Developer options*.
+3. Connect the phone, tap **Allow**, and run this inside the folder containing both downloads:
 
    ```bash
    adb install Dex.apk
    ```
-4. Turn **USB debugging** off again when you are done.
+4. Turn **USB debugging** back off when finished.
 
-**On the phone itself**
+**Directly on the phone**
 
-Download the same file in the phone's browser, open it, and let the browser install apps when Android asks.
+Download `Dex.apk` in your phone's browser, open it, and allow the browser to install unknown apps when prompted.
 
 > [!NOTE]
-> Google Play Protect may block this second way, for example in India, because Dex asks for SMS, notifications and accessibility, which fraud apps misuse too. Dex uses them for your bank messages, for who is waiting for an answer, and for taps you ask for; [Privacy by design](#-privacy-by-design) says what happens with them. If it is blocked, use the cable.
+> Google Play Protect may block direct browser installs (for example in India), because Dex requests SMS, notifications and accessibility — permissions fraud apps also misuse. Dex uses them for bank messages, waiting replies and taps you ask for; see [Privacy by design](#-privacy-by-design) for full details. If blocked, install with the cable method above.
 
-**Is it the real one?** Only download Dex from this page. Android refuses an update that isn't signed with Dex's own key. To check the file, compare its SHA-256 with the one on the release page. The key's own SHA-256 fingerprint, shown by `apksigner verify --print-certs Dex.apk`, is:
+**Verify it's genuine:** Only download Dex from this repository's releases. Android rejects updates not signed with Dex's key. Compare the APK's SHA-256 against the release page; the signing certificate fingerprint from `apksigner verify --print-certs Dex.apk` is:
 
 ```text
 eecdd624dc16325a5e427c0d62d6e75b54df0e05cd42f9f952cb6ba70713f5e1
 ```
 
-**Updates:** Dex doesn't update by itself. Install a newer `Dex.apk` over the old one (`adb install -r Dex.apk`); your chats and models stay.
+**Updates:** Dex does not auto-update. Install a newer `Dex.apk` right over the previous one (`adb install -r Dex.apk`); your chats and downloaded models stay intact.
 
-### Build it yourself: what you need
+### Build it yourself
 
+**Prerequisites**
 - Node.js 20+ and npm
-- Android Studio (use its bundled **JDK 21**)
+- Android Studio (using its bundled **JDK 21**)
 - Android SDK 36
-- An Android phone, Android 7.0 or newer. An arm64 phone with 6 GB+ RAM is recommended for the AI models.
-
-### Build and install
+- An Android phone, Android 7.0+ (`arm64`, 6 GB+ RAM recommended)
 
 ```bash
 # 1. Install packages
 npm install
 
-# 2. Check everything
+# 2. Typecheck & run tests
 npx tsc --noEmit
 npx jest
 
@@ -398,21 +417,21 @@ cd android
 JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
   ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a
 
-# 4. Install on a phone connected with USB debugging
+# 4. Install on a connected phone with USB debugging enabled
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 
-Your own build is signed with the debug key, so it can't be installed over the downloaded Dex, or the other way round. To sign with your own key, add `-PdexKey=/path/to/keystore.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword` in that file.
+Self-built APKs use the debug key, so they cannot install over the downloaded release APK (or vice versa). To sign with your own key, pass `-PdexKey=/path/to/keystore.properties` containing `storeFile`, `storePassword`, `keyAlias` and `keyPassword`.
 
 ### First run
 
-1. **Choose what Dex may read:** messages, bank SMS and screenshots, one at a time. You can skip any of them and change it later in *You*.
-2. **Load a model:** open *You › AI model*, tap **Get** on the model marked *Best for your phone*, then **Load**. Optionally run **Find best settings**.
-3. **Grant access:** open *You › Phone access* and turn on what else you want Dex to use, such as calls, the microphone, your calendar, files, or Screen reader & taps.
-4. **Try it:** "What's the weather in Chennai?", "Send hi to Amma on WhatsApp", "Sensex value", or tap the waveform button for voice mode.
+1. **Choose what Dex may read:** Messages, bank SMS and screenshots — one step at a time. Skip anything and change it later in **You**.
+2. **Load a model:** Open *You › AI model*, tap **Get** on the model marked *Best for your phone*, then **Load**. Optionally run **Find best settings**.
+3. **Grant access:** Open *You › Phone access* to enable extras like calls, mic, calendar, files, or Screen reader & taps.
+4. **Try it:** *"What's the weather in Chennai?"*, *"Send hi to Amma on WhatsApp"*, *"Distance between Charminar and Golconda Fort"*, or tap the waveform orb for Voice mode.
 
 > [!TIP]
-> Installed from a computer rather than the Play Store? Android may block **Screen reader & taps** as a "Restricted setting". Go to *Settings › Apps › Dex › ⋮ › Allow restricted settings* first.
+> Installed via computer instead of Play Store? Android may mark **Screen reader & taps** as a "Restricted setting". Go to *Settings › Apps › Dex › ⋮ › Allow restricted settings* first.
 
 ---
 
@@ -422,25 +441,25 @@ Your own build is signed with the debug key, so it can't be installed over the d
 App.tsx                     App shell: models, settings, sheets, persistence
 assets/
 ├── logos/                  App icon concepts and Midnight Orb vector source
-└── readme/                 README showcase, architecture, Mesh, and privacy visuals
+└── readme/                 Hero banner, real UI showcase, feature bento, Mesh, architecture & privacy visuals
 src/
-├── day/                    Today, money, bank SMS, bills, loans, expiry dates, places, rules, widget
+├── day/                    Today, People, Money, bank SMS, bills, loans, expiries, places, rules, widget
 ├── files/                  Find and send files, photos by date and folder
-├── language/               Indian languages: commands, replies, translation
+├── language/               8 Indian languages: commands, replies, phonetic script matching, translation
 ├── agent/                  Orchestrator, direct routes, app names, search & taps, messages, expenses
 ├── assist/                 Overlay Assist panel (screen snapshot, ask in place) and SharedVoiceNote
 ├── llm/                    llama.cpp engine, Needle, device tuning, speed test
-├── voice/                  Speech in/out, voice-mode confirmations
+├── voice/                  On-device speech in/out, voice-mode confirmations
 ├── web/                    Web search, facts, news, weather, live prices, maps and routes
 ├── tools/                  The 55 phone tools, per-request tool picking, safety rules
 ├── plans/                  Reminders, calendar, scheduled tasks, TodoStore & voice-note parser
 ├── brief/                  Morning brief
 ├── mesh/                   Dex Mesh: pairing, linked devices, tablet commands, screen and files
 ├── memory/                 Saved facts and past-chat search
-├── cloud/                  Optional smart mode (Claude)
+├── cloud/                  Optional Smart mode (Claude)
 ├── a2ui/                   Interactive card renderer
-├── ui/                     Day pages, chat, sheets, map and other components
-└── native/                 Bridges to the Kotlin modules
+├── ui/                     Day screens (color-blocked), dark-teal chat, sheets, map and components
+└── native/                 Bridges to the 20 Kotlin modules
 android/app/src/main/java/com/mobileagent/   Kotlin modules and services
 android/needle/             Needle bridge: Cactus engine + JNI (build.sh)
 __tests__/                  2,505 tests in 88 suites
@@ -454,18 +473,18 @@ __tests__/                  2,505 tests in 88 suites
 npx jest
 ```
 
-The test suite covers the parts where mistakes would matter most:
+The **2,505-test** suite across **88 suites** guards the paths where mistakes matter most:
 - understanding requests (messages, calls, OTP, expenses, prices, time)
 - contact matching and the made-up-number guard
-- the privacy filters for web, maps and Smart answers
-- telling real payments from offers, and finding the kind of spending
-- places, routes and pins on the map
-- speed tuning and the morning brief
-- voice confirmations and the card actions
-- tool picking, Needle's output parsing and the model suggestions
+- privacy filters for web, maps and Smart answers
+- separating real bank/UPI payments from offers and auto-categorizing spending
+- places, routes and dropped pins on the map
+- device tuning, speed tests and the morning brief
+- voice confirmations and interactive card actions
+- tool picking, Needle output parsing and model recommendations
 - Assist screen prompt building and overlay routing
-- tablet commands, misheard app names, and the buttons Dex must never tap
-- voice notes to to-dos, carry-over storage, and model-loading wait behavior
+- tablet commands, misheard app names and dangerous-button blocking
+- voice notes to to-dos, carry-over storage and model-loading queue behavior
 
 ---
 
@@ -473,17 +492,18 @@ The test suite covers the parts where mistakes would matter most:
 
 - [llama.cpp](https://github.com/ggml-org/llama.cpp) via [llama.rn](https://github.com/mybigday/llama.rn), and [whisper.cpp](https://github.com/ggml-org/whisper.cpp) via whisper.rn
 - [Needle](https://huggingface.co/Cactus-Compute/needle3) and the [Cactus](https://github.com/cactus-compute/cactus) engine by Cactus Compute (Apache-2.0)
-- Models by Qwen (Alibaba), Google (Gemma) and Meta (Llama), under their own licences
+- Open models by Qwen (Alibaba), Google (Gemma) and Meta (Llama), under their respective licences
+- Typography: [Anek Latin](https://github.com/EkType/Anek) (Ek Type, SIL OFL)
 - Free data: Open-Meteo, Wikipedia, Wikimedia Commons, DuckDuckGo, Google News, Yahoo Finance
 - Maps: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, with [Photon](https://photon.komoot.io), [Nominatim](https://nominatim.org) and [OSRM](https://project-osrm.org)
-- Text in photos and translation: Google ML Kit
+- On-device bill OCR and Indian-language translation: Google ML Kit
 
 ---
 
 <div align="center">
 
-<img src="assets/logos/concept-1-midnight-orb.png" alt="Dex" width="44" />
+<img src="assets/logos/concept-1-midnight-orb.png" alt="Dex" width="46" />
 
-Made with 💚 by **Gokul**
+**Dex v1.1.0** — Made with 💚 by **Gokul**
 
 </div>
