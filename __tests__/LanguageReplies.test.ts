@@ -115,7 +115,10 @@ test('a message: who, then what, in the words it was said in', async () => {
 test('without the download: known requests work, others offer it', async () => {
   onPhone = [];
   const say = chat();
-  expect(await say('టైమ్ ఎంత అయింది?')).toMatchObject({ text: 'ఇప్పుడు **మధ్యాహ్నం 2 గంటలు**, బుధవారం, 2026 డిసెంబర్ 23.', needs: 'te' });
+  expect(await say('టైమ్ ఎంత అయింది?')).toMatchObject({ text: 'ఇప్పుడు **మధ్యాహ్నం 2 గంటలు**, బుధవారం, 2026 డిసెంబర్ 23.', needs: null });
+  // The chips stay in English, and a tap on one is still answered in Telugu.
+  expect((await say('రవికి 500 ఇచ్చాను')).chips).toEqual(['Yes, it will come back', 'No, count it as spending']);
+  expect((await say('Yes, it will come back')).text).toMatch(/^✓ రాసుకున్నాను: Ravi/);
   expect(await say('భారతదేశ రాజధాని ఏమిటి?')).toMatchObject({ text: '', needs: 'te' });
   expect(LanguageNative.translate).not.toHaveBeenCalled();
 });
@@ -123,6 +126,8 @@ test('without the download: known requests work, others offer it', async () => {
 test('English is untouched, and the cloud gets the message as it is', async () => {
   const say = chat({ language: 'te' });
   expect(await say('what time is it?')).toMatchObject({ text: "It's **2:00 PM** on Wednesday, 23 December 2026.", needs: null, english: { asked: '', reply: '' } });
+  expect((await say('I gave Kiran 200')).chips).toEqual(['Yes, it will come back', 'No, count it as spending']);
+  expect((await say('Yes, it will come back')).text).toMatch(/^✓ Noted: Kiran owes you/);
   expect((await say('wifi off cheyyi')).needs).toBeNull();
   expect(LanguageNative.translate).not.toHaveBeenCalled();
 });

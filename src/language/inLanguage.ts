@@ -47,13 +47,15 @@ const SLOWLY_MS = 150;
 /** Asked for the user's own words: they stay as they are. */
 const OWN_WORDS = /^(?:What should (?:the .+ say|I reply to .+|I remind you about)\?)/;
 
-/** One English reply, in the language. Sentences already done are not done again. */
-export function replyIn(lang: LangId, ready: boolean): (text: string, done: boolean) => Promise<string> {
+/** One English reply, in the language. Sentences already done are not done again; `onMissed` is told when one had to stay in English. */
+export function replyIn(lang: LangId, ready: boolean, onMissed?: () => void): (text: string, done: boolean) => Promise<string> {
   const known = new Map<string, string>();
   const written = lang === 'te' || lang === 'hi' ? lang : null;
   const words = async (text: string): Promise<string> => {
-    if (!ready || inIndianScript(text) || !/[a-z]{2}/i.test(text)) return text;
-    return (await LanguageNative.translate([text], 'en', lang).catch(() => [text]))[0] ?? text;
+    if (inIndianScript(text) || !/[a-z]{2}/i.test(text)) return text;
+    const out = ready ? (await LanguageNative.translate([text], 'en', lang).catch(() => [text]))[0] ?? text : text;
+    if (out === text) onMissed?.();
+    return out;
   };
   const one = async (text: string): Promise<string> => {
     const hand = written ? await writtenIn(text, written, words) : null;
@@ -101,7 +103,8 @@ export function replyIn(lang: LangId, ready: boolean): (text: string, done: bool
 export async function inLanguage(run: Turn, names: PhoneNames, asked: string, history: ChatMessage[], ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks): Promise<void> {
   const picked = langOf(ctx.preferences.language)?.id ?? null;
   const before = history.map(m => (m.english ? { ...m, text: m.english } : m));
-  const chip = chips.get(asked.trim());
+  // Only straight after a reply in that language: elsewhere the same words are just English.
+  const chip = [...history].reverse().find(m => m.role === 'assistant')?.english ? chips.get(asked.trim()) : undefined;
   const lang = langIn(asked, picked) ?? chip?.lang ?? null;
   const typed = lang ? null : typedIn(asked);
   // The cloud models read and write these languages themselves.
@@ -135,7 +138,8 @@ export async function inLanguage(run: Turn, names: PhoneNames, asked: string, hi
     return;
   }
 
-  const into = replyIn(lang, ready);
+  let missed = false;
+  const into = replyIn(lang, ready, () => (missed = true));
   let latest = '';
   let shown = '';
   let working: Promise<void> | null = null;
@@ -170,7 +174,7 @@ export async function inLanguage(run: Turn, names: PhoneNames, asked: string, hi
       // A chip is tapped to say it: it is shown in the language, and remembered in English.
       const turn = replyIn(lang, ready);
       const said = await Promise.all(list.map(c => turn(c, true).catch(() => c)));
-      said.forEach((s, i) => s !== list[i] && chips.set(s.trim(), { english: list[i], lang }));
+      said.forEach((s, i) => chips.set(s.trim(), { english: list[i], lang }));
       if (!token.cancelled) callbacks.onFollowUps?.(said);
     },
     onComplete: () => undefined,
@@ -182,7 +186,7 @@ export async function inLanguage(run: Turn, names: PhoneNames, asked: string, hi
     if (timer) clearTimeout(timer);
     if (latest) await show(true);
     if (!token.cancelled) callbacks.onEnglish?.(own ? '' : english, answerOnly(latest));
-    if (!token.cancelled && !ready) callbacks.onNeedsLanguage?.(lang);
+    if (!token.cancelled && !ready && missed) callbacks.onNeedsLanguage?.(lang);
   } finally {
     callbacks.onComplete();
   }
