@@ -100,6 +100,7 @@ import {
   readAttachment,
 } from '../../attachments/Attachments';
 import { asAttachment, takeGiven } from '../../attachments/Given';
+import { buildLoanSurface, flipLoanRow, type LoanRow } from '../../day/loanChat';
 import { buildFilesSurface } from '../../files/fileCard';
 import type { PhoneFile } from '../../files/searchFiles';
 import { Files, isCancel, type PickedFile } from '../../native/Files';
@@ -901,6 +902,11 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             return false;
           });
           return !on;
+        }
+        case 'loan_flip': {
+          const rows = await flipLoanRow((context.rows ?? []) as LoanRow[], Number(context.index) || 0);
+          applySurfaceInPlace(buildLoanSurface(surfaceId, rows));
+          return true;
         }
         case 'reminder_set_repeat': {
           const next = await PlansStore.update(id, {

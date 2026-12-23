@@ -4,6 +4,7 @@
  * tell whether what the microphone heard makes sense as it is.
  */
 import { parseTaskRequest } from '../plans/ScheduledTasks';
+import { parseLoan } from '../day/loans';
 import { parsePlanRequest } from '../plans/planRequests';
 import { parseTodoRequest } from '../plans/voiceTodos';
 import { parseMemoryIntent } from '../memory/MemoryBank';
@@ -22,6 +23,8 @@ export type Understood =
 /** Null when no reader knows it: a question for the model, or misheard. */
 export function understands(p: string): Understood | null {
   if (!p.trim()) return null;
+  const loan = parseLoan(p);
+  if (loan && !(loan.kind === 'back' && !loan.sure)) return 'expense';
   if (parseMemoryIntent(p)) return 'memory';
   if (parseTimeQuestion(p)) return 'time';
   if (evaluateMathQuestion(p) ?? convertUnitsQuestion(p)) return 'sum';

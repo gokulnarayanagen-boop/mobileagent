@@ -110,6 +110,7 @@ import { DayShell, placeFor, usePlace } from './src/ui/day/DayShell';
 import { DEFAULT_EVENING_TIME, type YouSheet } from './src/ui/day/YouScreen';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
+import { LoanStore } from './src/day/loans';
 import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
 import { PlansSheet } from './src/ui/screens/PlansSheet';
 import { ShortcutsSheet } from './src/ui/screens/ShortcutsSheet';
@@ -887,7 +888,7 @@ function AppShell() {
   const handleOpenSheet = useCallback(
     (sheet: ActiveSheet) => {
       setDrawerOpen(false);
-      if (sheet === 'plans') goTab('plans');
+      if (sheet === 'plans' || sheet === 'money') goTab(sheet);
       else setActiveSheet(sheet);
     },
     [goTab],
@@ -951,7 +952,7 @@ function AppShell() {
       Alert.alert('Backup', 'Saving a backup works on the phone.');
       return;
     }
-    await TodoStore.load();
+    await Promise.all([TodoStore.load(), LoanStore.load()]);
     const backup = buildBackup({
       sessions,
       preferences,
@@ -960,6 +961,7 @@ function AppShell() {
       voiceSettings,
       reminders: PlansStore.all(),
       todos: TodoStore.all(),
+      loans: LoanStore.all(),
     });
     try {
       await Files.saveTextDocument(
@@ -1035,6 +1037,7 @@ function AppShell() {
       }
     }
     await TodoStore.restore(backup.data.todos);
+    await LoanStore.merge(backup.data.loans);
     const { chats, memories, routines } = merged.summary;
     const parts = [
       `${chats} ${chats === 1 ? 'chat' : 'chats'}`,

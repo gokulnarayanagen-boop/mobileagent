@@ -110,6 +110,7 @@ export type ActiveSheet =
   | 'access'
   | 'gallery'
   | 'plans'
+  | 'money'
   | 'activity'
   | 'voice'
   | 'shortcuts'

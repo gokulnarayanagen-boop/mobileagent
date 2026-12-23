@@ -9,6 +9,7 @@
  */
 import { markdownToPlain } from '../ui/markdown/parse';
 import { normalizeMemoryText } from '../memory/MemoryBank';
+import { isOpen, type Loan } from '../day/loans';
 import type { TodoItem } from '../plans/TodoStore';
 import type {
   ChatSession,
@@ -33,6 +34,8 @@ export interface BackupData {
   reminders?: ReminderItem[];
   /** Open to-dos. */
   todos?: TodoItem[];
+  /** Money still owed, either way. */
+  loans?: Loan[];
 }
 
 export interface BackupFile {
@@ -73,6 +76,7 @@ export function buildBackup(input: BackupData, now = Date.now()): BackupFile {
       voiceSettings: input.voiceSettings,
       reminders: (input.reminders ?? []).filter(r => !r.done),
       todos: (input.todos ?? []).filter(t => !t.doneAt),
+      loans: (input.loans ?? []).filter(isOpen),
     },
   };
 }

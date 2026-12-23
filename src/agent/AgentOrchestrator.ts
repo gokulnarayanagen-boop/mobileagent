@@ -185,6 +185,9 @@ import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
 import { KindAsker } from '../day/askKind';
 import { itemKey } from '../day/items';
 import { ownKind } from '../day/ownKinds';
+import { parseLoan } from '../day/loans';
+import { answerLoan } from '../day/loanChat';
+import type { RouteKit } from './routeKit';
 import { PaymentChoices } from '../day/payments';
 import { wasGuessed } from '../voice/HeardRight';
 import { plainlyMeant, selectTools } from '../tools/ToolSelection';
@@ -436,6 +439,24 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     pending = { question, at: Date.now(), complete };
     callbacks.onTextDelta(question);
     if (chips.length > 0) callbacks.onFollowUps?.(chips);
+  }
+
+  /** The same callbacks, as the smaller features take them. */
+  function kitOf(callbacks: AgentTurnCallbacks, token: AgentCancelToken): RouteKit {
+    return {
+      say: text => callbacks.onTextDelta(text),
+      chips: texts => callbacks.onFollowUps?.(texts),
+      card: build => {
+        const sid = nextAgentId('surf_card');
+        callbacks.onA2UIMessages(build(sid), sid);
+      },
+      ask: (question, chips, next) =>
+        askBack(question, chips, callbacks, a => {
+          const then = next(a);
+          return typeof then === 'function' ? (cbs, tok) => then(kitOf(cbs, tok)) : then;
+        }),
+      cancelled: () => token.cancelled,
+    };
   }
 
   /** The waiting question, if this message comes straight after it. */
@@ -4974,6 +4995,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // "When is the meeting?" just after a text about one: from the text.
     if (llm.isLoaded() && stillAbout(prompt, givenBefore(history))) {
       await runLocalLlmMode(said, history, ctx, token, callbacks, { fromText: true });
+      return;
+    }
+    // "I gave Ravi 500, he will return it", "who owes me?", "Ravi paid me back".
+    const loan = parseLoan(prompt);
+    if (loan && (await answerLoan(loan, kitOf(callbacks, token)))) {
       return;
     }
     // "Remember that…" / "Forget…" work the same with or without a model.

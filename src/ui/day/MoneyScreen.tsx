@@ -8,6 +8,8 @@ import { billReminder, dateName, dayName, dueLabel, type Bill } from '../../day/
 import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
 import { itemKey } from '../../day/items';
+import { answerTyped, loanRow, type LoanRow } from '../../day/loanChat';
+import { LoanStore, owed, owedLine, parseLoan, useLoans } from '../../day/loans';
 import { kindToSave } from '../../day/ownKinds';
 import { PaymentChoices } from '../../day/payments';
 import { useSafeSpend } from '../../day/safeSpend';
@@ -71,6 +73,14 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   const add = async () => {
     const text = draft.trim();
     if (!text) return;
+    // "Ravi owes me 500", "Ravi returned 200": not spending.
+    const loan = await answerTyped(parseLoan(text));
+    if (loan) {
+      setDraft('');
+      setAdding(false);
+      Keyboard.dismiss();
+      return;
+    }
     const { items, yesterday } = readTyped(text);
     if (!items.length) {
       setWrong(true);
@@ -173,7 +183,9 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                 />
                 <Pill text="Add" size={17} height={48} onPress={add} />
               </View>
-              {wrong ? <Txt s={15} c={look.tomatoDeep}>Write what for and how much, like “noodles 50”.</Txt> : null}
+              {wrong
+                ? <Txt s={15} c={look.tomatoDeep}>Write what for and how much, like “noodles 50”.</Txt>
+                : <Txt s={15} l={19} c={look.quiet}>Lent some money? Write “Ravi owes me 500”.</Txt>}
             </View>
           ) : null}
           <View style={styles.dayHead}>
@@ -197,6 +209,7 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
           ) : null}
           {!data.access.money ? <Pill text={data.access.sms ? 'Read bank messages again' : 'Let Dex read bank SMS'} size={17} height={48} onPress={() => onPage(data.access.sms ? 'keep' : 'start')} style={styles.turnOn} /> : null}
         </View>
+        <Owings now={data.now} />
         {bills.length ? (
           <View>
             <Txt w="bold" s={20} l={26} accessibilityRole="header">Coming up</Txt>
@@ -284,6 +297,67 @@ const LeftOut: React.FC<{ t: ParsedTransaction }> = ({ t }) => (
   </View>
 );
 
+/** Who owes whom, one line for each person. Hidden while nobody does. */
+const Owings: React.FC<{ now: number }> = ({ now }) => {
+  const loans = useLoans();
+  // Settled just now: they stay while the page is open, for Undo.
+  const [settled, setSettled] = useState<LoanRow[]>([]);
+  const [open, setOpen] = useState('');
+  const rows = owed(loans).map(o => loanRow(o, now));
+  const idOf = (r: LoanRow) => r.loans.map(l => l.id).join();
+  const done = settled.filter(r => r.loans.every(l => !loans.some(x => x.id === l.id && !x.doneAt)) && r.loans.some(l => loans.some(x => x.id === l.id)));
+  if (!rows.length && !done.length) return null;
+  const all = [...rows, ...done.map(r => ({ ...r, done: true }))];
+  return (
+    <View>
+      <Txt w="bold" s={20} l={26} accessibilityRole="header">Owed</Txt>
+      {all.map((r, i) => {
+        const id = idOf(r);
+        const late = r.loans.some(l => l.backBy !== null && l.backBy < midnight(now));
+        const say = r.dir === 'lent' ? 'Got it back' : 'Paid back';
+        return (
+          <View key={id} style={[styles.payment, i === all.length - 1 && base.rowLast]}>
+            <View style={styles.owed}>
+              <Tap label={`${owedLine(r)}, ${r.done ? say : r.when}`} accessibilityState={{ expanded: open === id }} disabled={r.done} onPress={() => setOpen(o => (o === id ? '' : id))} style={styles.owedWords}>
+                <Txt w="semi" s={17} l={22} style={r.done && styles.struck}>{owedLine(r)}</Txt>
+                <Txt s={15} l={19} c={late && !r.done ? look.tomatoDeep : look.quiet}>{r.done ? say : r.when[0].toUpperCase() + r.when.slice(1)}</Txt>
+              </Tap>
+              <Pill
+                text={r.done ? 'Undo' : say}
+                label={r.done ? `Undo: ${owedLine(r)}` : `${say}: ${owedLine(r)}`}
+                size={16}
+                height={44}
+                bg={r.done ? look.chip : look.sunMid}
+                color={ink}
+                onPress={async () => {
+                  setOpen('');
+                  if (r.done) {
+                    setSettled(s => s.filter(x => idOf(x) !== id));
+                    for (const l of r.loans) await LoanStore.putBack(l);
+                    return;
+                  }
+                  setSettled(s => [...s.filter(x => idOf(x) !== id), r]);
+                  for (const l of r.loans) await LoanStore.setDone(l.id, true);
+                }}
+              />
+            </View>
+            {open === id && !r.done ? (
+              <View style={styles.owedMore}>
+                {r.loans.map(l => (
+                  <Txt key={l.id} s={15} l={20} c={look.soft}>
+                    {rupees(l.amount)}{l.left < l.amount ? `, ${rupees(l.left)} left,` : ''} on {dateName(l.at, false)}
+                  </Txt>
+                ))}
+                <Tap label={`Remove: ${owedLine(r)}`} onPress={() => LoanStore.remove(r.loans.map(l => l.id))} style={styles.owedRemove}><Txt w="semi" s={15} c={look.tomatoDeep}>Remove</Txt></Tap>
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+};
+
 const BillRow: React.FC<{ bill: Bill; now: number; last: boolean; paid: boolean; onPaid: (on: boolean) => void }> = ({ bill, now, last, paid, onPaid }) => {
   const title = billReminder(bill);
   const set = useReminders().find(r => !r.done && r.title === title);
@@ -352,5 +426,9 @@ const styles = StyleSheet.create({
   none: { marginTop: 8 },
   turnOn: { alignSelf: 'flex-start', marginTop: 14, paddingHorizontal: 24 },
   bill: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 58, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: look.line },
+  owed: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 62, paddingVertical: 6 },
+  owedWords: { flex: 1, minWidth: 0, minHeight: 48, justifyContent: 'center' },
+  owedMore: { gap: 4, paddingBottom: 6 },
+  owedRemove: { height: 44, alignSelf: 'flex-start', justifyContent: 'center' },
   paid: { height: 44, paddingHorizontal: 12, justifyContent: 'center' },
 });
