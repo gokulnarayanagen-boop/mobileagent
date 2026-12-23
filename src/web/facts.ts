@@ -3,6 +3,7 @@
  * how to tell them from questions about the user or the phone, what to look
  * up, and which parts of the pages found answer them.
  */
+import { webWords } from '../agent/AppSearch';
 import type { ChatMessage } from '../types/ui';
 
 const HELLO = /^(?:(?:hey|hi|hello|ok|okay|so|and|also|but|well|please|btw|by\s+the\s+way|dex)[\s,]+)+/i;
@@ -59,6 +60,97 @@ export function asksFact(prompt: string): boolean {
     const bare = w.replace(/[^\p{L}\p{N}-]/gu, '');
     return bare.length > 1 && !EMPTY.test(bare);
   });
+}
+
+const LOOK_FOR =
+  /^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:i\s+(?:want|need)\s+to\s+)?((?:search|google|browse)(?:\s+(?:up|for|about))*|(?:check|look)(?:\s+(?:up|for|about))+|(?:find|get|give|show)\s+(?:me\s+)?(?:out\s+)?(?:(?:some|more|the|all)\s+)*(?:(?:details?|info(?:rmation)?)\s+(?:about|on|of|for)|about))\s+(.+)$/i;
+/** Looked for on the phone or in the text at hand, or no thing at all. */
+const NOT_A_THING =
+  /\b(?:updates?|errors?|bugs?|mistakes?|typos?|spelling|grammar|virus(?:es)?|malware|signals?|networks?|internet|devices?|songs?|music|videos?|something|anything|more|numbers?|emails?|mails?|address|name)\b|^(?:if|whether|that|what|who|when|where|how|why|in|on|at|to)\b/i;
+
+/** "Check for Virat Kohli", "search black holes": the thing to look up, or null when it is something here. */
+export function lookFor(prompt: string): string | null {
+  const m = prompt.trim().replace(HELLO, '').match(LOOK_FOR);
+  if (!m) return null;
+  const what = m[2].replace(/\s+(?:please|(?:in|on|from)\s+(?:the\s+)?(?:web|internet|net|google))\s*$/i, '').replace(/[\s.!?]+$/, '').trim();
+  const words = what.split(/\s+/);
+  if (words.length > 10 || !/\p{L}{2}/u.test(what) || /\n|https?:/i.test(what)) return null;
+  if (OWN.test(what) || POINTS.test(what) || HERE.test(what) || NOT_A_THING.test(what)) return null;
+  return OWN_WORK.test(what) && !/^(?:search|google|browse)/i.test(m[1]) ? null : what;
+}
+
+const SMALL_TALK =
+  /^(?:hi+|hey+|hello|yo|ok(?:ay)?|thanks?|thank\s+you|good\s+(?:morning|night|evening|afternoon)|bye|yes|no|yeah|nope|sure|great|nice|cool|wow|lol|h+m+|stop|continue|go\s+on|more|again|sorry)(?:[\s,]+(?:dex|bro|buddy|there|so\s+much|a\s+lot|please|that['’]?s\s+(?:good|great|nice|all)))*[\s.!?]*$/i;
+const WRITING = /\b(?:write|rewrite|rephrase|translate|summari[sz]e|poem|essay|joke|riddle|code|script|regex|story)\b|\d\s*[%+*/=x-]\s*\d/i;
+
+/** With the globe on, everything goes to the web but small talk, what is the user's own, and writing. */
+export function forTheWeb(prompt: string): boolean {
+  const q = bareQuestion(prompt.trim().replace(/^(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:(?:show|tell|give|find|get)\s+me\s+)?/i, ''));
+  if (SMALL_TALK.test(prompt.trim()) || SMALL_TALK.test(q) || WRITING.test(q) || !asked(q).length) return false;
+  return !/\b(?:my|mine|our|ours|you|your|yours|u|ur)\b/i.test(q) && !POINTS.test(q.replace(LOOSE, ' ').replace(/\b(?:this|these)\s+(?:week|month|season|days|time)\b/gi, ' '));
+}
+
+const SOMEONE = /\b(?:he|she|him|his|hers|her)\b/i;
+const THING = /\b(?:it|its)\b/i;
+const OF_THEM =
+  /^(?:(?:and|also|what\s+about|how\s+about|all|total|full|list|details?|info(?:rmation)?|of|the|current|latest|recent|search|check|look|up|for|google|show|give|get|me|about)\s+)*(?:his|her|its)\s+\p{L}/iu;
+/** Somebody's own number or home: never for the web. */
+const PRIVATE = /\b(?:phone|mobile|contact|whatsapp|email|address)\b|\bnumber\b(?!\s+of)/i;
+const SMALL =
+  /^(?:he|she|him|his|hers|her|it|its|all|total|full|list|details?|info|information|of|the|a|an|and|also|current|currently|latest|recent|now|so|far|till|until|date|many|much|number|how|what|whats|who|whos|when|where|which|why|is|are|was|were|did|does|do|has|have|had|any|me|show|give|get|tell|check|search|look|up|for|google|about|old|tall|please)$/i;
+
+/** Who or what a question was about: "who is Virat Kohli" → "Virat Kohli". */
+function subjectOf(text: string): string | null {
+  const looked = webWords(text) ?? lookFor(text);
+  const q = bareQuestion(text).replace(/[?.!\s]+$/, '');
+  const m =
+    looked ??
+    (!asksFact(text)
+      ? null
+      : /\b(?:did|does)\b/i.test(q)
+        ? q.match(/\b(?:did|does)\s+((?:\p{Lu}[\p{L}.'’-]*(?:\s+|$))+)/u)?.[1]
+        : (q.match(/^(?:who|what|where|when|how\s+\w+)(?:['’]?s|\s+(?:is|was|are|were))\s+(.+?)(?:\s+(?:born|from|living|married|doing|now))*$/i)?.[1] ??
+          q.match(/^(.+?)(?:['’]s)?\s+(?:age|height|net\s+worth|biography|history|date\s+of\s+birth)$/i)?.[1] ??
+          (/\b(?:tell\s+me|know)\s+about\s/i.test(text) ? q : null)));
+  const who = m?.trim().replace(/(?:['’]s)$/, '');
+  return who && who.split(/\s+/).length <= 6 ? who : null;
+}
+
+export interface Meant {
+  /** The question with the name in it. */
+  prompt: string;
+  /** What to search for. */
+  look: string;
+  who: string;
+}
+
+/** "All of his centuries", after "check for Virat Kohli": the question with his name in it. */
+export function whoIsMeant(prompt: string, history: ChatMessage[]): Meant | null {
+  const q = bareQuestion(prompt);
+  const loose = q.replace(LOOSE, ' ');
+  const person = SOMEONE.test(loose);
+  if (!person && !THING.test(loose)) return null;
+  const asks = ASKS.test(q) || OF_THEM.test(q) || LEAD.test(prompt.trim().replace(HELLO, ''));
+  const rest = q.replace(/^(?:(?:and|also|(?:what|how)\s+about)\s+)+/i, '');
+  if (!asks || q.split(/\s+/).length > 22 || OWN.test(loose) || HERE.test(q) || OWN_WORK.test(rest) || SWITCH.test(q) || PRIVATE.test(q)) return null;
+  // The last thing the user named; questions that only say "his" are about the same one.
+  let who: string | null = null;
+  for (let i = history.length - 1; i >= 0 && !who; i -= 1) {
+    const m = history[i];
+    if (m.role !== 'user') continue;
+    if (m.attachments?.length) return null;
+    who = subjectOf(m.text);
+    // "It" can be anything: only what was just looked up.
+    if (!person && !(who && history[i + 1]?.sources?.length)) return null;
+    if (!who && !SOMEONE.test(m.text)) return null;
+  }
+  if (!who) return null;
+  const name = who;
+  const told = q.replace(person ? SOMEONE : THING, (w, at: number, all: string) =>
+    /^(?:his|hers|its)$/i.test(w) || (/^her$/i.test(w) && /^\s+\p{L}/u.test(all.slice(at + w.length))) ? `${name}’s` : name,
+  );
+  const more = q.replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter(w => w && !SMALL.test(w));
+  return { prompt: told, look: [name, ...more].join(' ').slice(0, 160), who };
 }
 
 /** "What is the college?", "who is the sender": something in this chat, not the world. */
@@ -163,10 +255,12 @@ function fit(page: FactPage, want: string[], place: number): number {
   const text = new Set(wordsIn(page.text));
   const inTitle = want.filter(w => title.includes(w)).length;
   const inText = want.filter(w => text.has(w)).length;
-  const extra = title.filter(w => !want.includes(w) && !FILLER.has(w)).length;
+  const extra = title.filter(w => !want.includes(w) && !FILLER.has(w) && !/^(?:list|of|by|in|on|at|to|or)$/.test(w)).length;
+  // "List of international cricket centuries by Virat Kohli": about exactly this.
+  const whole = want.length > 2 && inTitle === want.length ? 0.35 : 0;
   // "Ramayana (2026 film)", when no film was asked for.
   const other = /\((?!.*\b(?:india|country|city|state|planet)\b)[^)]+\)$/i.test(page.title) && wordsIn(page.title.replace(/^.*\(/, '')).every(w => !want.includes(w));
-  return (inTitle * 1.5 + inText) / want.length + (extra ? 0 : 0.25) - Math.min(extra, 4) * 0.2 - place * 0.12 - (other ? 0.4 : 0);
+  return whole + (inTitle * 1.5 + inText) / want.length + (extra ? 0 : 0.25) - Math.min(extra, 4) * 0.2 - place * 0.12 - (other ? 0.4 : 0);
 }
 
 /** The pages that are about the question, the best first. */
@@ -257,12 +351,15 @@ const A_QUESTION = /^(?:who|what|which|whose|when|where|why|how|is|are|was|were|
 const TO_DEX = /\b(?:my|mine|we|our|you|your|yours|u|ur|dex)\b/i;
 
 /** The words for the "Google it" button under a reply, or null when the question isn't one for the web. */
-export function googleWords(question: Pick<ChatMessage, 'text' | 'attachments'> | undefined, reply: Pick<ChatMessage, 'toolCalls' | 'sources'>, isPersonal: (tool: string) => boolean): string | null {
+export function googleWords(question: Pick<ChatMessage, 'text' | 'attachments'> | undefined, reply: Pick<ChatMessage, 'toolCalls' | 'sources'>, isPersonal: (tool: string) => boolean, before: ChatMessage[] = []): string | null {
   if (!question?.text || question.attachments?.length || reply.toolCalls?.some(t => isPersonal(t.toolName))) return null;
+  const did = reply.toolCalls?.some(t => t.status === 'success' && !/^(?:web_search|summarize_chat|needle_pick)$/.test(t.toolName));
+  const named = did && !reply.sources?.length ? null : webWords(question.text) ?? lookFor(question.text) ?? whoIsMeant(question.text, before)?.prompt;
+  if (named) return named.slice(0, 200);
   const q = bareQuestion(question.text).replace(/\s+/g, ' ').slice(0, 200);
   if (q.length < 3 || /https?:/i.test(q)) return null;
   if (reply.sources?.length || asksFact(q)) return q;
-  if (reply.toolCalls?.some(t => t.status === 'success' && !/^(?:web_search|summarize_chat|needle_pick)$/.test(t.toolName))) return null;
+  if (did) return null;
   const asks = A_QUESTION.test(q) || (/\?\s*$/.test(question.text) && q.split(' ').length > 2);
   return asks && q.split(' ').length > 1 && !TO_DEX.test(q) && !HERE.test(q) && !SWITCH.test(q) && !POINTS.test(q.replace(LOOSE, ' ')) ? q : null;
 }

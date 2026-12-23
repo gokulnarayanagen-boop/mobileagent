@@ -201,11 +201,11 @@ export const ComposerPlusSheet: React.FC<ComposerPlusSheetProps> = ({
             {onToggleWebSearch ? (
               <ListRow
                 title="Search the web"
-                subtitle="For your next message. Only the search words leave your phone."
+                subtitle="Every question, until you turn it off. Only the search words leave your phone."
                 icon={Globe}
                 tint="blue"
                 right={onBadge(webSearchOn)}
-                accessibilityLabel={`Search the web for the next message, ${webSearchOn ? 'on' : 'off'}`}
+                accessibilityLabel={`Search the web for every question, ${webSearchOn ? 'on' : 'off'}`}
                 onPress={() => later(onToggleWebSearch)}
               />
             ) : null}

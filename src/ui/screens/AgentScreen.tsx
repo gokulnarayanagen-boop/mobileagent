@@ -45,6 +45,7 @@ import {
   nextAgentId,
   runAgentTurn,
 } from '../../agent/AgentOrchestrator';
+import { loadJson, saveJson } from '../../day/keep';
 import { isPersonalTool } from '../../cloud/CloudEngine';
 import { llamaEngine } from '../../llm/LlamaEngine';
 import { googleWords } from '../../web/facts';
@@ -231,6 +232,8 @@ function deriveChatTitle(prompt: string): string {
 }
 
 /** For looking at what it is about: rules read English. */
+const GLOBE_KEY = 'mobileagent.chat.globe.v1';
+
 const inEnglish = (m: ChatMessage): ChatMessage => (m.english ? { ...m, text: m.english } : m);
 
 export const AgentScreen: React.FC<AgentScreenProps> = ({
@@ -269,7 +272,17 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   /** The sent message being edited in the composer. */
   const [editing, setEditing] = useState<{ msgId: string; index: number } | null>(null);
   /** 🌐 switched on for the next message (from the + sheet). */
-  const [webNext, setWebNext] = useState(false);
+  // The globe in the box: every question is looked up online, until it is turned off. Not there when web search is off.
+  const [globe, setGlobe] = useState(false);
+  const webAllowed = preferences.webSearch?.enabled !== false;
+  const webOn = globe && webAllowed;
+  useEffect(() => {
+    loadJson<boolean>(GLOBE_KEY, false).then(on => setGlobe(on === true)).catch(() => undefined);
+  }, []);
+  const flipWeb = useCallback(() => {
+    setGlobe(!globe);
+    saveJson(GLOBE_KEY, !globe).catch(() => undefined);
+  }, [globe]);
   /** ✦ Smart answer (Claude in the cloud) for the next message. */
   const [smartNext, setSmartNext] = useState(false);
   const cloud = { ...DEFAULT_CLOUD, ...(preferences.cloud ?? {}) };
@@ -526,7 +539,6 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       speakStopRef.current = null;
       setBubbleMenuId(null);
       setEditing(null);
-      setWebNext(false);
       setSmartNext(false);
       let replyText = '';
 
@@ -618,7 +630,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           toolPolicies,
           chatSummary: session.contextSummary ?? null,
           temporary: !!session.temporary,
-          forceWebSearch: webNext,
+          forceWebSearch: webOn,
           attachments: atts.length ? atts : undefined,
           smart: smartNext && smartReady,
           fromVoice: !!opts?.fromVoice,
@@ -792,7 +804,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
       session.temporary,
       toolPolicies,
       voiceSettings,
-      webNext,
+      webOn,
     ],
   );
 
@@ -1561,7 +1573,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 Array.isArray(msg.followUps) &&
                 msg.followUps.length > 0;
               const asked = session.messages[idx - 1];
-              const google = msg.isStreaming || !msg.text ? null : googleWords(asked?.role === 'user' ? inEnglish(asked) : undefined, inEnglish(msg), isPersonalTool);
+              const google = msg.isStreaming || !msg.text ? null : googleWords(asked?.role === 'user' ? inEnglish(asked) : undefined, inEnglish(msg), isPersonalTool, session.messages.slice(Math.max(0, idx - 13), Math.max(0, idx - 1)).map(inEnglish));
               return (
                 <View key={msg.id} style={styles.assistantTurn}>
                   {msg.cloudModel ? (
@@ -1793,7 +1805,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           </TouchableOpacity>
         ) : null}
 
-        {editing || webNext || smartNext || pendingAtts.length > 0 || readingLabel ? (
+        {editing || smartNext || pendingAtts.length > 0 || readingLabel ? (
           <View style={styles.trayRow}>
             {smartNext && smartLabel ? (
               <TrayPill
@@ -1811,14 +1823,6 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               />
             ))}
             {readingLabel ? <ReadingChip label={readingLabel} /> : null}
-            {webNext ? (
-              <TrayPill
-                icon={Globe}
-                label="Web search"
-                hint="Only the search words leave your phone"
-                onRemove={() => setWebNext(false)}
-              />
-            ) : null}
             {editing ? (
             <View style={styles.editBanner}>
               <Pencil size={14} color={colors.accentBright} />
@@ -1883,7 +1887,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 value={inputText}
                 onChangeText={setInputText}
                 onFocus={readChatEarly}
-                placeholder="Ask or tell Dex"
+                placeholder={webOn ? 'Ask the web' : 'Ask or tell Dex'}
                 placeholderTextColor="#4C5F5C"
                 selectionColor="#0B7D70"
                 cursorColor="#0B7D70"
@@ -1891,6 +1895,11 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 multiline
                 maxLength={1000}
               />
+              {webAllowed ? <TouchableOpacity accessibilityRole="switch" accessibilityState={{ checked: webOn }} accessibilityLabel="Search the web for every question" activeOpacity={0.7} style={styles.globeBtn} onPress={flipWeb}>
+                <View key={webOn ? 'on' : 'off'} style={[styles.globe, webOn && styles.globeOn]}>
+                  <Globe size={20} color={ink} strokeWidth={webOn ? 2.3 : 2} />
+                </View>
+              </TouchableOpacity> : null}
               {hasSendText ? null : (
                 <TouchableOpacity accessibilityRole="button" accessibilityLabel="Say it instead of typing" activeOpacity={0.7} style={styles.boxBtn} onPress={() => setIsDictating(true)}>
                   <Mic size={21} color={ink} />
@@ -1955,8 +1964,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
         onAddReminder={onOpenSheet ? () => onOpenSheet('plans') : undefined}
         onTemporaryChat={onNewTemporaryChat}
         temporaryActive={!!session.temporary}
-        webSearchOn={webNext}
-        onToggleWebSearch={() => setWebNext(v => !v)}
+        webSearchOn={webOn}
+        onToggleWebSearch={webAllowed ? flipWeb : undefined}
         onAttach={Files.isAvailable() ? handleAttach : undefined}
         smartOn={smartNext}
         smartLabel={smartLabel}
@@ -2385,6 +2394,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  globeBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+  // White from the start: a colour that comes later would lose the round corners.
+  globe: { width: 34, height: 34, borderRadius: 17, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
+  globeOn: { backgroundColor: '#2DD4BF' },
   input: {
     flex: 1,
     minHeight: 44,

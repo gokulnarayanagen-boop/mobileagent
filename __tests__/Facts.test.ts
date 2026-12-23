@@ -2,7 +2,7 @@
 import { createAgentOrchestrator, type AgentContext } from '../src/agent/AgentOrchestrator';
 import { planContext } from '../src/agent/ContextWindow';
 import type { ChatMessage } from '../src/types/ui';
-import { ageFrom, asksFact, bareQuestion, bestPages, factQuery, factsForModel, googleWords, mayBeAboutChat, parseWikiPages, partFor, saysNotFound, type FactPage } from '../src/web/facts';
+import { ageFrom, asksFact, bareQuestion, bestPages, factQuery, factsForModel, forTheWeb, googleWords, lookFor, mayBeAboutChat, parseWikiPages, partFor, saysNotFound, whoIsMeant, type FactPage } from '../src/web/facts';
 
 test.each([
   'how tall is mount everest', 'Who invented the telephone?', "what's photosynthesis", 'tell me about Nellore', 'can you tell me the capital of France', 'capital of Australia', 'Virat Kohli age',
@@ -34,12 +34,55 @@ test('what is searched for', () => {
   expect(factQuery('full form of ISRO')).toBe('ISRO');
 });
 
+test.each([
+  ['Check for Virat Kohli', 'Virat Kohli'], ['search for Virat Kohli', 'Virat Kohli'], ['search black holes on the web', 'black holes'], ['can you please look up the Eiffel Tower?', 'the Eiffel Tower'],
+  ['google ISRO', 'ISRO'], ['give me details about Virat Kohli', 'Virat Kohli'], ['I want to search for best phones under 20000', 'best phones under 20000'], ['find about black holes', 'black holes'],
+])('to look up: %s', (q, what) => expect(lookFor(q)).toBe(what));
+
+test.each([
+  'check for updates', 'check my battery', 'check for new messages', 'search my photos', 'search for songs', 'look for my resume', 'check if the wifi is on', 'check the spelling', 'look at this', 'check for it',
+  'search for a file', 'find my phone', 'show me the calendar', 'check for a good name', 'check for missed calls', 'search', 'check for errors in this', 'give me more', 'look for something', 'search for him',
+])('not to look up: %s', q => expect(lookFor(q)).toBeNull());
+
+test.each(['best phones under 20000', 'which phone should I buy', 'show me hotels in Goa', 'pushpa 2 collection', 'what happened in Chennai today', 'how to make dosa', 'can you find me a biryani recipe', 'trains to Goa this week'])('with the globe on, to the web: %s', q => expect(forTheWeb(q)).toBe(true));
+test.each(['hi', 'Thanks!', 'ok dex', 'good morning', 'who are you', 'what is my balance', 'write a poem about rain', 'translate good morning to Hindi', '25 * 4', 'what does that mean', 'tell me more', 'when is our anniversary', 'yes please'])('also with the globe on, not to the web: %s', q => expect(forTheWeb(q)).toBe(false));
+
+const chat = (...texts: Array<string | [string, boolean]>): ChatMessage[] =>
+  texts.flatMap((t, i) => {
+    const [text, found] = Array.isArray(t) ? t : [t, false];
+    return [
+      { id: `u${i}`, role: 'user', text, timestamp: i },
+      { id: `a${i}`, role: 'assistant', text: 'Yes.', timestamp: i, sources: found ? [{ title: 'x', url: 'https://x', site: 'x' }] : undefined },
+    ] as ChatMessage[];
+  });
+
+test('"his" is the one asked about before', () => {
+  const asked = chat('Check for Virat Kohli');
+  expect(whoIsMeant('I need to know all of his current his centuries', asked)).toEqual({ prompt: 'all of Virat Kohli’s current his centuries', look: 'Virat Kohli centuries', who: 'Virat Kohli' });
+  expect(whoIsMeant('how old is he', chat('who is virat kohli'))).toEqual({ prompt: 'how old is virat kohli', look: 'virat kohli', who: 'virat kohli' });
+  // Through questions that only say "his", and a search in Google.
+  expect(whoIsMeant('what about his wife?', chat('Search for Virat Kohli in googl5', 'how old is he'))?.look).toBe('Virat Kohli wife');
+  expect(whoIsMeant('where was she born', chat('tell me about Marie Curie'))?.prompt).toBe('where was Marie Curie born');
+  expect(whoIsMeant('when did she get her prize', chat('when was Marie Curie born'))?.prompt).toBe('when did Marie Curie get her prize');
+  expect(whoIsMeant('her husband', chat('when did Marie Curie die'))?.prompt).toBe('Marie Curie’s husband');
+  expect(whoIsMeant('how tall is it', chat(['what is the Eiffel Tower', true]))?.prompt).toBe('how tall is the Eiffel Tower');
+});
+
+test.each([
+  ['how old is he', ['call Ravi']], ['what did he say', ['who is Virat Kohli', 'any messages from Ravi?']], ['call him', ['who is Virat Kohli']], ['send him hi', ['check for Virat Kohli']], ['what is his number', ['who is Virat Kohli']],
+  ['how tall is it', ['what is the Eiffel Tower']], ['is it on', [['what is a torch', true]]], ['write a poem about him', ['who is Virat Kohli']], ['how old is he', []], ['how long does it take to learn guitar', [['what is a guitar', true]]],
+  ['should I call him', ['who is Virat Kohli']], ['how old is he', ['who wrote the Ramayana']], ['did he call me', ['who is Virat Kohli']],
+] as Array<[string, Array<string | [string, boolean]>]>)('nobody to look up in "%s" after %j', (q, before) => expect(whoIsMeant(q, chat(...before))).toBeNull());
+
 const page = (title: string, text: string, image?: string): FactPage => ({ title, text, image, url: `https://en.wikipedia.org/wiki/${title.replace(/ /g, '_')}` });
 const EVEREST = page('Mount Everest', 'Mount Everest is the highest mountain on Earth above sea level. It lies in the Himalayas. Its height was most recently measured in 2020 as 8,848.86 m. It attracts many climbers. The first ascent was by Tenzing Norgay and Edmund Hillary in 1953.');
 
 test('the page about it comes first; a film of that name and pages about something else do not', () => {
   const found = [page('Ramayana (2026 film)', 'Ramayana is a 2026 Indian film.'), page('Ramayana', 'The Ramayana is a Sanskrit epic. Tradition names Valmiki as its author.'), page('Gold (2018 film)', 'Gold is a film.')];
   expect(bestPages('who wrote the ramayana', found).map(p => p.title)).toEqual(['Ramayana', 'Ramayana (2026 film)']);
+  const kohli = [page('Virat Kohli', 'Virat Kohli is an Indian cricketer with 88 centuries.'), page('List of international cricket centuries by Virat Kohli', 'Virat Kohli has made 88 centuries, 30 in Test cricket.')];
+  expect(bestPages('Virat Kohli centuries', kohli)[0].title).toMatch(/^List of/);
+  expect(bestPages('Virat Kohli', kohli)[0].title).toBe('Virat Kohli');
   expect(bestPages('what is the capital of peru', [page('Ocean', 'Water.')])).toEqual([]);
 });
 
@@ -98,9 +141,9 @@ describe('in the chat', () => {
     } as unknown as AgentContext;
     return {
       urls, asked,
-      async say(text: string, history: ChatMessage[] = []) {
+      async say(text: string, history: ChatMessage[] = [], globe = false) {
         const r = { reply: '', sources: [] as any[], cards: [] as string[] };
-        await engine.runAgentTurn(text, history, ctx, { cancelled: false }, { onTextDelta: (t: string) => { r.reply = t; }, onSources: (s: any[]) => { r.sources = s; }, onA2UIMessages: (_m: unknown, id?: string) => { if (id) r.cards.push(id); }, onToolTraceUpsert: () => {}, onComplete: () => {} } as any);
+        await engine.runAgentTurn(text, history, { ...ctx, forceWebSearch: globe }, { cancelled: false }, { onTextDelta: (t: string) => { r.reply = t; }, onSources: (s: any[]) => { r.sources = s; }, onA2UIMessages: (_m: unknown, id?: string) => { if (id) r.cards.push(id); }, onToolTraceUpsert: () => {}, onComplete: () => {} } as any);
         return r;
       },
     };
@@ -115,6 +158,46 @@ describe('in the chat', () => {
     expect(d.asked).toHaveLength(1);
     expect(d.asked[0]).toContain('8,848.86 m');
     expect(d.urls.every(u => u.includes('Mount%20Everest'))).toBe(true);
+  });
+
+  const KOHLI = page('Virat Kohli', 'Virat Kohli (born 5 November 1988) is an Indian cricketer. He has made 88 centuries in international cricket.');
+
+  test('"check for", then "his": both looked up', async () => {
+    const d = dex({ net: KOHLI, says: 'He has made 88 centuries. [1]' });
+    const first = await d.say('Check for Virat Kohli');
+    expect(first.sources).toHaveLength(1);
+    expect(d.asked[0]).toContain('sentences: Tell me about Virat Kohli');
+    d.urls.length = 0;
+    const r = await d.say('I need to know all of his current his centuries', chat('Check for Virat Kohli'));
+    expect(r.reply).toBe('He has made 88 centuries. [1]');
+    expect(d.urls.some(u => u.includes('wikipedia') && u.includes('Virat%20Kohli%20centuries'))).toBe(true);
+  });
+
+  test('the globe: what is not a plain fact is looked up too, but nothing of the user’s own', async () => {
+    const d = dex({ net: KOHLI });
+    await d.say('which cricket bat should I buy');
+    expect(d.urls).toEqual([]);
+    await d.say('which cricket bat should I buy', [], true);
+    expect(d.urls.length).toBeGreaterThan(0);
+    d.urls.length = 0;
+    const file = { id: 'a', kind: 'pdf' as const, name: 'Resume_Asha.pdf', path: '/x', text: 'Asha, Acme College, Kotlin', staysHere: true };
+    const history = [{ id: '1', role: 'user', text: 'read it', timestamp: 1, attachments: [file] }, { id: '2', role: 'assistant', text: 'A resume.', timestamp: 2 }] as ChatMessage[];
+    for (const q of ['thanks', 'what is my balance', 'write a poem about rain']) await d.say(q, [], true);
+    for (const q of ['compare Acme College with others', 'what is the college']) await d.say(q, history, true);
+    expect(d.urls).toEqual([]);
+  });
+
+  test('someone the user knows is not looked up, however it is asked', async () => {
+    const d = dex({ net: KOHLI, contacts: ['Asha Rao'] });
+    await d.say('check for asha');
+    await d.say('Check for Asha Rao');
+    await d.say('I need to know his age', chat('who is asha rao'));
+    await d.say('what are all of her awards', chat('who is Asha'));
+    expect(d.urls).toEqual([]);
+    const off = dex({ web: false });
+    await off.say('check for Virat Kohli');
+    await off.say('how old is he', chat('check for Virat Kohli'));
+    expect(off.urls).toEqual([]);
   });
 
   test('a number that is not on the page: the page’s own words instead', async () => {

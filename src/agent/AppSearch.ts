@@ -1,4 +1,4 @@
-import { matchAppName, type NamedApp } from './AppNames';
+import { editDistance, matchAppName, type NamedApp } from './AppNames';
 
 /** "Open Brave and search for cricket scores", "search lofi on YouTube". */
 export interface AppSearch {
@@ -37,6 +37,13 @@ const KNOWN: Record<string, string> = {
   'prime video': 'com.amazon.avod.thirdpartyclient',
 };
 const ANY_BROWSER = /^(?:(?:my\s+)?(?:web\s+)?browser|google|internet|web)$/i;
+/** "Googl5", "gogle", "youtub": one slip away from a name that is searched in. */
+const SLIPS = ['google', 'youtube', 'netflix', 'spotify', 'hotstar', 'firefox'];
+const nameMeant = (name: string): string => {
+  if (KNOWN[name] || ANY_BROWSER.test(name)) return name;
+  if (/^g[o0]+g+(?:el|al|il)$/.test(name)) return 'google';
+  return SLIPS.find(n => name[0] === n[0] && name.length > 4 && editDistance(name, n) === 1) ?? name;
+};
 const BROWSERS = new Set([
   'com.android.chrome',
   'com.brave.browser',
@@ -73,11 +80,17 @@ function parseSearch(p: string): AppSearch | null {
   }
   // "Restaurants in Chennai" is not an app: only names known to be one.
   const inApp = p.match(SEARCH_IN);
-  const name = inApp?.[2].trim().toLowerCase() ?? '';
+  const name = nameMeant(inApp?.[2].trim().toLowerCase() ?? '');
   if (inApp && (KNOWN[name] || ANY_BROWSER.test(name))) {
     return { app: name, query: inApp[1].trim() };
   }
   return null;
+}
+
+/** The words of a search in Google or a browser, not in another app. */
+export function webWords(raw: string): string | null {
+  const s = parseAppSearch(raw);
+  return s && !s.play && (!s.app || ANY_BROWSER.test(s.app)) ? s.query : null;
 }
 
 export interface FoundVideo {

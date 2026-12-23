@@ -89,7 +89,7 @@ import { argsFromAsk, askFromArgs, parseFindFile, type FileAsk } from '../files/
 import { buildSendFileSurface, buildSendOpenedSurface, parseSendFile, type SendApp, type SendFileAsk } from '../files/sendFile';
 import { buildPhotosSurface, isFolder, parsePhotos, type PhonePhoto, type PhotoAsk, photoQuery, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
 import { type PhoneFile, placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
-import { ageFrom, asksFact, factQuery, factsForModel, factText, mayBeAboutChat, notChecked, partFor, saysNotFound } from '../web/facts';
+import { ageFrom, asksFact, factQuery, factsForModel, factText, forTheWeb, lookFor, mayBeAboutChat, notChecked, partFor, saysNotFound, whoIsMeant } from '../web/facts';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
 import { findOnScreen, isRiskyTap, listedChoices, parseScreenQuestion, parseTapCommand, tapChoices, type TapCommand } from './TapCommand';
 import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
@@ -2272,6 +2272,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   }
 
   /** Question → search words, with names, numbers and emails taken out. */
+  /** Written like names, so that people the user knows are noticed and kept out. */
+  const namesUp = (text: string, who: string): string =>
+    text.replace(who, who.replace(/(^|\s)(\p{Ll})/gu, (_, gap: string, c: string) => gap + c.toUpperCase()));
+
   async function prepareSearch(prompt: string, ctx: AgentContext) {
     const raw = buildSearchQuery(prompt) || prompt.trim();
     const names = personalNames(ctx.preferences);
@@ -2302,10 +2306,14 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     look = prompt,
     /** A fact: answered from the AI's memory, and marked so, when it can't be looked up. */
     fact = false,
+    /** Who or what it is about, when that is known. */
+    who = '',
   ): Promise<void> {
     const prep = await prepareSearch(look, ctx);
     if (token.cancelled) return;
-    if (!prep.query && fact) {
+    const left = prep.query.toLowerCase();
+    const known = !!who && prep.removed.length > 0 && !who.toLowerCase().split(/\s+/).some(w => w.length > 2 && left.includes(w));
+    if ((!prep.query || known) && fact) {
       // Only the name of someone the user knows: not a question for the web.
       if (llm.isLoaded()) await runLocalLlmMode(prompt, history, ctx, token, callbacks);
       else await runDirectNativeMode(prompt, ctx, token, callbacks);
@@ -5425,7 +5433,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
       return;
     }
-    // Web search only for current-events questions or when 🌐 is on.
+    // Web search for facts and current events, and for nearly everything when 🌐 is on.
     const webSettings: WebSearchSettings = {
       ...DEFAULT_WEB_SEARCH,
       ...(ctx.preferences.webSearch ?? {}),
@@ -5445,20 +5453,37 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, `weather in ${place}`);
       return;
     }
-    if (ctx.forceWebSearch || (webSettings.enabled && !past && needsWebSearch(prompt))) {
-      if (!webSettings.enabled) {
-        callbacks.onTextDelta(
-          'Web search is turned off. Turn it on in Phone access & safety › Web search.',
-        );
-        return;
-      }
+    // "All of his centuries", after a question about Virat Kohli: with the name in it.
+    const ofChat = !!past || mayBeAboutChat(prompt, history, personalTurns(history));
+    const online = webSettings.enabled;
+    const meant = online && !ofChat ? whoIsMeant(prompt, history) : null;
+    if (meant) {
+      const current = needsWebSearch(meant.prompt);
+      await runWebRoute(meant.prompt, history, ctx, webSettings, token, callbacks, namesUp(current ? meant.prompt : meant.look, meant.who), true, meant.who);
+      return;
+    }
+    if (ctx.forceWebSearch && !online) {
+      callbacks.onTextDelta('Web search is turned off. Turn it on in **Phone access › Web search**.');
+      return;
+    }
+    if (online && !past && needsWebSearch(prompt)) {
       await runWebRoute(prompt, history, ctx, webSettings, token, callbacks);
       return;
     }
     // "How tall is Everest?": looked up first, so the answer isn't a guess.
     // Never when it may be about something of the user's in this chat.
-    if (webSettings.enabled && !past && asksFact(prompt) && !mayBeAboutChat(prompt, history, personalTurns(history))) {
+    if (online && !ofChat && asksFact(prompt)) {
       await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, factQuery(prompt), true);
+      return;
+    }
+    // "Check for Virat Kohli", "search black holes".
+    const what = online && !ofChat ? lookFor(prompt) : null;
+    if (what) {
+      await runWebRoute(`Tell me about ${what}`, history, ctx, webSettings, token, callbacks, namesUp(what, what), true, what);
+      return;
+    }
+    if (ctx.forceWebSearch && !ofChat && forTheWeb(prompt)) {
+      await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, prompt, true);
       return;
     }
     // Needle picks the actions when there's no chat model, or the model is

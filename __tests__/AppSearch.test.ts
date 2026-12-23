@@ -1,4 +1,4 @@
-import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, searchUrl } from '../src/agent/AppSearch';
+import { webWords, asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, searchUrl } from '../src/agent/AppSearch';
 import { parseLinkedCommand } from '../src/mesh/LinkedDevices';
 
 test('understands open and search', () => {
@@ -6,6 +6,13 @@ test('understands open and search', () => {
   expect(parseAppSearch('open and search for cricket scores')).toEqual({ app: '', query: 'cricket scores' });
   expect(parseAppSearch('Can you open YouTube and then search lofi music?')).toEqual({ app: 'YouTube', query: 'lofi music' });
   expect(parseAppSearch('search for lofi on youtube')).toEqual({ app: 'youtube', query: 'lofi' });
+});
+
+test('a slip in the name of Google or YouTube is still that', () => {
+  for (const g of ['google', 'googl5', 'gogle', 'googel', 'goggle', 'Googlr']) expect([g, parseAppSearch(`Search for Virat Kohli in ${g}`)]).toEqual([g, { app: 'google', query: 'Virat Kohli' }]);
+  expect(parseAppSearch('search lofi on youtub')).toEqual({ app: 'youtube', query: 'lofi' });
+  for (const no of ['search for restaurants in Goa', 'search for swimming in goggles', 'find hotels in Hosur', 'search for tests in cricket']) expect([no, parseAppSearch(no)]).toEqual([no, null]);
+  expect([webWords('search for Virat Kohli in googl5'), webWords('search lofi on youtube'), webWords('how are you')]).toEqual(['Virat Kohli', null, null]);
 });
 
 test('understands search and play', () => {
