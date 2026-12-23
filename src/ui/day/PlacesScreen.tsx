@@ -5,7 +5,7 @@ import { MapPin } from 'lucide-react-native';
 import type { Day } from '../../day/DayStore';
 import { cap, inWords } from '../../day/headline';
 import { answerPlace } from '../../day/placeChat';
-import { parsePlace, placeWhen, PlacesStore, usePlaces } from '../../day/places';
+import { parsePlace, placeWhen, PlacesStore, thePlace, usePlaces } from '../../day/places';
 import { PlacesNative, type LocationStatus } from '../../native/Places';
 import type { VoiceSettings } from '../../types/ui';
 import { markdownToPlain } from '../markdown/parse';
@@ -85,7 +85,7 @@ export const PlacesScreen: React.FC<{ data: Day; top: number; bottom: number; vo
               <View key={r.id} style={[base.row, i === open.length - 1 && base.rowLast]}>
                 <View style={base.flex}>
                   <Txt w="semi" s={18} l={23}>{r.title}</Txt>
-                  <Txt s={15} l={19} c={r.lat === undefined ? look.tomatoDeep : look.quiet}>{cap(placeWhen(r))}{r.lat === undefined ? `. Tap “I’m at ${r.place} now” there` : ''}</Txt>
+                  <Txt s={15} l={19} c={r.lat === undefined ? look.tomatoDeep : look.quiet}>{cap(placeWhen(r))}{r.lat === undefined ? `. Tap “I’m at ${thePlace(r.place)} now” there` : ''}</Txt>
                 </View>
                 <Tap label={`Remove ${r.title}`} onPress={() => PlacesStore.remove(r.id)} style={styles.tap}><Txt w="semi" s={15} c={look.tomatoDeep}>Remove</Txt></Tap>
               </View>
@@ -102,7 +102,7 @@ export const PlacesScreen: React.FC<{ data: Day; top: number; bottom: number; vo
             </View>
           ))}
           {[...new Set([...missing, ...open.filter(r => r.lat === undefined && r.place).map(r => r.place)])].map(n => (
-            <Pill key={n} text={busy ? 'Looking where you are…' : `I’m at ${n} now`} label={`Save this place as ${n}`} disabled={busy} size={17} height={48} bg={look.blueWash} color={ink} style={styles.here} onPress={() => run(`save this place as ${n}`)} />
+            <Pill key={n} text={busy ? 'Looking where you are…' : `I’m at ${thePlace(n)} now`} label={`Save this place as ${n}`} disabled={busy} size={17} height={48} bg={look.blueWash} color={ink} style={styles.here} onPress={() => run(`save this place as ${n}`)} />
           ))}
           <Txt s={15} l={20} c={look.quiet} style={styles.hint}>For another place, write “this is my gym” above when you are there.</Txt>
         </View>

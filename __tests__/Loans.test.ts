@@ -53,6 +53,8 @@ const add = (dir: 'lent' | 'borrowed', who: string | null, amount: number | null
 describe('money lent', () => {
   test.each<[string, LoanAsk]>([
     ['I gave Ravi 500, he will return it', add('lent', 'Ravi', 500)],
+    ['I gave Ravi 500, back on Friday', add('lent', 'Ravi', 500, on(2026, 12, 25))],
+    ['I gave Ravi 500 for lunch, he will return it', add('lent', 'Ravi', 500)],
     ['i gave ravi 500 he will return it on friday', add('lent', 'Ravi', 500, on(2026, 12, 25))],
     ['I gave 500 to Ravi, he will give it back tomorrow', add('lent', 'Ravi', 500, on(2026, 12, 24))],
     ['I gave my friend Ravi ₹1,500 and she said she will pay back next month', add('lent', 'Ravi', 1500, on(2027, 1, 23))],
@@ -141,6 +143,8 @@ describe('asked about', () => {
 
 test('one that could be a gift is asked about', () => {
   expect(parseLoan('I gave Ravi 500', NOW)).toEqual({ kind: 'which', who: 'Ravi', amount: 500 });
+  expect(parseLoan('I gave Ravi 500 for lunch', NOW)).toEqual({ kind: 'which', who: 'Ravi', amount: 500, what: 'lunch' });
+  expect(parseLoan('gave Kiran 2k for the movie tickets yesterday', NOW)).toEqual({ kind: 'which', who: 'Kiran', amount: 2000, what: 'movie tickets' });
 });
 
 test.each([

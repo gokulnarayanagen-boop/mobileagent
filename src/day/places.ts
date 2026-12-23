@@ -107,9 +107,14 @@ export function parsePlace(prompt: string): PlaceAsk | null {
   return m && placeName(m[1]) && !/^(?:this|that|the|my)$/i.test(m[1].trim()) ? { kind: 'forget', name: placeName(m[1]) } : null;
 }
 
-/** "when you leave office", "every time you reach home", "when you leave this place". */
+const WITH_THE = /^(?:gym|hostel|shop|store|(?:super\s?)?market|clinic|hospital|temple|church|mosque|gurudwara|library|farm|village|bus\s+(?:stop|stand)|(?:(?:metro|railway|train)\s?)?station|airport|cent(?:er|re)|bank|pharmacy|medical\s+shop|park|ground)$/i;
+
+/** "the market", "home", "Ravi's house". */
+export const thePlace = (place: string): string => (WITH_THE.test(place) ? `the ${place}` : place);
+
+/** "when you leave office", "when you reach the market", "every time you reach home", "when you leave this place". */
 export const placeWhen = (r: Pick<PlaceReminder, 'on' | 'place' | 'every'>): string =>
-  `${r.every ? 'every time' : 'when'} you ${r.on === 'leave' ? 'leave' : 'reach'} ${r.place || 'this place'}`;
+  `${r.every ? 'every time' : 'when'} you ${r.on === 'leave' ? 'leave' : 'reach'} ${thePlace(r.place) || 'this place'}`;
 
 // ------------------------------------------------------------------ keeping
 

@@ -77,6 +77,9 @@ test('a gift or a loan: Dex asks', async () => {
   expect([q.text, q.chips]).toEqual(['Will Ravi give the ₹500 back?', ['Yes, it will come back', 'No, count it as spending']]);
   expect((await say('No, count it as spending')).text).toBe('✓ Added ₹500 for Ravi to your spending.');
   expect((await ManualExpenses.list())[0]).toMatchObject({ amount: 500, merchant: 'Ravi', category: 'Friends & Family' });
+  await say('I gave Ravi 300 for lunch');
+  expect((await say('No, count it as spending')).text).toBe('✓ Added ₹300 for Ravi, lunch, to your spending.');
+  expect((await ManualExpenses.list()).find(e => e.amount === 300)).toMatchObject({ merchant: 'Lunch, Ravi', category: 'Food' });
   await say('I gave Asha 700');
   expect((await say('yes, she will return it tomorrow')).text).toMatch(/^✓ Noted: Asha owes you \*\*₹700\*\*, back tomorrow\. I’ll remind you tomorrow\./);
 });

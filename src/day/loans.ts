@@ -30,7 +30,7 @@ export interface Loan {
 export type LoanAsk =
   | { kind: 'add'; dir: LoanDir; who: string | null; amount: number | null; backBy: number | null; yesterday?: true }
   /** "I gave Ravi 500": a gift, a payment or a loan. */
-  | { kind: 'which'; who: string; amount: number }
+  | { kind: 'which'; who: string; amount: number; what?: string }
   /** `sure` is false for "Ravi gave me 500": only when Ravi owes something. */
   | { kind: 'back'; dir: LoanDir; who: string; amount: number | null; sure: boolean }
   | { kind: 'list'; dir: LoanDir | null; who: string | null }
@@ -52,7 +52,7 @@ const re = (body: string) => new RegExp(body, 'iu');
 
 const LOAN_WORD = /\b(?:loan(?:ed)?|lent|lend|borrow(?:ed)?|debt|udh?aa?r|owes?|appu|karz|returnable|temporar(?:y|ily))\b/i;
 const COMES_BACK = re(
-  String.raw`\b(?:will|['’]ll|wil|going\s+to|gonna|has\s+to|have\s+to|needs?\s+to|should|must|supposed\s+to|promised\s+to|said|says|agreed\s+to|to\s+be)\b.{0,24}?\b(?:return(?:ed)?|repay|repaid|refund|give|pay|send|settle|transfer)\b|\b(?:give|pay|send|return)\s*(?:it|me|that|the\s+money)?\s*back\b|\breturn(?:s|ing)?\s+(?:it|by|on|in|next|tomorrow|within)\b`,
+  String.raw`\b(?:will|['’]ll|wil|going\s+to|gonna|has\s+to|have\s+to|needs?\s+to|should|must|supposed\s+to|promised\s+to|said|says|agreed\s+to|to\s+be)\b.{0,24}?\b(?:return(?:ed)?|repay|repaid|refund|give|pay|send|settle|transfer)\b|\b(?:give|pay|send|return)\s*(?:it|me|that|the\s+money)?\s*back\b|\breturn(?:s|ing)?\s+(?:it|by|on|in|next|tomorrow|within)\b|^\s*[,-]?\s*back\s+(?:by|on|in|next|tomorrow|within)\b`,
 );
 
 function sum(said: string | undefined): number | null {
@@ -131,8 +131,10 @@ export function parseLoan(prompt: string, now = Date.now()): LoanAsk | null {
     // "I gave 500 to Ravi" stays spending, as before. "I gave Ravi 500" could be either.
     const name = whoName(who);
     const n = sum(amount);
-    const whole = /^\s*(?:cash|today|yesterday|now|just\s+now)*\s*$/i.test(tail);
-    if (direct && name && n && (n >= 10 || marked(amount)) && whole && /^(?:gave|given|sent|transferred)$/i.test(m[1])) return { kind: 'which', who: name, amount: n };
+    // "for lunch" says what it was for, not whether it comes back.
+    const what = tail.match(/^\s*for\s+(?:the\s+|a\s+|an\s+|some\s+|his\s+|her\s+|their\s+)?(?!\d)([\p{L}\p{M}'’-]+(?:\s+[\p{L}\p{M}'’-]+){0,2}?)\s*(?:today|yesterday|now|just\s+now)?$/iu)?.[1];
+    const whole = !!what || /^\s*(?:cash|today|yesterday|now|just\s+now)*\s*$/i.test(tail);
+    if (direct && name && n && (n >= 10 || marked(amount)) && whole && /^(?:gave|given|sent|transferred)$/i.test(m[1])) return { kind: 'which', who: name, amount: n, ...(what ? { what } : null) };
     return null;
   }
 

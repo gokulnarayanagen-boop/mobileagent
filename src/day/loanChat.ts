@@ -116,15 +116,16 @@ export async function answerLoan(ask: LoanAsk, kit: RouteKit, now = Date.now()):
     }
 
     case 'which': {
-      const { who, amount } = ask;
+      const { who, amount, what } = ask;
       const from = midName(who);
       kit.ask(`Will ${from} give the ${rupees(amount)} back?`, ['Yes, it will come back', 'No, count it as spending'], a => {
         const said = a.trim();
         if (/^(?:no|nope|nah|not|count|spending|expense|gift|it(?:['’]s|\s+(?:is|was))\s+(?:a\s+)?(?:gift|spending))\b/i.test(said)) {
           return async k => {
-            await ManualExpenses.add({ amount, note: who, category: kindToSave(who, true) }, Date.now());
+            const note = what ? `${capital(what)}, ${who}` : who;
+            await ManualExpenses.add({ amount, note, category: kindToSave(what ?? who, true) }, Date.now());
             DayStore.refresh().catch(() => undefined);
-            k.say(`✓ Added ${rupees(amount)} for ${from} to your spending.`);
+            k.say(`✓ Added ${rupees(amount)} for ${from}${what ? `, ${what},` : ''} to your spending.`);
           };
         }
         const yes = /^(?:yes|yeah|yep|ya|sure|ok|haan?|he|she|they|will|loan|lent|it\s+will)\b/i.test(said) || /\b(?:return|back|loan)\b/i.test(said);
@@ -174,7 +175,7 @@ export async function answerLoan(ask: LoanAsk, kit: RouteKit, now = Date.now()):
           ask.who
             ? ask.dir === 'borrowed' ? `Nothing noted: as far as I know, you don’t owe ${mid} anything.` : `Nothing noted: as far as I know, ${mid} doesn’t owe you anything.`
             : ask.dir === 'borrowed' ? 'Nothing noted. When you borrow, tell me “I owe Ravi 200” and I’ll remind you.'
-            : 'Nobody, as far as I know. Tell me “I gave Ravi 500, he will return it on Friday” and I’ll keep it here and remind you.',
+            : 'Nobody, as far as I know. Tell me “I gave Ravi 500, back on Friday” and I’ll keep it here and remind you.',
         );
         return true;
       }

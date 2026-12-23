@@ -47,3 +47,8 @@ test.each([
 test('said back', () => {
   expect([placeWhen({ on: 'leave', place: 'office' }), placeWhen({ on: 'enter', place: 'home', every: true }), placeWhen({ on: 'leave', place: '' })]).toEqual(['when you leave office', 'every time you reach home', 'when you leave this place']);
 });
+
+test('said the way people say it', () => {
+  const at = (place: string) => placeWhen({ on: 'enter', place });
+  expect([at('market'), at('home'), at('bus stop'), at("Ravi's house"), at('office')]).toEqual(['when you reach the market', 'when you reach home', 'when you reach the bus stop', "when you reach Ravi's house", 'when you reach office']);
+});
