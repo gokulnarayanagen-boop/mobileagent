@@ -39,6 +39,8 @@ function makeDeviceMock(
     readingSince: jest.fn(async () => 0),
     filesAllowed: async () => false,
     findFiles: async () => [],
+    readRows: async () => '',
+    scanPaper: async () => null,
     findPhotos: async () => ({ photos: [], total: 0 }),
     sendFiles: jest.fn(async () => ({ app: 'WhatsApp' })),
     googleIt: async () => true,

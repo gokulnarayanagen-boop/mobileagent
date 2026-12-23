@@ -185,6 +185,8 @@ import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
 import { KindAsker } from '../day/askKind';
 import { itemKey } from '../day/items';
 import { ownKind } from '../day/ownKinds';
+import { answerBills, scanBill } from '../day/billChat';
+import { asksToAddBill, asksToScanBill } from '../day/receipt';
 import { parseLoan } from '../day/loans';
 import { answerLoan } from '../day/loanChat';
 import type { RouteKit } from './routeKit';
@@ -4966,6 +4968,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // A file Dex found on the phone is only ever read here, also when a smart answer is asked for.
     const staysHere = !!ctx.attachments?.some(a => a.staysHere);
     if (staysHere && ctx.smart) cbs = withNote(callbacks, 'Files found on this phone are never sent out.');
+    // A photo of a bill: "add this to my spending", or sent without a word.
+    if (ctx.attachments?.length) {
+      const asked = asksToAddBill(prompt);
+      if ((asked || (!said.trim() && !ctx.smart)) && (await answerBills(ctx.attachments, asked, p => device.readRows(p), kitOf(callbacks, token)))) return;
+    }
     if (wantsCloud && ctx.attachments?.length && !staysHere) {
       cloudTried = true;
       const res = await runCloudRoute(said, history, ctx, token, callbacks);
@@ -4995,6 +5002,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // "When is the meeting?" just after a text about one: from the text.
     if (llm.isLoaded() && stillAbout(prompt, givenBefore(history))) {
       await runLocalLlmMode(said, history, ctx, token, callbacks, { fromText: true });
+      return;
+    }
+    // "Scan a bill": the camera, then what it says to check. Only on the phone in the hand.
+    if (!ctx.skipMeshForward && asksToScanBill(prompt)) {
+      await scanBill(() => device.scanPaper(), kitOf(callbacks, token));
       return;
     }
     // "I gave Ravi 500, he will return it", "who owes me?", "Ravi paid me back".

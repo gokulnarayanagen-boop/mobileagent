@@ -100,6 +100,7 @@ import {
   readAttachment,
 } from '../../attachments/Attachments';
 import { asAttachment, takeGiven } from '../../attachments/Given';
+import { billAction } from '../../day/billChat';
 import { buildLoanSurface, flipLoanRow, type LoanRow } from '../../day/loanChat';
 import { buildFilesSurface } from '../../files/fileCard';
 import type { PhoneFile } from '../../files/searchFiles';
@@ -902,6 +903,14 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             return false;
           });
           return !on;
+        }
+        case 'bill_add':
+        case 'bill_drop':
+        case 'bill_undo': {
+          const next = await billAction(name, context, surfaceId);
+          if (typeof next === 'string') Alert.alert('One thing first', next);
+          else applySurfaceInPlace(next);
+          return true;
         }
         case 'loan_flip': {
           const rows = await flipLoanRow((context.rows ?? []) as LoanRow[], Number(context.index) || 0);

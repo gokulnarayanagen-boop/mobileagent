@@ -418,36 +418,58 @@ class FilesModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** The words of a photo or PDF, line by line as they stand on the paper: for bills and cards. */
+    @ReactMethod
+    fun readRows(path: String, promise: Promise) {
+        executor.execute {
+            try {
+                val text = if (path.endsWith(".pdf", ignoreCase = true)) {
+                    pages(path, 2) { _, bmp -> RowText.of(Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0)))) }.first.joinToString("\n")
+                } else {
+                    RowText.of(Tasks.await(recognizer.process(InputImage.fromFilePath(reactApplicationContext, Uri.fromFile(File(path))))))
+                }
+                promise.resolve(text)
+            } catch (e: Exception) {
+                promise.reject("OCR_ERROR", e.message ?: "Couldn’t read that", e)
+            }
+        }
+    }
+
+    /** Each page as a picture, handed to `read`. Also tells how many pages there are in all. */
+    private fun <T> pages(path: String, maxPages: Int, read: (Int, Bitmap) -> T): Pair<List<T>, Int> {
+        val pfd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
+        return PdfRenderer(pfd).use { renderer ->
+            val total = renderer.pageCount
+            (0 until minOf(total, maxOf(1, maxPages))).map { i ->
+                renderer.openPage(i).use { page ->
+                    val scale = 1600f / maxOf(page.width, 1)
+                    val w = (page.width * scale).toInt().coerceAtLeast(1)
+                    val h = (page.height * scale).toInt().coerceAtLeast(1)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    try {
+                        read(i, bmp)
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+            } to total
+        }
+    }
+
     /** Renders PDF pages and reads them with ML Kit; works for scans too. */
     @ReactMethod
     fun pdfToText(path: String, maxPages: Int, promise: Promise) {
         executor.execute {
             try {
-                val pfd = ParcelFileDescriptor.open(File(path), ParcelFileDescriptor.MODE_READ_ONLY)
-                PdfRenderer(pfd).use { renderer ->
-                    val total = renderer.pageCount
-                    val count = minOf(total, maxOf(1, maxPages))
-                    val sb = StringBuilder()
-                    for (i in 0 until count) {
-                        renderer.openPage(i).use { page ->
-                            val scale = 1600f / maxOf(page.width, 1)
-                            val w = (page.width * scale).toInt().coerceAtLeast(1)
-                            val h = (page.height * scale).toInt().coerceAtLeast(1)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(Color.WHITE)
-                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val text = Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0))).text
-                            bmp.recycle()
-                            if (count > 1) sb.append("— Page ${i + 1} —\n")
-                            sb.append(text.trim()).append("\n\n")
-                        }
-                    }
-                    promise.resolve(Arguments.createMap().apply {
-                        putString("text", sb.toString().trim())
-                        putInt("pages", count)
-                        putInt("totalPages", total)
-                    })
-                }
+                val (texts, total) = pages(path, maxPages) { _, bmp -> Tasks.await(recognizer.process(InputImage.fromBitmap(bmp, 0))).text.trim() }
+                val text = texts.withIndex().joinToString("\n\n") { (i, t) -> if (texts.size > 1) "— Page ${i + 1} —\n$t" else t }
+                promise.resolve(Arguments.createMap().apply {
+                    putString("text", text.trim())
+                    putInt("pages", texts.size)
+                    putInt("totalPages", total)
+                })
             } catch (e: Exception) {
                 promise.reject("PDF_ERROR", e.message ?: "Couldn’t read that PDF", e)
             }

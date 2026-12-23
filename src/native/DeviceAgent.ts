@@ -1,6 +1,7 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
 import type { FoundPhotos, PhotoQuery } from '../files/photos';
 import type { FileQuery, PhoneFile } from '../files/searchFiles';
+import { Files, isCancel, type PickedFile } from './Files';
 import { PhoneFiles } from './PhoneFiles';
 
 export interface NativePermissionStatus {
@@ -323,6 +324,27 @@ export const DeviceAgent = {
 
   async sendFiles(paths: string[], to: { app: string; number: string; email: string }): Promise<{ app: string }> {
     return PhoneFiles.sendTo(paths, to);
+  },
+
+  /** A photo or PDF of a bill or card, line by line. */
+  async readRows(path: string): Promise<string> {
+    return Files.readRows(path);
+  },
+
+  /** A photo of a bill or card, read line by line and not kept; null when the user backed out. */
+  async scanPaper(from: 'camera' | 'gallery' = 'camera'): Promise<string | null> {
+    let photo: PickedFile;
+    try {
+      photo = await (from === 'camera' ? Files.takePhoto() : Files.pickImage());
+    } catch (e) {
+      if (isCancel(e)) return null;
+      throw e;
+    }
+    try {
+      return await Files.readRows(photo.path);
+    } finally {
+      Files.deleteAttachment(photo.path).catch(() => undefined);
+    }
   },
 
   async findFiles(q: FileQuery): Promise<PhoneFile[]> {

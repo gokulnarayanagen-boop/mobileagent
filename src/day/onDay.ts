@@ -94,6 +94,19 @@ export function saidDay(input: string, now = Date.now()): SaidDay | null {
   return null;
 }
 
+/** Only a date written in full, with its year: what stands on a bill or a card. */
+export function fullDate(text: string): number | null {
+  const at = (d: string, month: number, y: string): number | null => dated(Number(d), month, yearOf(y), 0);
+  const word = text.match(new RegExp(String.raw`\b(\d{1,2})(?:st|nd|rd|th)?[\s./-]*(${MON})[\s.,'’/-]*(20\d{2}|\d{2})\b`, 'i'));
+  if (word) return at(word[1], monthOf(word[2]), word[3]);
+  const back = text.match(new RegExp(String.raw`\b(${MON})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(20\d{2})\b`, 'i'));
+  if (back) return at(back[2], monthOf(back[1]), back[3]);
+  const iso = text.match(/\b(20\d{2})\s?[-/.]\s?(\d{1,2})\s?[-/.]\s?(\d{1,2})(?!\d)/);
+  if (iso) return at(iso[3], Number(iso[2]) - 1, iso[1]);
+  const n = text.match(/(?<![\d/.-])(\d{1,2})\s?([-/.])\s?(\d{1,2})\s?\2\s?(20\d{2}|\d{2})(?![\d/-]|\.\d)/);
+  return n ? at(n[1], Number(n[3]) - 1, n[4]) ?? at(n[3], Number(n[1]) - 1, n[4]) : null;
+}
+
 const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 

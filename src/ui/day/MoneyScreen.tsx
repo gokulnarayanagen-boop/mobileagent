@@ -1,22 +1,26 @@
 /** Money: what went out in the last seven days, by day or by type, and the bills still to come. */
 import React, { useEffect, useMemo, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight, ChevronUp, Plus, X } from 'lucide-react-native';
+import { Camera, ChevronDown, ChevronRight, ChevronUp, Images, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
 import type { ParsedTransaction } from '../../agent/OtpAndExpenses';
 import { billReminder, dateName, dayName, dueLabel, type Bill } from '../../day/bills';
 import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
+import { addBill, sayTwice, seenAlready } from '../../day/billChat';
 import { itemKey } from '../../day/items';
 import { answerTyped, loanRow, type LoanRow } from '../../day/loanChat';
 import { LoanStore, owed, owedLine, parseLoan, useLoans } from '../../day/loans';
+import { dayWords } from '../../day/onDay';
 import { kindToSave } from '../../day/ownKinds';
 import { PaymentChoices } from '../../day/payments';
+import { readReceipt, type Receipt } from '../../day/receipt';
 import { useSafeSpend } from '../../day/safeSpend';
 import { shopKey, type ExpenseCategory } from '../../day/shops';
 import { midnight, rupees, shopName, spendTypes, toCheck, totalOf } from '../../day/spending';
 import { readTyped } from '../../day/typed';
 import { PlansStore, useReminders } from '../../plans/PlansStore';
+import { DeviceAgent } from '../../native/DeviceAgent';
 import { KindPicker } from './KindPicker';
 import { day as look, face, ink } from './look';
 import type { DayPage } from './TodayScreen';
@@ -58,7 +62,29 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   const [byType, setByType] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
-  const [wrong, setWrong] = useState(false);
+  const [wrong, setWrong] = useState('');
+  // Read from a photo of a bill; the box holds its words and amount to put right.
+  const [bill, setBill] = useState<Receipt | null>(null);
+  const [reading, setReading] = useState(false);
+  const scan = async (from: 'camera' | 'gallery') => {
+    if (reading) return;
+    setWrong('');
+    setReading(true);
+    try {
+      const rows = await DeviceAgent.scanPaper(from);
+      if (rows !== null) {
+        const read = readReceipt(rows);
+        setBill(read);
+        setDraft(`${read.shop || 'Bill'} ${read.amount ?? ''}`.trim());
+        if (!read.amount) setWrong('No amount could be read. Write it after the name.');
+      }
+    } catch {
+      setWrong(from === 'camera' ? 'The camera couldn’t be opened.' : 'That photo couldn’t be read.');
+    }
+    setReading(false);
+  };
+  const billDay = bill?.day ?? midnight(Date.now());
+  const twice = bill?.amount ? seenAlready(bill.amount, billDay, data) : null;
   const safe = useSafeSpend(data);
   // Paid just now: they stay while the page is open, for Undo.
   const [paid, setPaid] = useState<Bill[]>([]);
@@ -83,7 +109,19 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
     }
     const { items, yesterday } = readTyped(text);
     if (!items.length) {
-      setWrong(true);
+      setWrong('Write what for and how much, like “noodles 50”.');
+      return;
+    }
+    if (bill && items.length === 1) {
+      const { amount, note } = items[0];
+      const same = note.toLowerCase() === (bill.shop || 'Bill').toLowerCase();
+      await addBill({ amount, shop: note, kind: same ? bill.category : kindToSave(note), day: billDay });
+      setBill(null);
+      setDraft('');
+      setAdding(false);
+      const at = data.week.findIndex(d => d.day === billDay);
+      if (at >= 0) setPicked(at);
+      Keyboard.dismiss();
       return;
     }
     // One after the other: each is saved with the ones before it.
@@ -111,7 +149,11 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
               <Txt w="bold" c={ink}>{safe.limit ? `${rupees(safe.today)} left today` : 'Set a limit'}</Txt>
               <ChevronRight size={18} color={ink} strokeWidth={2.4} />
             </Tap>
-            <RoundButton label={adding ? 'Close' : 'Add cash spending'} onPress={() => setAdding(a => !a)}>
+            <RoundButton label={adding ? 'Close' : 'Add cash spending'} onPress={() => {
+              setAdding(a => !a);
+              setBill(null);
+              setWrong('');
+            }}>
               {adding ? <X size={22} color="#FFFFFF" /> : <Plus size={22} color="#FFFFFF" strokeWidth={2.4} />}
             </RoundButton>
           </View>
@@ -175,7 +217,7 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                   value={draft}
                   onChangeText={t => {
                     setDraft(t);
-                    setWrong(false);
+                    setWrong('');
                   }}
                   onSubmitEditing={add}
                   returnKeyType="done"
@@ -183,9 +225,26 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                 />
                 <Pill text="Add" size={17} height={48} onPress={add} />
               </View>
-              {wrong
-                ? <Txt s={15} c={look.tomatoDeep}>Write what for and how much, like “noodles 50”.</Txt>
-                : <Txt s={15} l={19} c={look.quiet}>Lent some money? Write “Ravi owes me 500”.</Txt>}
+              {wrong ? <Txt s={15} l={19} c={look.tomatoDeep}>{wrong}</Txt> : null}
+              {bill ? (
+                <Txt s={15} l={20} c={twice ? look.tomatoDeep : look.quiet}>
+                  {twice ? sayTwice(twice, data.now) : `Read from the photo: ${bill.category}, ${bill.day === null ? 'no date on it, so today' : dayWords(bill.day, data.now)}. Check it, then tap Add.`}
+                </Txt>
+              ) : (
+                <>
+                  <View style={styles.addRow}>
+                    <Tap label="Take a photo of a bill" disabled={reading} onPress={() => scan('camera')} style={styles.scan}>
+                      <Camera size={18} color={ink} strokeWidth={2.2} />
+                      <Txt w="semi" c={ink}>{reading ? 'Reading…' : 'Photo of a bill'}</Txt>
+                    </Tap>
+                    <Tap label="Choose a photo of a bill" disabled={reading} onPress={() => scan('gallery')} style={styles.scan}>
+                      <Images size={18} color={ink} strokeWidth={2.2} />
+                      <Txt w="semi" c={ink}>Gallery</Txt>
+                    </Tap>
+                  </View>
+                  {wrong ? null : <Txt s={15} l={19} c={look.quiet}>Lent some money? Write “Ravi owes me 500”.</Txt>}
+                </>
+              )}
             </View>
           ) : null}
           <View style={styles.dayHead}>
@@ -412,6 +471,7 @@ const styles = StyleSheet.create({
   adding: { gap: 6, paddingBottom: 12 },
   addRow: { flexDirection: 'row', gap: 8 },
   box: { flex: 1, height: 48, paddingHorizontal: 16, paddingVertical: 0, borderWidth: 2, borderColor: ink, borderRadius: 24, color: look.text, fontFamily: face.regular, fontSize: 17, includeFontPadding: false },
+  scan: { height: 44, paddingHorizontal: 16, borderRadius: 22, backgroundColor: look.sunWash, flexDirection: 'row', alignItems: 'center', gap: 8 },
   dayHead: { flexDirection: 'row', justifyContent: 'space-between' },
   check: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 60, marginBottom: 14, paddingVertical: 8, paddingHorizontal: 16, borderRadius: 18, backgroundColor: look.sunWash },
   payment: { borderBottomWidth: 1, borderBottomColor: look.line },

@@ -52,6 +52,10 @@ export const Files = {
   recognizeText(path: string): Promise<{ text: string }> {
     return need().recognizeText(path);
   },
+  /** Line by line as they stand on the paper, names beside their amounts. */
+  readRows(path: string): Promise<string> {
+    return need().readRows(path);
+  },
   pdfToText(path: string, maxPages = 12): Promise<{ text: string; pages: number; totalPages: number }> {
     return need().pdfToText(path, maxPages);
   },

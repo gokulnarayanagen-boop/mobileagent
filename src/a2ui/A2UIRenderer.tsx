@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 import {
   Bell,
+  CalendarClock,
   CalendarDays,
   Check,
   ChevronRight,
@@ -19,10 +20,12 @@ import {
   FileText,
   Film,
   Image as ImageIcon,
+  IndianRupee,
   Link2,
   ListChecks,
   type LucideIcon,
   Mail,
+  MapPin,
   MessageCircle,
   MessageSquare,
   Minus,
@@ -182,6 +185,15 @@ function listIconLook(iconToken: string): {
   }
   if (upper === 'TODO') {
     return { icon: ListChecks, tint: 'teal' };
+  }
+  if (upper === 'MONEY') {
+    return { icon: IndianRupee, tint: 'amber' };
+  }
+  if (upper === 'EXPIRY') {
+    return { icon: CalendarClock, tint: 'rose' };
+  }
+  if (upper === 'PLACE') {
+    return { icon: MapPin, tint: 'blue' };
   }
   if (upper === 'TIMER') {
     return { icon: Clock, tint: 'pink' };
@@ -581,7 +593,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
                 !editable && styles.textInputDisabled,
               ]}
               value={value}
-              keyboardType={node.keyboardType === 'phone-pad' ? 'phone-pad' : 'default'}
+              keyboardType={node.keyboardType === 'phone-pad' ? 'phone-pad' : node.keyboardType === 'number' ? 'decimal-pad' : 'default'}
               placeholder={placeholder}
               placeholderTextColor={colors.textMuted}
               multiline={multiline}
