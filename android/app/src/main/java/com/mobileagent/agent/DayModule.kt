@@ -194,6 +194,9 @@ class DayModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaMod
     @ReactMethod fun setNoteVoice(name: String?, rate: Double, promise: Promise) = later(promise) { DayNotes.setVoice(ctx, name, rate.toFloat()) }
     @ReactMethod fun saveWidget(day: String, promise: Promise) = later(promise) { DexWidget.save(ctx, JSONObject(day)) }
 
+    /** What was tapped on the widget, for the app's own lists. */
+    @ReactMethod fun widgetTaps(promise: Promise) = later(promise) { WidgetTaps.forApp(ctx).toString() }
+
     private fun widget() = ComponentName(ctx, DexWidget::class.java)
 
     @ReactMethod

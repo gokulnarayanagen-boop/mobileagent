@@ -19,9 +19,12 @@ import type { DayFacts } from './headline';
 import { loadJson, saveJson } from './keep';
 import { ownKind, withKinds } from './ownKinds';
 import { NO_CHOICES, PaymentChoices, sortPayments, type ToCheck } from './payments';
+import { LoanStore } from './loans';
+import { SafeSpend } from './safeSpend';
 import { checkScam, isCompany, type ScamHit } from './scam';
-import { midnight, rupees, spendDays, totalOf, type SpendDay } from './spending';
+import { midnight, spendDays, totalOf, type SpendDay } from './spending';
 import { chatApp, splitCount, waitingPeople, type WaitingPerson } from './waiting';
+import { takeTaps, widgetDay, WidgetLook } from './widget';
 
 /** A message that looks fake, and why. */
 export interface ScamFound {
@@ -49,8 +52,10 @@ export interface Day {
   plans: PlanLine[];
   /** What Dex does by itself today. */
   jobs: PlanLine[];
-  /** Tomorrow's, looked up in the evening. */
+  /** Tomorrow's, shown from the evening on. */
   tomorrow: PlanLine[];
+  /** The same at any hour, for a widget pulled tall. */
+  ahead: PlanLine[];
   /** The last 7 days, today last. */
   week: SpendDay[];
   /** The 7 days before those; null while Dex is too new to know. */
@@ -70,7 +75,7 @@ export interface Day {
 
 const EMPTY: Day = {
   ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false, money: false },
-  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), check: [], askAll: false, finding: [], weather: null, scams: [],
+  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], ahead: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), check: [], askAll: false, finding: [], weather: null, scams: [],
 };
 
 const HANDLED_KEY = 'mobileagent.day.handled.v1';
@@ -146,21 +151,12 @@ export function findScams(sms: SmsMessageInfo[], notices: CapturedNotificationIn
 
 /** Written to the home-screen widget only when something in it changed. */
 let onWidget = '';
-function tellWidget(d: Day): void {
-  const today = d.week[d.week.length - 1]?.total ?? 0;
-  const yesterday = d.week[d.week.length - 2]?.total ?? 0;
-  const useToday = today > 0 || d.firstDay || new Date(d.now).getHours() >= 12;
-  const next = {
-    sms: d.waiting.filter(p => p.app === 'SMS').map(p => p.name),
-    hidden: hidden ?? [],
-    plans: [...d.plans, ...d.tomorrow].filter(p => p.timed && !p.done && p.kind !== 'bill' && p.at > d.now).slice(0, 6).map(p => ({ at: p.at, time: p.time, what: p.what })),
-    amount: rupees(useToday ? today : yesterday),
-    moneyName: useToday ? 'Spent today' : 'Spent yesterday',
-  };
+async function tellWidget(d: Day, gone: Array<{ name: string; at: number }>, taken: string[]): Promise<void> {
+  const next = widgetDay(d, { hidden: hidden ?? [], gone, show: await WidgetLook.load() });
   const key = `${midnight(d.now)}${JSON.stringify(next)}`;
-  if (key === onWidget) return;
+  if (key === onWidget && !taken.length) return;
   onWidget = key;
-  DayNative.saveWidget({ on: d.now, ...next }).catch(() => undefined);
+  await DayNative.saveWidget({ on: d.now, ...next, ...(taken.length ? { taken } : null) }).catch(() => undefined);
 }
 
 /** Calendar events have no "done" of their own: Dex keeps the tick. */
@@ -168,6 +164,9 @@ const ticked = (lines: PlanLine[]): PlanLine[] => lines.map(l => (ticks?.[l.id] 
 const recent = (m: Record<string, number>, days: number) => Object.fromEntries(Object.entries(m).filter(([, at]) => at > Date.now() - days * 86400000));
 
 async function readAll(): Promise<void> {
+  // First what was tapped on the widget, so the lists below have it. A bill waits until the bills are read.
+  const paid: string[] = [];
+  const taken = await takeTaps(async (id, done) => (id.startsWith('bill_') ? void paid.push(id) : DayStore.tick(id, done))).catch(() => [] as string[]);
   const kept = await marks();
   const now = Date.now();
   const today = midnight(now);
@@ -190,26 +189,34 @@ async function readAll(): Promise<void> {
     quiet(ExpenseExclusions.load(), new Set<string>()),
     quiet(ManualExpenses.list(), []),
     quiet(PaymentChoices.load(), NO_CHOICES),
+    // The widget shows these.
+    quiet(LoanStore.load(), []),
+    quiet(SafeSpend.load(), 0),
   ]);
   allBills = findBills(money, now);
-  const bills = allBills.filter(b => !kept.ticks[`bill_${b.id}`]);
-  const next = new Date(now).getHours() >= 17 ? (await quiet(buildAgenda(tomorrow, midnight(now, 2)), { items: [], calendarConnected: false })).items : [];
+  for (const id of paid) await DayStore.tick(id, true);
+  const bills = allBills.filter(b => !ticks?.[`bill_${b.id}`]);
+  const next = (await quiet(buildAgenda(tomorrow, midnight(now, 2)), { items: [], calendarConnected: false })).items;
+  const ahead = planLines({ agenda: next, todos: [], bills }, tomorrow, now).filter(l => !l.job);
   const payments = sortPayments(money, said, excluded);
   const spent = [...payments.counted, ...payments.rejected, ...withKinds(manual, said)];
   KindAsker.look(manual.filter(t => t.timestamp >= midnight(now, -35) && !excluded.has(t.id) && ownKind(t, said).ask).map(t => t.merchant));
   const lines = ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now));
   const fortnight = spendDays(spent, excluded, 14, now);
+  const waiting = waitingPeople(notices, talk, { now, handled: kept.handled, hidden: kept.hidden });
+  const gone = waitingPeople(notices, talk, { now, hidden: kept.hidden }).filter(p => !waiting.some(w => w.id === p.id)).map(p => ({ name: p.name, at: p.at }));
   set({
     ready: true,
     now,
     since,
     firstDay: since > 0 && midnight(since) === today,
     access: { sms: !!perms?.smsRead, chats: !!perms?.notificationListener, calendar: agenda.calendarConnected, money: !!perms?.smsRead && keep?.bank !== false },
-    waiting: waitingPeople(notices, talk, { now, handled: kept.handled, hidden: kept.hidden }),
+    waiting,
     bills,
     plans: lines.filter(l => !l.job),
     jobs: lines.filter(l => l.job),
-    tomorrow: planLines({ agenda: next, todos: [], bills }, tomorrow, now).filter(l => !l.job),
+    tomorrow: new Date(now).getHours() >= 17 ? ahead : ahead.filter(l => l.kind === 'bill'),
+    ahead,
     week: fortnight.slice(7),
     // A week Dex did not see in full would make this one look like a splurge.
     weekBefore: since > 0 && since <= midnight(now, -13) ? totalOf(fortnight.slice(0, 7)) : null,
@@ -219,7 +226,7 @@ async function readAll(): Promise<void> {
     finding: KindAsker.finding(),
     scams: settled.on ? findScams(talk, notices, money, [...settled.quiet, ...settled.trusted], now) : [],
   });
-  tellWidget(day);
+  await tellWidget(day, gone, taken);
 }
 
 async function readWeather(): Promise<void> {
@@ -356,6 +363,7 @@ export const DayStore = {
     city = '';
     weatherAt = 0;
     onWidget = '';
+    WidgetLook.reset();
     checked.clear();
     PaymentChoices.reset();
     KindAsker.reset();
@@ -378,7 +386,8 @@ export function useDay(active = true): Day {
       if (soon) clearTimeout(soon);
       soon = setTimeout(go, 400);
     });
-    const sub = AppState.addEventListener('change', s => s === 'active' && go());
+    // On leaving too: the widget is what shows next, with a limit or a loan set a moment ago.
+    const sub = AppState.addEventListener('change', s => (s === 'active' ? go() : s === 'background' ? void DayStore.refresh() : undefined));
     const offTodos = TodoStore.subscribe(go);
     const offKinds = KindAsker.onChange(go);
     let last = PlansStore.all();

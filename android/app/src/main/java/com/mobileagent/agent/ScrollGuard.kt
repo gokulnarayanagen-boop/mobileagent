@@ -324,7 +324,7 @@ object ScrollGuard {
     private fun plan(ctx: Context): Pair<String, String>? {
         val now = System.currentTimeMillis()
         val a = DexWidget.day(ctx).optJSONArray("plans") ?: return null
-        val next = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.firstOrNull { it.optLong("at") > now } ?: return null
+        val next = (0 until a.length()).mapNotNull { a.optJSONObject(it) }.firstOrNull { it.optBoolean("timed", true) && it.optString("kind") != "bill" && it.optLong("at") > now } ?: return null
         val mins = ((next.optLong("at") - now) / 60_000L).toInt()
         if (mins > 120) return null
         return "${next.optString("what")} at ${next.optString("time")}" to "That is in ${if (mins < 1) "a moment" else if (mins == 1) "1 minute" else "$mins minutes"}"

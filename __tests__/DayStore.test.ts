@@ -10,6 +10,7 @@ const mockPhone = {
   since: 0,
   widgets: [] as Array<Record<string, unknown>>,
   hidden: [] as string[],
+  taps: [] as Array<Record<string, unknown>>,
   askedFrom: [] as number[],
   rings: [] as Array<{ id: string; title: string }>,
 };
@@ -36,6 +37,7 @@ jest.mock('../src/native/DayNative', () => ({
     memory: async () => ({ bank: mockPhone.bank }),
     scam: async () => mockPhone.scam,
     waiting: async () => mockPhone.notices,
+    widgetTaps: async () => mockPhone.taps.splice(0),
     saveWidget: async (d: Record<string, unknown>) => void mockPhone.widgets.push(d),
     changeMemory: async (c: { hidden?: string[] }) => void (mockPhone.hidden = c.hidden ?? mockPhone.hidden),
     markScam: async (from: string, as: 'quiet' | 'trusted', on: boolean) => {
@@ -48,6 +50,7 @@ jest.mock('../src/plans/PlansStore', () => ({
   buildAgenda: async () => ({ items: [], calendarConnected: false }),
   PlansStore: {
     all: () => mockPhone.rings,
+    refresh: async () => mockPhone.rings,
     remove: async (rid: string) => void (mockPhone.rings = mockPhone.rings.filter(r => r.id !== rid)),
     putBack: async (r: { id: string; title: string }) => void mockPhone.rings.push(r),
   },
@@ -87,7 +90,7 @@ test('one look at the phone fills the whole day', async () => {
   expect(d.weekBefore).toBeNull();
   expect(d.bills.map(b => [b.name, b.amount])).toEqual([['Power bill', 1840]]);
   expect(d.scams.map(s => [s.from, s.hit.pretends])).toEqual([['+919812345678', 'the power company']]);
-  expect(mockPhone.widgets[mockPhone.widgets.length - 1]).toMatchObject({ amount: '₹450', moneyName: 'Spent today' });
+  expect(mockPhone.widgets[mockPhone.widgets.length - 1]).toMatchObject({ money: { spent: '₹450', any: true }, plans: [], show: { names: true, money: true } });
 });
 
 test('answered people leave, and come back when it did not go or they write again', async () => {
@@ -97,6 +100,8 @@ test('answered people leave, and come back when it did not go or they write agai
   await DayStore.answered(ravi);
   await DayStore.refresh();
   expect(DayStore.get().waiting).toHaveLength(0);
+  // The alert is still there, so the widget is told too.
+  expect(mockPhone.widgets[mockPhone.widgets.length - 1]).toMatchObject({ gone: [{ name: 'Ravi', at: ravi.at }] });
   await DayStore.notAnswered(ravi);
   expect(DayStore.get().waiting.map(p => p.name)).toEqual(['Ravi']);
   await DayStore.answered(ravi);
@@ -129,6 +134,21 @@ test('a paid bill leaves Coming up and stays ticked on its day', async () => {
   await DayStore.tick(`bill_${bill.id}`, false);
   expect(mockPhone.rings.map(r => r.id)).toEqual(['r2', 'r1']);
   expect(DayStore.get().bills).toHaveLength(1);
+});
+
+test('a bill paid on the widget while Dex was closed', async () => {
+  DayStore.reset();
+  mockPhone.sms = [sms('TSSPDCL', 'Your electricity bill of Rs 770 for USC 112345678 is due on 22-12-2026.')];
+  await DayStore.refresh();
+  const bill = DayStore.get().bills[0];
+  DayStore.reset();
+  mockPhone.rings = [{ id: 'r1', title: 'Pay the power bill, ₹770' }];
+  mockPhone.taps = [{ id: 'tap_1', act: 'done', kind: 'bill', key: `bill_${bill.id}` }];
+  await DayStore.refresh();
+  expect(DayStore.get().bills).toHaveLength(0);
+  expect(DayStore.get().plans.map(p => p.done)).toEqual([true]);
+  expect(mockPhone.rings).toEqual([]);
+  expect(mockPhone.widgets[mockPhone.widgets.length - 1]).toMatchObject({ taken: ['tap_1'], plans: [] });
 });
 
 test('what is off is not read', async () => {

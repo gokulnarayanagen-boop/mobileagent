@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState, BackHandler, Keyboard, StyleSheet, View } from 'react-native';
 import { useDay } from '../../day/DayStore';
 import { RuleStore, useRules } from '../../day/rules';
+import type { WaitingPerson } from '../../day/waiting';
 import type { BriefSettings, VoiceSettings } from '../../types/ui';
 import { KeyboardPad, useKeyboardUp } from '../components/KeyboardPad';
 import { BriefScreen } from './BriefScreen';
@@ -25,27 +26,46 @@ import { TodayScreen, type DayPage } from './TodayScreen';
 import type { LangId } from '../../language/script';
 import { LanguageScreen } from './LanguageScreen';
 import { YouScreen, type YouInfo, type YouSheet } from './YouScreen';
+import { WidgetScreen } from './WidgetScreen';
 import { BottomBar, Covered, type Tab } from './parts';
+
+/** add: the box, ready to type in. bill: the camera, for a photo of one. */
+export interface PlaceAct {
+  do: 'add' | 'bill';
+}
 
 export interface Place {
   tab: Tab;
   /** Open over the tab, the last one on top. */
   pages: DayPage[];
-  /** People opens on this one. */
+  /** People opens on this one: an id, or the name the widget showed. */
   person?: string;
+  /** Money or Plans opens doing this; a new object each time it is asked. */
+  act?: PlaceAct;
 }
 
 /** Where a page belongs: what is under it when a notification opens it. */
 const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans', expiries: 'plans', places: 'plans' };
 const TABS: string[] = ['today', 'people', 'ask', 'money', 'plans'];
-const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries', 'places', 'language'];
+const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries', 'places', 'language', 'widget'];
 
 /** A place named by a notification, the widget or the scroll guard; null when it is not one. */
 export function placeFor(name: string | undefined): Place | null {
   if (!name) return null;
+  // "people:Asha", "money:bill": from the widget's buttons.
+  const cut = name.indexOf(':');
+  if (cut > 0) {
+    const [tab, rest] = [name.slice(0, cut), name.slice(cut + 1)];
+    if (tab === 'people' && rest) return { tab, pages: [], person: rest };
+    return (tab === 'money' || tab === 'plans') && (rest === 'add' || (rest === 'bill' && tab === 'money')) ? { tab, pages: [], act: { do: rest } } : null;
+  }
   if (TABS.includes(name)) return { tab: name as Tab, pages: [] };
   return PAGES.includes(name) ? { tab: HOME[name as DayPage] ?? 'today', pages: [name as DayPage] } : null;
 }
+
+/** The widget knows people by name, the list by app and name. */
+export const personOf = (waiting: WaitingPerson[], who: string | undefined): string | undefined =>
+  waiting.some(p => p.id === who) ? who : waiting.find(p => p.name.toLowerCase() === who?.toLowerCase())?.id ?? who;
 
 const AWAY_MS = 30 * 60000;
 
@@ -148,14 +168,15 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
       case 'check': return <CheckScreen {...common} />;
       case 'expiries': return <ExpiriesScreen {...common} />;
       case 'places': return <PlacesScreen {...common} />;
+      case 'widget': return <WidgetScreen top={top} bottom={bottom} onClose={closePage} onShortcuts={() => onSheet('shortcuts')} />;
       case 'language': return <LanguageScreen top={top} bottom={bottom} language={info.language} onLanguage={onLanguage} onClose={closePage} />;
     }
   };
   const tab = () => {
     switch (place.tab) {
-      case 'people': return <PeopleScreen key={place.person ?? ''} data={data} top={top} first={place.person} scams={data.scams.length} onTab={goTab} onPage={openPage} />;
-      case 'money': return <MoneyScreen data={data} top={top} onPage={openPage} />;
-      case 'plans': return <PlansScreen data={data} top={top} voice={voice} rules={rules.filter(r => r.on).length} onPage={openPage} onMore={() => onSheet('plans')} />;
+      case 'people': return <PeopleScreen key={place.person ?? ''} data={data} top={top} first={personOf(data.waiting, place.person)} scams={data.scams.length} onTab={goTab} onPage={openPage} />;
+      case 'money': return <MoneyScreen data={data} top={top} act={place.act} onPage={openPage} />;
+      case 'plans': return <PlansScreen data={data} top={top} voice={voice} act={place.act} rules={rules.filter(r => r.on).length} onPage={openPage} onMore={() => onSheet('plans')} />;
       default: return <TodayScreen data={data} top={top} voice={voice} evening={evening} onTab={goTab} onPage={openPage} onPerson={id => goTab('people', id)} />;
     }
   };

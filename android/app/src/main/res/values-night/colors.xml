@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Home-screen widget -->
+    <color name="widget_card">#141C23</color>
+    <color name="widget_line">#26313D</color>
+    <color name="widget_text">#EEF3F6</color>
+    <color name="widget_quiet">#A9B6C0</color>
+    <color name="widget_label">#C5D0D8</color>
+    <color name="widget_round">#26313D</color>
+    <color name="widget_icon">#EEF3F6</color>
+    <color name="widget_talk">#2DD4BF</color>
+    <color name="widget_talk_icon">#042F2B</color>
+</resources>

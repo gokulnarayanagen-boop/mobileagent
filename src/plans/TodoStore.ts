@@ -192,6 +192,19 @@ export const TodoStore = {
     if (t.reminderId) await PlansStore.remove(t.reminderId).catch(() => undefined);
   },
 
+  /** To another time today, with its alarm. One that repeats keeps its own hour: this day gets an alarm of its own. */
+  async setTime(id: string, at: number): Promise<void> {
+    const t = items.find(x => x.id === id);
+    if (!t) return;
+    await PlansStore.refresh().catch(() => undefined);
+    const old = t.reminderId ? PlansStore.find(t.reminderId) : undefined;
+    // The widget may have made that one already.
+    const own = old && (old.repeat ?? 'none') !== 'none' ? PlansStore.find(`${old.id}_later`) : old;
+    const ring = own ? await PlansStore.update(own.id, { dueAt: at, done: false }).catch(() => undefined) : undefined;
+    const reminderId = ring?.id ?? (await PlansStore.add({ title: t.text, dueAt: at }).catch(() => null))?.item.id;
+    await set(items.map(x => (x.id === id ? { ...x, dueAt: at, day: startOfDay(new Date(at)).getTime(), reminderId } : x)));
+  },
+
   /** Undo: the to-do as it was. Its alarm is set again if its time is still to come. */
   async putBack(t: TodoItem): Promise<void> {
     let reminderId: string | undefined;

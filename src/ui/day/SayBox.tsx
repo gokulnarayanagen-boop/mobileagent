@@ -1,6 +1,6 @@
 /** A white box to type in or talk to: the round button is a microphone while it is empty. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { ActivityIndicator, Keyboard, StyleSheet, type TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
 import { Check, Mic, Search, Square } from 'lucide-react-native';
 import type { VoiceSettings } from '../../types/ui';
 import { startListening, type ListenSession } from '../../voice/VoiceService';
@@ -103,9 +103,29 @@ interface SayBoxProps {
   size?: number;
   style?: StyleProp<ViewStyle>;
   autoFocus?: boolean;
+  /** A new object each time the keyboard should come up. */
+  focus?: object;
 }
 
-export const SayBox: React.FC<SayBoxProps> = ({ value, onChange, onSubmit, placeholder, label, micLabel, addLabel = 'Add', search, voice, size = 18, style, autoFocus }) => {
+export const SayBox: React.FC<SayBoxProps> = ({ value, onChange, onSubmit, placeholder, label, micLabel, addLabel = 'Add', search, voice, size = 18, style, autoFocus, focus }) => {
+  const box = useRef<React.ComponentRef<typeof TextInput>>(null);
+  useEffect(() => {
+    if (!focus) return;
+    // The page is still coming up; when Dex itself is only starting, the first try is too early.
+    let up = false;
+    const shown = Keyboard.addListener('keyboardDidShow', () => { up = true; });
+    const tries = [350, 900, 1600, 2600].map((ms, i) =>
+      setTimeout(() => {
+        if (up || Keyboard.isVisible()) return;
+        if (i) box.current?.blur();
+        box.current?.focus();
+      }, ms),
+    );
+    return () => {
+      shown.remove();
+      tries.forEach(clearTimeout);
+    };
+  }, [focus]);
   const say = useSay(voice, text => onSubmit(text, true));
   const typed = value.trim();
   const talking = say.phase !== 'idle';
@@ -123,6 +143,7 @@ export const SayBox: React.FC<SayBoxProps> = ({ value, onChange, onSubmit, place
           </View>
         ) : (
           <Box
+            ref={box}
             accessibilityLabel={label}
             autoFocus={autoFocus}
             value={value}

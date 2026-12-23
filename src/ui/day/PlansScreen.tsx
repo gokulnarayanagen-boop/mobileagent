@@ -44,12 +44,14 @@ interface PlansProps {
   top: number;
   voice: VoiceSettings;
   rules: number;
+  /** From the widget: the box, ready to type in. */
+  act?: { do: string };
   onPage: (p: DayPage) => void;
   /** Repeating reminders and the tasks Dex runs each day. */
   onMore: () => void;
 }
 
-export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, onPage, onMore }) => {
+export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, act, onPage, onMore }) => {
   const today = midnight(data.now);
   const expiries = useExpiries();
   const byPlace = usePlaces().reminders.filter(r => !r.doneAt).length;
@@ -101,7 +103,7 @@ export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, onP
               );
             })}
           </View>
-          <SayBox value={text} onChange={setText} onSubmit={add} placeholder="Buy milk, or gym at 6" label="Add a plan" micLabel="Say a plan" voice={voice} />
+          <SayBox focus={act} value={text} onChange={setText} onSubmit={add} placeholder="Buy milk, or gym at 6" label="Add a plan" micLabel="Say a plan" voice={voice} />
         </View>
       }>
       <View style={styles.list}>

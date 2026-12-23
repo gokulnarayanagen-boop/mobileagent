@@ -115,9 +115,7 @@ export const YouScreen: React.FC<YouProps> = ({ data, top, bottom, info, onBrief
           <Row title="Expiry dates" value={expiries.length ? `${cap(inWords(expiries.length))} saved` : 'Licence, insurance'} onPress={() => onPage('expiries')} />
           <Row title="When something happens" value={live ? `${cap(inWords(live))} ${live === 1 ? 'thing' : 'things'}` : 'Nothing yet'} onPress={() => onPage('rules')} />
           <Row title="About you" value={info.name || 'Your name'} onPress={() => onSheet('about')} />
-          <Row last title="Home screen widget" value={widget ? 'Added' : 'Add it'} onPress={async () => {
-            if (!(await DayNative.addWidget().catch(() => false))) onSheet('shortcuts');
-          }} />
+          <Row last title="Home screen widget" value={widget ? 'Added' : 'Add it'} onPress={() => onPage('widget')} />
         </View>
         <View>
           <SectionName>Your phone and privacy</SectionName>

@@ -10,9 +10,14 @@
     <string name="shortcut_expenses_long">Check my recent expenses</string>
     <string name="shortcut_plans_short">Plans</string>
     <string name="shortcut_plans_long">Open Plans &amp; Reminders</string>
-    <string name="widget_description">Who is waiting, your next plan and your money, with a button to talk</string>
-    <string name="widget_waiting">No one waiting</string>
+    <string name="widget_description">What matters now, with its buttons: who needs an answer, your next plan, your money</string>
     <string name="widget_talk">Talk to Dex</string>
-    <string name="widget_plan">Your next plan</string>
-    <string name="widget_spent">Spent today</string>
+    <string name="widget_small">In 40 minutes</string>
+    <string name="widget_big">Gym at 6 pm</string>
+    <string name="widget_first">Done</string>
+    <string name="widget_second">1 hour later</string>
+    <string name="widget_act_talk">Talk</string>
+    <string name="widget_act_spent">Spent</string>
+    <string name="widget_act_bill">Bill photo</string>
+    <string name="widget_act_remind">Remind</string>
 </resources>

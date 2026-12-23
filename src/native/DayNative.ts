@@ -104,11 +104,30 @@ export interface AppUse {
 export interface WidgetDay {
   /** When it was written. */
   on: number;
-  sms: string[];
+  sms: Array<{ name: string; at: number }>;
   hidden: string[];
-  plans: Array<{ at: number; time: string; what: string }>;
-  amount: string;
-  moneyName: string;
+  /** Answered from Dex: not waiting unless they wrote after this. */
+  gone: Array<{ name: string; at: number }>;
+  plans: Array<{ id: string; kind: string; at: number; timed: boolean; time: string; what: string; passes?: boolean; reminderId?: string }>;
+  /** left and share (0 to 100, gone today) only with a monthly limit. */
+  money: { spent: string; any: boolean; left?: string; share?: number };
+  owed: Array<{ who: string; dir: 'lent' | 'borrowed'; line: string; sum: string; due: number }>;
+  show: { names: boolean; money: boolean };
+  /** Taps the app has dealt with. */
+  taken?: string[];
+}
+
+/** Tapped on the widget, and past its Undo. */
+export interface WidgetTap {
+  id: string;
+  act: 'done' | 'later' | 'back';
+  kind: 'todo' | 'reminder' | 'event' | 'bill' | 'owed';
+  /** The plan line's id. */
+  key: string;
+  /** later: the new time. */
+  to?: number;
+  who?: string;
+  dir?: 'lent' | 'borrowed';
 }
 
 const native = NativeModules.DayNative;
@@ -170,6 +189,7 @@ export const DayNative = {
   speakDay: (text: string) => ask(false, n => n.speakDay(text)),
   setNoteVoice: (name: string | null, rate: number) => ask(false, n => n.setNoteVoice(name, rate)),
   saveWidget: (d: WidgetDay) => ask(false, n => n.saveWidget(JSON.stringify(d))),
+  widgetTaps: () => ask<WidgetTap[]>([], n => n.widgetTaps()),
   hasWidget: () => ask(false, n => n.hasWidget()),
   addWidget: () => ask(false, n => n.addWidget()),
 };

@@ -3,7 +3,10 @@
  * have not been answered. Shops, banks, OTPs and groups never count.
  */
 import type { CapturedNotificationInfo, SmsMessageInfo } from '../native/DeviceAgent';
-import { nameKey } from '../agent/MessageRequest';
+import { nameKey as latinKey } from '../agent/MessageRequest';
+
+/** A name in Telugu letters, say, has nothing left as Latin sounds: then it is itself. */
+const nameKey = (name: string): string => latinKey(name) || name.toLowerCase().trim();
 
 export interface WaitingPerson {
   /** Stays the same while they wait: app and name. */

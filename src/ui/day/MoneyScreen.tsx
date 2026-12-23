@@ -1,5 +1,5 @@
 /** Money: what went out in the last seven days, by day or by type, and the bills still to come. */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { Camera, ChevronDown, ChevronRight, ChevronUp, Images, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
@@ -51,10 +51,12 @@ export function remindAt(b: Pick<Bill, 'dueDay'>, now = Date.now()): number {
 interface MoneyProps {
   data: Day;
   top: number;
+  /** From the widget: the box ready to type in, or the camera for a bill. */
+  act?: { do: string };
   onPage: (p: DayPage) => void;
 }
 
-export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
+export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, act, onPage }) => {
   const last = data.week.length - 1;
   // Yesterday is the first full day; today when there is nothing before it.
   const [picked, setPicked] = useState<number | null>(null);
@@ -83,6 +85,13 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
     }
     setReading(false);
   };
+  const doAct = useRef(scan);
+  doAct.current = scan;
+  useEffect(() => {
+    if (!act) return;
+    setAdding(true);
+    if (act.do === 'bill') doAct.current('camera');
+  }, [act]);
   const billDay = bill?.day ?? midnight(Date.now());
   const twice = bill?.amount ? seenAlready(bill.amount, billDay, data) : null;
   const safe = useSafeSpend(data);

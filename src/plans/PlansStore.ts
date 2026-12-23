@@ -22,6 +22,15 @@ function sortItems(list: ReminderItem[]): ReminderItem[] {
   return [...list].sort((a, b) => a.dueAt - b.dueAt);
 }
 
+/** The next time of one that repeats, tomorrow at the earliest; null when it does not repeat. */
+export function nextDay(r: Pick<ReminderItem, 'dueAt' | 'repeat'>, now = Date.now()): number | null {
+  if (r.repeat !== 'daily' && r.repeat !== 'weekly' && r.repeat !== 'weekdays') return null;
+  const tomorrow = new Date(now).setHours(24, 0, 0, 0);
+  const next = new Date(r.dueAt);
+  while (next.getTime() < tomorrow || (r.repeat === 'weekdays' && next.getDay() % 6 === 0)) next.setDate(next.getDate() + (r.repeat === 'weekly' ? 7 : 1));
+  return next.getTime();
+}
+
 export const PlansStore = {
   all(): ReminderItem[] {
     return reminders;
@@ -101,8 +110,11 @@ export const PlansStore = {
     return next;
   },
 
+  /** One that repeats is done for today only: it goes on from its next day. */
   async setDone(id: string, done: boolean) {
-    return PlansStore.update(id, { done });
+    const r = PlansStore.find(id);
+    const next = done && r ? nextDay(r) : null;
+    return PlansStore.update(id, next ? { dueAt: next } : { done });
   },
 
   /** Undo: the reminder as it was. */

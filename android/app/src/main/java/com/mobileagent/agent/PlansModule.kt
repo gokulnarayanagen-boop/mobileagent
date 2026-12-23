@@ -105,6 +105,42 @@ object ReminderScheduler {
         NotificationManagerCompat.from(ctx).cancel(requestCode(id))
     }
 
+    /** Done for today. One that repeats goes on from its next day; it is not over. */
+    fun done(ctx: Context, id: String) {
+        val item = ReminderStore.find(ctx, id) ?: return
+        if (!skipToday(ctx, item)) {
+            item.put("done", true)
+            ReminderStore.upsert(ctx, item)
+            cancel(ctx, id)
+        }
+        NotificationManagerCompat.from(ctx).cancel(requestCode(id))
+        PlansModule.emitChanged("done", id)
+    }
+
+    /** Rings at another time. One that repeats keeps its own hour: only today's moves. */
+    fun later(ctx: Context, id: String, at: Long) {
+        val item = ReminderStore.find(ctx, id) ?: return
+        val one = if (item.optString("repeat", "none") == "none") item else JSONObject(item.toString()).put("id", "${id}_later").put("repeat", "none")
+        if (one !== item) skipToday(ctx, item)
+        ReminderStore.upsert(ctx, one.put("dueAt", at).put("done", false))
+        schedule(ctx, one.optString("id"), at)
+        NotificationManagerCompat.from(ctx).cancel(requestCode(id))
+        PlansModule.emitChanged("snoozed", id)
+    }
+
+    /** False when it does not repeat. Already on its next day: left there. */
+    private fun skipToday(ctx: Context, item: JSONObject): Boolean {
+        val repeat = item.optString("repeat", "none")
+        var next = item.optLong("dueAt")
+        if (nextRepeat(next, repeat) == null) return false
+        val tomorrow = WidgetCards.midnight(System.currentTimeMillis(), 1)
+        if (next >= tomorrow) return true
+        while (next < tomorrow) next = nextRepeat(next, repeat) ?: return false
+        ReminderStore.upsert(ctx, item.put("dueAt", next).put("done", false))
+        schedule(ctx, item.optString("id"), next)
+        return true
+    }
+
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -148,10 +184,8 @@ class ReminderReceiver : BroadcastReceiver() {
         when (intent.action) {
             ReminderScheduler.ACTION_FIRE -> notify(context, item)
             ReminderScheduler.ACTION_DONE -> {
-                item.put("done", true)
-                ReminderStore.upsert(context, item)
-                NotificationManagerCompat.from(context).cancel(ReminderScheduler.requestCode(id))
-                PlansModule.emitChanged("done", id)
+                ReminderScheduler.done(context, id)
+                DexWidget.refresh(context)
             }
             ReminderScheduler.ACTION_SNOOZE -> {
                 val at = System.currentTimeMillis() + 10 * 60 * 1000
@@ -161,6 +195,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 ReminderScheduler.schedule(context, id, at)
                 NotificationManagerCompat.from(context).cancel(ReminderScheduler.requestCode(id))
                 PlansModule.emitChanged("snoozed", id)
+                DexWidget.refresh(context)
             }
         }
     }
@@ -238,6 +273,7 @@ class ReminderReceiver : BroadcastReceiver() {
             ReminderStore.upsert(ctx, item)
         }
         PlansModule.emitChanged("fired", id)
+        DexWidget.refresh(ctx)
     }
 }
 

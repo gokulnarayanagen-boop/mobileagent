@@ -31,7 +31,7 @@ export const Covered = React.createContext(false);
  * in the window, even one under this page: so covered boxes are off, and the
  * keyboard closes together with the box that had it.
  */
-export const Box: React.FC<TextInputProps> = ({ editable = true, onFocus, onBlur, ...rest }) => {
+export const Box: React.FC<TextInputProps & { ref?: React.Ref<React.ComponentRef<typeof TextInput>> }> = ({ editable = true, onFocus, onBlur, ...rest }) => {
   const covered = useContext(Covered);
   const mine = useRef(false);
   useEffect(() => () => {
