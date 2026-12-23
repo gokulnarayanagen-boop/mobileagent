@@ -15,6 +15,7 @@ import { MemoryScreen } from './MemoryScreen';
 import { MoneyScreen } from './MoneyScreen';
 import { NudgeScreen } from './NudgeScreen';
 import { PeopleScreen } from './PeopleScreen';
+import { PlacesScreen } from './PlacesScreen';
 import { PlansScreen } from './PlansScreen';
 import { RulesScreen } from './RulesScreen';
 import { NotMeScreen, ScamScreen } from './ScamScreen';
@@ -33,9 +34,9 @@ export interface Place {
 }
 
 /** Where a page belongs: what is under it when a notification opens it. */
-const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans', expiries: 'plans' };
+const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans', expiries: 'plans', places: 'plans' };
 const TABS: string[] = ['today', 'people', 'ask', 'money', 'plans'];
-const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries'];
+const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries', 'places'];
 
 /** A place named by a notification, the widget or the scroll guard; null when it is not one. */
 export function placeFor(name: string | undefined): Place | null {
@@ -143,6 +144,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
       case 'notme': return <NotMeScreen {...common} />;
       case 'check': return <CheckScreen {...common} />;
       case 'expiries': return <ExpiriesScreen {...common} />;
+      case 'places': return <PlacesScreen {...common} />;
     }
   };
   const tab = () => {

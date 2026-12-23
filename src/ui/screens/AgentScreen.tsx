@@ -101,6 +101,7 @@ import {
 } from '../../attachments/Attachments';
 import { asAttachment, takeGiven } from '../../attachments/Given';
 import type { DayPage } from '../day/TodayScreen';
+import { allowPlaces } from '../../day/placeChat';
 import { expiryAction } from '../../day/expiryChat';
 import { billAction } from '../../day/billChat';
 import { buildLoanSurface, flipLoanRow, type LoanRow } from '../../day/loanChat';
@@ -912,6 +913,12 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             return false;
           });
           return !on;
+        }
+        case 'place_allow': {
+          const { card, still } = await allowPlaces((context.ids ?? []) as string[], surfaceId);
+          applySurfaceInPlace(card);
+          if (still) Alert.alert('One more step', still);
+          return true;
         }
         case 'expiry_save':
         case 'expiry_drop': {

@@ -7,6 +7,7 @@ import { DayStore, type Day } from '../../day/DayStore';
 import { isOver, type PlanLine } from '../../day/dayPlan';
 import { useExpiries } from '../../day/expiries';
 import { inWords } from '../../day/headline';
+import { usePlaces } from '../../day/places';
 import { midnight } from '../../day/spending';
 import { noteLlm } from '../../plans/noteLlm';
 import { PlansStore, requestCalendarAccess } from '../../plans/PlansStore';
@@ -51,6 +52,7 @@ interface PlansProps {
 export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, onPage, onMore }) => {
   const today = midnight(data.now);
   const expiries = useExpiries();
+  const byPlace = usePlaces().reminders.filter(r => !r.doneAt).length;
   const [day, setDay] = useState(today);
   const [text, setText] = useState('');
   const [open, setOpen] = useState<string | null>(null);
@@ -112,6 +114,7 @@ export const PlansScreen: React.FC<PlansProps> = ({ data, top, voice, rules, onP
             <Txt w="bold" c={look.tealInk}>Show your calendar here too</Txt>
           </Tap>
         ) : null}
+        <Tap label="Reminders by place" onPress={() => onPage('places')} style={styles.calendar}><Txt w="bold" c={look.tealInk}>Reminders by place{byPlace ? ` (${byPlace})` : ''}</Txt></Tap>
         <Tap label="Expiry dates" onPress={() => onPage('expiries')} style={styles.calendar}><Txt w="bold" c={look.tealInk}>Expiry dates{expiries.length ? ` (${expiries.length})` : ''}</Txt></Tap>
         <Tap label="Reminders and daily tasks" onPress={onMore} style={styles.calendar}><Txt w="bold" c={look.tealInk}>Reminders and daily tasks</Txt></Tap>
       </View>

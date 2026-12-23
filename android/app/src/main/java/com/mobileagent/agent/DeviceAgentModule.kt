@@ -232,6 +232,12 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.READ_MEDIA_IMAGES
                         else Manifest.permission.READ_EXTERNAL_STORAGE
                     )
+                    "location" -> {
+                        requested.add(Manifest.permission.ACCESS_FINE_LOCATION)
+                        requested.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
+                    // Android asks for this one by itself, after the first.
+                    "location_always" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) requested.add(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
                     "notifications" -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             requested.add(Manifest.permission.POST_NOTIFICATIONS)

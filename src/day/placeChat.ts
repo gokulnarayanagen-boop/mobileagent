@@ -1,0 +1,135 @@
+/** Reminders by place, in the chat. */
+import type { A2UIComponentNode, A2UIMessage } from '../a2ui/types';
+import type { RouteKit } from '../agent/routeKit';
+import { PlacesNative } from '../native/Places';
+import { placeWhen, PlacesStore, tomorrowStart, type PlaceAsk, type PlaceReminder } from './places';
+
+const theirs = (name: string) => (/^(?:home|office|gym|college|school|hostel|pg|shop|store|farm|village|clinic|library|temple)$/.test(name) ? (name === 'home' ? 'your home' : `your ${name}`) : name);
+
+/** What is still missing before it can ring; null when nothing is. */
+export type Missing = 'place' | 'always' | 'off' | null;
+
+export async function missingFor(r: Pick<PlaceReminder, 'lat'>): Promise<Missing> {
+  const now = await PlacesNative.status().catch(() => ({ here: false, always: false, on: true }));
+  if (!now.always) return 'always';
+  if (!now.on) return 'off';
+  return r.lat === undefined ? 'place' : null;
+}
+
+export const sayMissing = (missing: Missing, place: string): string => {
+  switch (missing) {
+    case 'always':
+      return `To notice it, Dex has to know your location, also while it is closed. It is used on this phone only and sent nowhere. Tap **Allow location** and choose **Allow all the time**.${place && !PlacesStore.find(place) ? ` Then say “this is my ${place}” when you are there, so I know where it is.` : ''}`;
+    case 'off':
+      return 'Location is switched off in the phone’s settings. Turn it on, or this can’t ring.';
+    case 'place':
+      return `I don’t know where ${theirs(place)} is yet. When you are there, open Dex and say “this is my ${place}”. The reminder works from then on.`;
+    default:
+      return '';
+  }
+};
+
+export function buildPlaceSurface(surfaceId: string, list: PlaceReminder[], missing: Missing): A2UIMessage[] {
+  const shown = list.slice(0, 10);
+  const nodes: A2UIComponentNode[] = [
+    { id: 'root', component: 'Card', children: [...shown.flatMap((_, i) => (i ? [`div_${i}`, `p_${i}`] : [`p_${i}`])), ...(missing === 'always' ? ['allow'] : []), 'open_btn'] },
+    { id: 'allow', component: 'Button', label: 'Allow location', variant: 'primary', action: { name: 'place_allow', payload: { ids: shown.map(r => r.id) } } },
+    { id: 'open_btn', component: 'Button', label: 'Open places', variant: 'secondary', action: { name: 'open_page', payload: { page: 'places' } } },
+  ];
+  shown.forEach((r, i) => {
+    if (i) nodes.push({ id: `div_${i}`, component: 'Divider' });
+    const when = placeWhen(r);
+    const waits = r.lat === undefined && r.place ? `. Waiting for “this is my ${r.place}”` : '';
+    nodes.push({ id: `p_${i}`, component: 'ListItem', icon: 'PLACE', title: r.title, subtitle: `${when[0].toUpperCase()}${when.slice(1)}${waits}`, subtitleTone: waits ? 'warning' : 'muted' });
+  });
+  return [
+    { createSurface: { surfaceId, rootId: 'root' } },
+    { updateDataModel: { surfaceId, path: '/', value: {} } },
+    { updateComponents: { surfaceId, rootId: 'root', components: nodes } },
+  ];
+}
+
+/** "Allow location" on the card: asks Android, watches the places, and tells what is left to do. */
+export async function allowPlaces(ids: string[], surfaceId: string): Promise<{ card: A2UIMessage[]; still: string }> {
+  await PlacesNative.allow(true).catch(() => null);
+  await PlacesNative.watch().catch(() => null);
+  await PlacesStore.load();
+  const list = PlacesStore.open().filter(r => ids.includes(r.id));
+  const missing = list.length ? await missingFor(list[0]) : null;
+  return { card: buildPlaceSurface(surfaceId, list, missing), still: missing === 'always' ? 'Choose “Allow all the time” for location, or reminders by place can’t ring while Dex is closed.' : '' };
+}
+
+export async function answerPlace(ask: PlaceAsk, kit: RouteKit, now = Date.now()): Promise<boolean> {
+  await PlacesStore.load();
+  switch (ask.kind) {
+    case 'remind': {
+      let at: { lat: number; lng: number } | undefined;
+      if (!ask.place) {
+        // "When I leave": from here, so where here is has to be known now.
+        const may = await PlacesNative.allow(true).catch(() => null);
+        at = may?.here ? await PlacesNative.here().catch(() => undefined) : undefined;
+        if (kit.cancelled()) return true;
+        if (!at) {
+          kit.say('I couldn’t tell where you are now. Turn on location and allow it for Dex, or name the place: “remind me to take the umbrella when I leave office”.');
+          return true;
+        }
+      }
+      const { item } = await PlacesStore.add({ title: ask.title, place: ask.place, on: ask.on, every: ask.every, ...(ask.tomorrow ? { from: tomorrowStart(now) } : null), at });
+      const missing = await missingFor(item);
+      const when = `${placeWhen(item)}${ask.tomorrow ? ' tomorrow' : ''}`;
+      kit.say(
+        missing
+          ? `✓ Noted: ${item.title}, ${when}. ${sayMissing(missing, item.place)}`
+          : `✓ I’ll remind you ${when}: ${item.title}.${ask.before ? ' I can only notice it as you leave, not before.' : ' It can come a minute or two late.'}`,
+      );
+      kit.card(id => buildPlaceSurface(id, [item], missing));
+      return true;
+    }
+    case 'here': {
+      const may = await PlacesNative.allow(true).catch(() => null);
+      if (kit.cancelled()) return true;
+      if (!may?.here) {
+        kit.say('Dex may not see your location, so I can’t save this place. Allow location for Dex in the phone’s settings and say it again.');
+        return true;
+      }
+      const at = await PlacesNative.here().catch(() => null);
+      if (kit.cancelled()) return true;
+      if (!at) {
+        kit.say(may.on ? 'The phone couldn’t tell where it is. Try again near a window or outside.' : 'Location is switched off in the phone’s settings. Turn it on and say it again.');
+        return true;
+      }
+      if (at.accuracy > 300) {
+        kit.say(`The phone only knows roughly where you are (within ${Math.round(at.accuracy / 100) * 100} m). Turn on precise location for Dex, or try again outside.`);
+        return true;
+      }
+      const { waiting } = await PlacesStore.savePlace(ask.name, at);
+      kit.say(
+        `✓ Saved: this is ${theirs(ask.name)}. ${waiting ? `${waiting === 1 ? 'One reminder was' : `${waiting} reminders were`} waiting for it and ${waiting === 1 ? 'works' : 'work'} now.` : `You can say “remind me to buy milk when I leave ${ask.name}”.`}${may.always ? '' : ' To ring while Dex is closed, location has to be on **Allow all the time**.'}`,
+      );
+      const mine = PlacesStore.open().filter(r => r.place.toLowerCase() === ask.name.toLowerCase());
+      if (mine.length) kit.card(id => buildPlaceSurface(id, mine, may.always ? null : 'always'));
+      return true;
+    }
+    case 'list': {
+      const open = PlacesStore.open();
+      const names = PlacesStore.places().map(p => p.name);
+      if (!open.length && !names.length) {
+        kit.say('No places yet. At home, say “this is my home”. Then “remind me to call Amma when I reach home” works.');
+        return true;
+      }
+      kit.say(`${names.length ? `I know ${names.length === 1 ? 'one place' : `${names.length} places`}: ${names.join(', ')}.` : 'I don’t know any place yet.'} ${open.length ? `${open.length === 1 ? 'One reminder waits' : `${open.length} reminders wait`}.` : 'No reminder is waiting.'}`);
+      if (open.length) {
+        const missing = await missingFor(open[0]);
+        kit.card(id => buildPlaceSurface(id, open, missing));
+      }
+      return true;
+    }
+    case 'forget': {
+      const hit = PlacesStore.find(ask.name);
+      if (!hit) return false;
+      await PlacesStore.forgetPlace(hit.name);
+      kit.say(`Done. I no longer know where ${theirs(hit.name)} is.`);
+      return true;
+    }
+  }
+}

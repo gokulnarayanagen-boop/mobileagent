@@ -36,6 +36,12 @@
     <!-- Counts how often guarded apps are opened. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
 
+    <!-- "Remind me to buy milk when I leave office": only when the user asks for one. Never sent anywhere. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
     <uses-feature android:name="android.hardware.consumerir" android:required="false" />
 
     <queries>
@@ -112,6 +118,7 @@
       </activity>
 
       <receiver android:name=".agent.ReminderReceiver" android:exported="false" />
+      <receiver android:name=".agent.PlaceReceiver" android:exported="false" />
       <receiver android:name=".agent.RuleReceiver" android:exported="false" />
       <receiver android:name=".agent.DayNoteReceiver" android:exported="false" />
       <!-- Home-screen widget -->

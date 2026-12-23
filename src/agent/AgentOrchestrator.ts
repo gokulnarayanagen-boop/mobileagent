@@ -189,6 +189,8 @@ import { answerBills, scanBill } from '../day/billChat';
 import { asksToAddBill, asksToScanBill } from '../day/receipt';
 import { asksExpiryOf, parseExpiry } from '../day/expiries';
 import { answerExpiry, answerExpiryPhoto } from '../day/expiryChat';
+import { answerPlace } from '../day/placeChat';
+import { parsePlace, PlacesStore, placeWhen } from '../day/places';
 import { parseLoan } from '../day/loans';
 import { answerLoan } from '../day/loanChat';
 import type { RouteKit } from './routeKit';
@@ -3444,7 +3446,15 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (req.kind === 'cancel_reminder') {
       await PlansStore.refresh();
       const open = PlansStore.all().filter(r => !r.done);
+      await PlacesStore.load();
       if (token.cancelled) return true;
+      const byPlace = PlacesStore.open();
+      const there = req.title ? bestTitle(req.title, byPlace) : !open.length && byPlace.length === 1 ? byPlace[0] : null;
+      if (there && !(req.title && bestTitle(req.title, open))) {
+        await PlacesStore.remove(there.id);
+        callbacks.onTextDelta(`Deleted the reminder “${there.title}”, ${placeWhen(there)}.`);
+        return true;
+      }
       if (open.length === 0) {
         callbacks.onTextDelta('You have no reminders to delete.');
         return true;
@@ -3572,15 +3582,18 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       const sid = nextAgentId('surf_agenda');
       const when = range.days > 1 ? 'this week' : range.label.startsWith(longDayName(0)) ? 'today' : range.label.startsWith(longDayName(1)) ? 'tomorrow' : 'that day';
       const first = shown.find(i => !i.done);
+      if (wantsList) await PlacesStore.load();
+      const byPlace = wantsList ? PlacesStore.open().slice(0, 5) : [];
+      const alsoByPlace = byPlace.length ? `\n\nBy place: ${byPlace.map(r => `${r.title}, ${placeWhen(r)}`).join('; ')}.` : '';
       const countWord = ['Nothing', 'One thing', 'Two things', 'Three things', 'Four things', 'Five things'][shown.length] ?? `${shown.length} things`;
       callbacks.onTextDelta(
-        !res.ok
+        (!res.ok
           ? 'I couldn’t read your plans just now.'
           : shown.length === 0
           ? `Nothing planned ${when}.${calendarConnected ? '' : ' Connect your calendar to include events.'}`
           : shown.length === 1 && first
           ? `One thing ${when}: ${first.title}, ${first.timeLabel === 'All day' ? 'all day' : `at ${first.timeLabel}`}.`
-          : `${countWord} ${when}.${first && first.timeLabel !== 'All day' ? ` The ${shown[0].done ? 'next' : 'first'} is at ${first.timeLabel}.` : ''}`,
+          : `${countWord} ${when}.${first && first.timeLabel !== 'All day' ? ` The ${shown[0].done ? 'next' : 'first'} is at ${first.timeLabel}.` : ''}`) + alsoByPlace,
       );
       callbacks.onA2UIMessages(
         buildAgendaSurface(sid, range.label, shown, {
@@ -4957,6 +4970,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // looks for a command in it ("hey dex can you please open what's app").
     const said = stripWake(rawPrompt);
     let prompt = tidyRequest(rawPrompt);
+    // "Don't forget to buy milk when I leave office": before it becomes a to-do.
+    const place = ctx.attachments?.length || ctx.skipMeshForward ? null : parsePlace(prompt);
     // "Remember to call the bank", "don't forget to buy milk at 6"
     const toDo = prompt.match(/^(?:remember|(?:do\s+not|don['’]?t)\s+(?:let\s+me\s+)?forget|make\s+sure\s+i(?:\s+remember)?)\s+to\s+(.{3,})$/i);
     if (toDo) prompt = parseWhen(toDo[1]).hadTime ? `remind me to ${toDo[1]}` : `add ${toDo[1].replace(/[.!]+$/, '')} to my to-do list`;
@@ -5011,6 +5026,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // "Scan a bill": the camera, then what it says to check. Only on the phone in the hand.
     if (!ctx.skipMeshForward && asksToScanBill(prompt)) {
       await scanBill(() => device.scanPaper(), kitOf(callbacks, token));
+      return;
+    }
+    // "Remind me to buy milk when I leave office", "this is my office".
+    if (place && (await answerPlace(place, kitOf(callbacks, token)))) {
       return;
     }
     // "My licence expires on 12 March 2027", "when does my passport expire?"

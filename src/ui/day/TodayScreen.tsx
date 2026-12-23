@@ -19,7 +19,7 @@ import { speak } from '../../voice/VoiceService';
 import { day as look, ink, night } from './look';
 import { Avatar, Page, Pill, Sentence, styles as base, Tap, Txt, YouButton, type Tab } from './parts';
 
-export type DayPage = 'you' | 'start' | 'brief' | 'nudge' | 'spend' | 'diary' | 'pages' | 'focus' | 'memory' | 'keep' | 'rules' | 'scam' | 'notme' | 'check' | 'expiries';
+export type DayPage = 'you' | 'start' | 'brief' | 'nudge' | 'spend' | 'diary' | 'pages' | 'focus' | 'memory' | 'keep' | 'rules' | 'scam' | 'notme' | 'check' | 'expiries' | 'places';
 
 interface TodayProps {
   data: Day;
