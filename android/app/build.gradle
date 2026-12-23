@@ -72,6 +72,13 @@ def enableProguardInReleaseBuilds = false
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+/** -PdexKey=/path/to/keystore.properties: storeFile, storePassword, keyAlias, keyPassword. */
+def dexKey = null
+if (project.hasProperty('dexKey')) {
+    dexKey = new Properties()
+    file(project.property('dexKey')).withInputStream { dexKey.load(it) }
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
@@ -82,8 +89,8 @@ android {
         applicationId "com.mobileagent"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode 2
+        versionName "1.1.0"
     }
     signingConfigs {
         debug {
@@ -92,15 +99,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Dex's own key, kept outside the project. Without it a build is signed with the
+        // debug key: fine on your own phone, never for a download.
+        if (dexKey) {
+            release {
+                storeFile file(dexKey.storeFile)
+                storePassword dexKey.storePassword
+                keyAlias dexKey.keyAlias
+                keyPassword dexKey.keyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig dexKey ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }

@@ -32,6 +32,10 @@ local.properties
 *.hprof
 .cxx/
 *.keystore
+*.jks
+*.p12
+*.lineage
+keystore.properties
 !debug.keystore
 .kotlin/
 

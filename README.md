@@ -18,6 +18,8 @@ Your messages, contacts, and voice never leave your device.
   <img src="https://img.shields.io/badge/tests-2505%20passing-2DD4BF?style=for-the-badge" alt="Tests Passing" />
 </p>
 
+**[⬇️ Download Dex for Android](https://github.com/gokulnarayanagen-boop/mobileagent/releases/latest)** · [How to install](#install-the-app)
+
 [Showcase](#-showcase) · [Highlights](#-highlights) · [Features](#-what-dex-can-do) · [Architecture](#-how-it-works) · [Privacy](#-privacy-by-design) · [Get started](#-get-started) · [Project layout](#-project-layout)
 
 </div>
@@ -344,7 +346,37 @@ Dex is built so your personal data stays on your phone.
 
 ## 🚀 Get started
 
-### What you need
+### Install the app
+
+You need a 64-bit (arm64) phone with Android 7.0 or newer. 6 GB of memory or more is best for the AI models. Dex has been tried on Android 16 and 17.
+
+**From a computer, with a cable (works best)**
+
+1. Download **[Dex.apk](https://github.com/gokulnarayanagen-boop/mobileagent/releases/latest/download/Dex.apk)** (170 MB) and Android's [platform tools](https://developer.android.com/tools/releases/platform-tools).
+2. On the phone, open *Settings › About phone* and tap **Build number** seven times. Then turn on **USB debugging** in *Developer options*.
+3. Connect the phone, tap **Allow** on it, and run this in the folder with both downloads:
+
+   ```bash
+   adb install Dex.apk
+   ```
+4. Turn **USB debugging** off again when you are done.
+
+**On the phone itself**
+
+Download the same file in the phone's browser, open it, and let the browser install apps when Android asks.
+
+> [!NOTE]
+> Google Play Protect may block this second way, for example in India, because Dex asks for SMS, notifications and accessibility, which fraud apps misuse too. Dex uses them for your bank messages, for who is waiting for an answer, and for taps you ask for; [Privacy by design](#-privacy-by-design) says what happens with them. If it is blocked, use the cable.
+
+**Is it the real one?** Only download Dex from this page. Android refuses an update that isn't signed with Dex's own key. To check the file, compare its SHA-256 with the one on the release page. The key's own SHA-256 fingerprint, shown by `apksigner verify --print-certs Dex.apk`, is:
+
+```text
+eecdd624dc16325a5e427c0d62d6e75b54df0e05cd42f9f952cb6ba70713f5e1
+```
+
+**Updates:** Dex doesn't update by itself. Install a newer `Dex.apk` over the old one (`adb install -r Dex.apk`); your chats and models stay.
+
+### Build it yourself: what you need
 
 - Node.js 20+ and npm
 - Android Studio (use its bundled **JDK 21**)
@@ -369,6 +401,8 @@ JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
 # 4. Install on a phone connected with USB debugging
 adb install -r app/build/outputs/apk/release/app-release.apk
 ```
+
+Your own build is signed with the debug key, so it can't be installed over the downloaded Dex, or the other way round. To sign with your own key, add `-PdexKey=/path/to/keystore.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword` in that file.
 
 ### First run
 
