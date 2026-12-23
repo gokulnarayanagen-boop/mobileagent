@@ -142,6 +142,22 @@ object PhoneFiles {
         }
     }
 
+    /** Dex's own copies: what the user attached to a chat, and pictures fetched to share. */
+    private fun isOwnCopy(context: Context, file: File): Boolean =
+        listOf(File(context.filesDir, "attachments"), File(context.cacheDir, "pictures"))
+            .any { file.path.startsWith("${it.canonicalPath}/") }
+
+    /** The file the user tapped, checked again: still there, and in shared storage or one of Dex's own copies. */
+    fun tapped(context: Context, path: String): File {
+        val own = File(path.removePrefix("file://")).canonicalFile
+        if (isOwnCopy(context, own)) return own.takeIf { it.isFile } ?: throw IllegalStateException("That picture isn’t there any more.")
+        if (!allowed(context)) throw IllegalStateException("Turn on All files access for Dex first.")
+        val file = File(path).canonicalFile
+        if (!isShared(file.path)) throw IllegalStateException("Dex can’t open files in that folder.")
+        if (!file.isFile) throw IllegalStateException("That file isn’t there any more. It was moved or deleted.")
+        return file
+    }
+
     /** Whether the user lets Dex see the files on the phone. */
     fun allowed(context: Context): Boolean =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager()
@@ -440,21 +456,7 @@ class PhoneFilesModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    /** Dex's own copies: what the user attached to a chat, and pictures fetched to share. */
-    private fun isOwnCopy(file: File): Boolean =
-        listOf(File(reactApplicationContext.filesDir, "attachments"), File(reactApplicationContext.cacheDir, "pictures"))
-            .any { file.path.startsWith("${it.canonicalPath}/") }
-
-    /** The file the user tapped, checked again: still there, and in shared storage or one of Dex's own copies. */
-    private fun tapped(path: String): File {
-        val own = File(path.removePrefix("file://")).canonicalFile
-        if (isOwnCopy(own)) return own.takeIf { it.isFile } ?: throw IllegalStateException("That picture isn’t there any more.")
-        if (!PhoneFiles.allowed(reactApplicationContext)) throw IllegalStateException("Turn on All files access for Dex first.")
-        val file = File(path).canonicalFile
-        if (!PhoneFiles.isShared(file.path)) throw IllegalStateException("Dex can’t open files in that folder.")
-        if (!file.isFile) throw IllegalStateException("That file isn’t there any more. It was moved or deleted.")
-        return file
-    }
+    private fun tapped(path: String): File = PhoneFiles.tapped(reactApplicationContext, path)
 
     private fun mimeOf(file: File): String =
         MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"

@@ -44,6 +44,7 @@ import {
 import {
   DexMesh,
   isPhoneOnlyPrompt,
+  type MeshSettings,
   parseMeshCommand,
 } from '../mesh/DexMesh';
 import {
@@ -54,6 +55,8 @@ import {
   NO_DEVICES,
   parseLinkedCommand,
 } from '../mesh/LinkedDevices';
+import { buildDeviceFilesSurface, buildDeviceSentSurface, parseDeviceFiles, PEER, readPeerFiles } from '../mesh/deviceFiles';
+import { isOffline, whyNot } from '../mesh/remote';
 import {
   buildSystemPrompt,
   toolNote,
@@ -268,6 +271,8 @@ export interface AgentTurnCallbacks {
   onEnglish?: (asked: string, reply: string) => void;
   /** The language it was written in isn't on this phone yet. */
   onNeedsLanguage?: (lang: LangId) => void;
+  /** "Show my tablet's screen": the page with it, for the device with this id. */
+  onShowDevice?: (id: string) => void;
   onComplete: () => void;
 }
 
@@ -1805,12 +1810,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (
       mode === 'early' &&
       !mesh?.pairedPeerUrl &&
-      namesMissingTablet(prompt, mesh?.linkedDevices ?? [])
+      (namesMissingTablet(prompt, mesh?.linkedDevices ?? []) || parseDeviceFiles(prompt, mesh)?.device === null)
     ) {
       callbacks.onTextDelta(NO_DEVICES);
       return true;
     }
     if (!mesh) return false;
+    if (mode === 'early' && (await runDeviceFilesRoute(prompt, ctx, token, callbacks))) return true;
     // A tablet paired with this phone: only when the user names it.
     let linked =
       mode === 'early' ? parseLinkedCommand(prompt, mesh.linkedDevices ?? []) : null;
@@ -1838,6 +1844,15 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onTextDelta(
         `**${linked.device.name}** is connected, but it doesn't let this phone control it yet. On it, open Dex → **Devices** and turn on **Let your phone control this device**.`,
       );
+      return true;
+    }
+    if (linked?.command.kind === 'view_screen') {
+      if (callbacks.onShowDevice) {
+        callbacks.onShowDevice(linked.device.id);
+        callbacks.onTextDelta(`The screen of **${linked.device.name}** is open. Tap and swipe on it as if it were in your hand.`);
+      } else {
+        callbacks.onTextDelta(`Open Dex and ask there, or go to **Devices** and tap **Control screen** under ${linked.device.name}.`);
+      }
       return true;
     }
     const peerUrl = linked ? linked.device.url : mesh.pairedPeerUrl;
@@ -4755,7 +4770,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
   const MOST_SENT = 30;
 
   /** The files that "my resume" or "my last 3 photos" mean, best first; `all` when every one of them goes. */
-  async function filesToSend(ask: SendFileAsk, ctx: AgentContext): Promise<{ files: PhoneFile[]; all: boolean; note?: string } | 'no_access' | null> {
+  async function filesToSend(ask: SendFileAsk, ctx: Pick<AgentContext, 'attachments'>): Promise<{ files: PhoneFile[]; all: boolean; note?: string } | 'no_access' | null> {
     if (ask.back) {
       const attached = ctx.attachments?.map(a => ({ name: a.name, path: a.path, size: 0, modified: Date.now() }));
       const recent = justFound && Date.now() - justFound.at < JUST_FOUND_MS ? justFound.files : [];
@@ -4822,6 +4837,74 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const what = send.length > 1 ? `These ${send.length} ${ask.photos ? 'photos' : 'files'}` : files.length > 1 ? 'Pick the right file' : `**${plainName(send[0].name)}**`;
     const lead = files.length > 1 && !found.all ? `${what}, for ${who.name || ask.to}.` : `${what} for ${who.name || ask.to}.`;
     return say([`${lead} Check it, then tap **Open to send**. Nothing goes until you tap Send there.`, found.note, who.note].filter(Boolean).join('\n\n'));
+  }
+
+  /** Where a file goes to or comes from, or why it can't. */
+  async function reachDevice(id: string, mesh: MeshSettings | undefined): Promise<{ name: string; url: string; key: string } | { why: string }> {
+    const linked = mesh?.linkedDevices?.find(d => d.id === id);
+    const name = id === PEER ? mesh?.pairedPeerName.trim() || 'your phone' : linked?.name ?? 'That device';
+    const url = id === PEER ? mesh?.pairedPeerUrl : linked?.url;
+    if (id !== PEER && !linked) return { why: 'That device isn’t connected any more. Look in **Devices**.' };
+    if (!url) return { why: whyNot(403, 'not_allowed', name) };
+    const key = await NetSecrets.getSecret(id === PEER ? SECRET_MESH_CLIENT_TOKEN : linkedTokenKey(id)).catch(() => null);
+    return key ? { name, url, key } : { why: id === PEER ? whyNot(401, 'removed', name) : whyNot(0, undefined, name) };
+  }
+
+  const meshTrouble = (e: unknown, name: string): string => {
+    const said = e instanceof Error ? e.message : String(e);
+    return isOffline(said) ? whyNot(0, undefined, name) : said;
+  };
+
+  /** "Send my resume to my tablet", "get my last photo from my tablet": found, looked at on a card, and only then passed over. */
+  async function runDeviceFilesRoute(prompt: string, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks): Promise<boolean> {
+    const said = parseDeviceFiles(prompt, ctx.preferences.mesh);
+    if (!said?.device) return false;
+    if (said.maybe && !(said.ask.file && (await hasFileNamed(said.ask.file)))) return false;
+    const say = (text: string) => {
+      callbacks.onTextDelta(text);
+      return true;
+    };
+    const { device: other, way, ask, what } = said;
+    const at = await reachDevice(other.id, ctx.preferences.mesh);
+    if ('why' in at) return say(at.why);
+    const show = (files: PhoneFile[], all: boolean, note?: string) => {
+      const sid = nextAgentId('surf_device');
+      callbacks.onA2UIMessages(buildDeviceFilesSurface(sid, { way, device: other, files, all }), sid);
+      const lead = !all && files.length > 1 ? `More than one file fits. Pick the right one, then tap **${way === 'to' ? 'Send' : 'Get'}**.` : `${files.length > 1 ? `These ${files.length}` : `**${plainName(files[0].name)}**`}. Tap **${way === 'to' ? 'Send' : 'Get'}** and ${files.length > 1 ? 'they go' : 'it goes'} into Downloads on ${way === 'to' ? other.name : 'this device'}.`;
+      return say([lead, note].filter(Boolean).join('\n\n'));
+    };
+    if (way === 'from') {
+      try {
+        const got = await DexMesh.filesOn(at.url, at.key, what);
+        if (token.cancelled) return true;
+        if (got.error !== undefined) return say(whyNot(got.status, got.error, at.name));
+        const there = readPeerFiles(got.reply);
+        if (there.needsAccess) return say(whyNot(412, 'no_files', at.name));
+        return there.files.length ? show(there.files, there.all, there.note) : say(`I looked through the file names on ${at.name}, and none is like “${plainName(what.replace(/^(?:my|the|a|an)\s+/i, ''))}”.`);
+      } catch (e) {
+        return say(meshTrouble(e, at.name));
+      }
+    }
+    const found = await filesToSend(ask, ctx).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    if (token.cancelled) return true;
+    if (found instanceof Error) return say(`I couldn't look for it: ${found.message}.`);
+    if (found === 'no_access') {
+      const sid = nextAgentId('surf_files');
+      callbacks.onA2UIMessages(buildFileAccessSurface(sid, { device: prompt }), sid);
+      return say(sayNeedsAccess(what));
+    }
+    if (!found) return say('Which file? Find it first, or say its name: “send my resume to my tablet”.');
+    if (!found.files.length) return say(`I looked through the file names on this device, and none is like “${plainName(what.replace(/^(?:my|the|a|an)\s+/i, ''))}”.`);
+    return show(found.files, found.all, found.note);
+  }
+
+  /** The names here that fit what the paired phone asks for. The file itself goes only when it is tapped there. */
+  async function filesForPeer(what: string): Promise<string> {
+    const ask = parseSendFile(`send ${what} to Device`);
+    if (!ask || ask.back) return JSON.stringify({ files: [] });
+    const found = await filesToSend(ask, {});
+    if (found === 'no_access') return JSON.stringify({ files: [], needsAccess: true });
+    return JSON.stringify(found ?? { files: [] });
   }
 
   const runFileRoute = (ask: FileAsk, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks) =>
@@ -5621,6 +5704,47 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           return;
         }
 
+        case 'device_send':
+        case 'device_get': {
+          const sends = name === 'device_send';
+          const picks = (context.picks ?? {}) as Record<string, string>;
+          const paths = Array.isArray(context.paths) ? (context.paths as string[]) : [picks[String(context.file ?? '')]].filter(Boolean);
+          const mesh = _ctx.preferences.mesh;
+          const at = await reachDevice(String(context.device ?? ''), mesh);
+          if ('why' in at || !paths.length) {
+            callbacks.onTextDelta('why' in at ? at.why : 'Pick a file on the card first.');
+            return;
+          }
+          const from = mesh?.deviceName?.trim() || (context.device === PEER ? 'your tablet' : 'your phone');
+          const done: PhoneFile[] = [];
+          let trouble = '';
+          for (const path of paths) {
+            const own = path.split('/').pop() ?? 'the file';
+            callbacks.onTextDelta(`${sends ? 'Sending' : 'Getting'} ${paths.length > 1 ? `${done.length + 1} of ${paths.length}: ` : ''}**${plainName(own)}**…`);
+            try {
+              const res = sends ? await DexMesh.sendFile(at.url, at.key, from, path) : await DexMesh.getFile(at.url, at.key, path);
+              if (res.status !== 200) trouble = whyNot(res.status, res.error, at.name);
+              else done.push({ name: res.name ?? own, path: res.path ?? '', size: res.size ?? 0, modified: Date.now() });
+            } catch (e) {
+              trouble = meshTrouble(e, at.name);
+            }
+            // What went over stays over; the card is still there for the rest.
+            if (trouble || token.cancelled) break;
+          }
+          if (done.length) {
+            ActivityLog.record({ category: 'messages', toolName: 'send_file', title: done.length > 1 ? `${done.length} files` : done[0].name, detail: sends ? `Sent to ${at.name}` : `Brought from ${at.name}`, outcome: 'approved' });
+          }
+          if (trouble) {
+            callbacks.onTextDelta(done.length ? `${done.length} of ${paths.length} went over. ${trouble}` : trouble);
+            return;
+          }
+          if (sends) callbacks.onA2UIMessages(buildDeviceSentSurface(surfaceId, at.name, done.map(f => f.name)));
+          else callbacks.onA2UIMessages(buildFilesSurface(surfaceId, done, done.length).filter(m => 'updateComponents' in m));
+          const them = done.length > 1 ? `${done.length} files are` : `**${plainName(done[0].name)}** is`;
+          callbacks.onTextDelta(`${them} ${sends ? `on ${at.name} now, in Downloads there` : 'on this device now, in Downloads'}.`);
+          return;
+        }
+
         // Access was just turned on: the search it was needed for.
         case 'confirm_send_file': {
           const said = String(context.recipient ?? '').trim();
@@ -5662,6 +5786,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         case 'files_allow': {
           callbacks.onA2UIMessages(buildFileAccessOnSurface(surfaceId));
           const args = (context.args ?? {}) as Record<string, unknown>;
+          if (args.device) {
+            await runDeviceFilesRoute(String(args.device), _ctx, token, callbacks);
+            return;
+          }
           if (args.send) {
             await runSendFileRoute(args.send as SendFileAsk, [], _ctx, token, callbacks);
             return;
@@ -5930,7 +6058,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
   }
 
-  return { runAgentTurn, handleAgentA2UIAction };
+  return { runAgentTurn, handleAgentA2UIAction, filesForPeer };
 }
 
 const defaultOrchestrator = createAgentOrchestrator({
@@ -5940,6 +6068,7 @@ const defaultOrchestrator = createAgentOrchestrator({
 
 export const runAgentTurn = defaultOrchestrator.runAgentTurn;
 export const handleAgentA2UIAction = defaultOrchestrator.handleAgentA2UIAction;
+export const filesForPeer = defaultOrchestrator.filesForPeer;
 
 /**
  * The instructions an on-phone chat starts with. Shared with the warm-up after

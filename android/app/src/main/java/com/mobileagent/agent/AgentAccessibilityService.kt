@@ -20,7 +20,9 @@ import androidx.core.content.ContextCompat
 import com.mobileagent.MainActivity
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class HotspotToggleOutcome(
@@ -93,76 +95,75 @@ class AgentAccessibilityService : AccessibilityService() {
         private val screenshotExecutor = Executors.newSingleThreadExecutor()
 
         /**
-         * Captures a JPEG screenshot (max 1280px on the longest side) on Android 11+
-         * when Accessibility is active. Invokes [done] with the file path or null.
+         * The screen as it is now, on Android 11 and later. Waits for it, so never
+         * call this on the main thread. Without a picture: Android's reason for it.
          */
-        fun captureScreenshot(ctx: Context, done: (String?) -> Unit) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                done(null)
-                return
-            }
+        fun grabScreen(): Pair<Bitmap?, Int> {
             val svc = instance
-            if (svc == null) {
-                done(null)
-                return
-            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || svc == null) return Pair(null, -1)
+            val got = CompletableFuture<Pair<Bitmap?, Int>>()
             try {
                 svc.takeScreenshot(
                     Display.DEFAULT_DISPLAY,
-                    svc.mainExecutor,
+                    { it.run() },
                     object : TakeScreenshotCallback {
                         override fun onSuccess(screenshot: ScreenshotResult) {
-                            screenshotExecutor.execute {
-                                val hb = screenshot.hardwareBuffer
-                                val cs = screenshot.colorSpace
-                                var hw: Bitmap? = null
-                                var soft: Bitmap? = null
-                                var scaled: Bitmap? = null
-                                try {
-                                    hw = Bitmap.wrapHardwareBuffer(hb, cs)
-                                    if (hw == null) {
-                                        done(null)
-                                        return@execute
-                                    }
-                                    soft = hw.copy(Bitmap.Config.ARGB_8888, false)
-                                    if (soft == null) {
-                                        done(null)
-                                        return@execute
-                                    }
-                                    val maxDim = maxOf(soft.width, soft.height)
-                                    scaled = if (maxDim > 1280) {
-                                        val ratio = 1280f / maxDim.toFloat()
-                                        val w = (soft.width * ratio).toInt().coerceAtLeast(1)
-                                        val h = (soft.height * ratio).toInt().coerceAtLeast(1)
-                                        Bitmap.createScaledBitmap(soft, w, h, true)
-                                    } else {
-                                        soft
-                                    }
-                                    val outFile = File(ctx.cacheDir, "screen_snap.jpg")
-                                    FileOutputStream(outFile).use { fos ->
-                                        scaled.compress(Bitmap.CompressFormat.JPEG, 80, fos)
-                                    }
-                                    done(outFile.absolutePath)
-                                } catch (_: Exception) {
-                                    done(null)
-                                } finally {
-                                    try { hb.close() } catch (_: Exception) {}
-                                    if (scaled != null && scaled !== soft) {
-                                        scaled.recycle()
-                                    }
-                                    soft?.recycle()
-                                    hw?.recycle()
-                                }
+                            val hb = screenshot.hardwareBuffer
+                            var hw: Bitmap? = null
+                            try {
+                                hw = Bitmap.wrapHardwareBuffer(hb, screenshot.colorSpace)
+                                got.complete(Pair(hw?.copy(Bitmap.Config.ARGB_8888, false), 0))
+                            } catch (_: Exception) {
+                                got.complete(Pair(null, 0))
+                            } finally {
+                                hw?.recycle()
+                                try { hb.close() } catch (_: Exception) {}
                             }
                         }
 
                         override fun onFailure(errorCode: Int) {
-                            done(null)
+                            got.complete(Pair(null, errorCode))
                         }
                     },
                 )
+                return got.get(4, TimeUnit.SECONDS)
             } catch (_: Exception) {
+                return Pair(null, -1)
+            }
+        }
+
+        /**
+         * Captures a JPEG screenshot (max 1280px on the longest side) on Android 11+
+         * when Accessibility is active. Invokes [done] with the file path or null.
+         */
+        fun captureScreenshot(ctx: Context, done: (String?) -> Unit) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || instance == null) {
                 done(null)
+                return
+            }
+            screenshotExecutor.execute {
+                val full = grabScreen().first
+                val path = try {
+                    if (full == null) {
+                        null
+                    } else {
+                        val ratio = minOf(1f, 1280f / maxOf(full.width, full.height))
+                        val scaled = if (ratio < 1f) {
+                            Bitmap.createScaledBitmap(full, (full.width * ratio).toInt().coerceAtLeast(1), (full.height * ratio).toInt().coerceAtLeast(1), true)
+                        } else {
+                            full
+                        }
+                        val outFile = File(ctx.cacheDir, "screen_snap.jpg")
+                        FileOutputStream(outFile).use { scaled.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+                        if (scaled !== full) scaled.recycle()
+                        outFile.absolutePath
+                    }
+                } catch (_: Exception) {
+                    null
+                } finally {
+                    full?.recycle()
+                }
+                done(path)
             }
         }
 
@@ -1298,6 +1299,39 @@ class AgentAccessibilityService : AccessibilityService() {
             .build()
         val dispatched = dispatchGesture(gesture, null, null)
         return Pair(dispatched, if (forward) "Swiped down" else "Swiped up")
+    }
+
+    /**
+     * A tap, a long press or a drag, at places given from 0 to 1 across and down the
+     * whole screen. Waits until it is done, so never call this on the main thread.
+     */
+    fun touchAt(points: List<Pair<Float, Float>>, ms: Long): Boolean {
+        val size = android.util.DisplayMetrics()
+        val display = (getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
+        @Suppress("DEPRECATION")
+        display.getRealMetrics(size)
+        val px = points.map { (x, y) -> (x * size.widthPixels).coerceIn(0f, size.widthPixels - 1f) to (y * size.heightPixels).coerceIn(0f, size.heightPixels - 1f) }
+        val path = Path().apply {
+            moveTo(px[0].first, px[0].second)
+            px.drop(1).forEach { (x, y) -> lineTo(x, y) }
+        }
+        val long = ms.coerceIn(20, 5_000)
+        val done = CompletableFuture<Boolean>()
+        val told = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                done.complete(true)
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                done.complete(false)
+            }
+        }
+        return try {
+            dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, long)).build(), told, null) &&
+                done.get(long + 2_000, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun performClickByIndex(elementIndex: Int): Pair<Boolean, String> {

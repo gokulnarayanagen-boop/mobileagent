@@ -14,7 +14,7 @@ import {
 } from 'react-native-safe-area-context';
 import { ActivityLog } from './src/activity/ActivityLog';
 import { llamaEngine } from './src/llm/LlamaEngine';
-import { chatSystemPrompt, chatWarmUp, runAgentTurn } from './src/agent/AgentOrchestrator';
+import { chatSystemPrompt, chatWarmUp, filesForPeer, runAgentTurn } from './src/agent/AgentOrchestrator';
 import { DexMesh, generateMeshToken, type MeshSettings } from './src/mesh/DexMesh';
 import {
   ANNOUNCE_EVERY_MS,
@@ -114,6 +114,7 @@ import { ExpiryStore } from './src/day/expiries';
 import { LoanStore } from './src/day/loans';
 import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
 import { PlansSheet } from './src/ui/screens/PlansSheet';
+import { RemoteScreen } from './src/ui/screens/RemoteScreen';
 import { ShortcutsSheet } from './src/ui/screens/ShortcutsSheet';
 import { VoiceSettingsSheet } from './src/ui/screens/VoiceSettingsSheet';
 import { colors } from './src/ui/theme';
@@ -1585,6 +1586,11 @@ function AppShell() {
     });
   }, []);
 
+  // The other device sees this screen, touches it and takes files only while this is on.
+  useEffect(() => DexMesh.setControlAllowed(!!mesh?.allowPeerControl), [mesh?.allowPeerControl]);
+  const [shownDevice, setShownDevice] = useState<string | null>(null);
+  const remote = mesh?.linkedDevices?.find(d => d.id === shownDevice);
+
   // Host mode: started with the app, and moved when the hotspot or Wi-Fi changes.
   useEffect(() => {
     const start = () => {
@@ -1648,6 +1654,10 @@ function AppShell() {
       let reply = '';
       let showedCard = false;
       try {
+        if (ev.kind === 'files') {
+          await DexMesh.resolveHostRequest(ev.requestId, { ok: true, reply: await filesForPeer(ev.prompt) });
+          return;
+        }
         // Behind another app, Android silently blocks opening apps: don't
         // claim it worked.
         if (AppState.currentState !== 'active' && OPENS_APP_RE.test(ev.prompt)) {
@@ -1783,6 +1793,7 @@ function AppShell() {
           onCloseChat={() => goTab('today')}
           onOpenMemory={() => openPage('memory')}
           onOpenPage={openPage}
+          onShowDevice={setShownDevice}
           onUpdateSession={handleUpdateSession}
           onOpenDrawer={() => setDrawerOpen(true)}
           onNewChat={handleNewChat}
@@ -2043,12 +2054,17 @@ function AppShell() {
             },
           }))
         }
+        onShowDevice={id => {
+          closeSheet();
+          setShownDevice(id);
+        }}
         onRunPrompt={text => {
           goTab('ask');
           setPendingPrompt({ id: `mesh_q_${Date.now()}`, text });
         }}
         onClose={closeSheet}
       />
+      {remote ? <RemoteScreen device={remote} onClose={() => setShownDevice(null)} /> : null}
     </View>
   );
 }

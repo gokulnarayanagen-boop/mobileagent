@@ -114,7 +114,7 @@ function wholeDevice(prompt: string, noun: string): string | null {
   if (is(`mute\\s+${it}`)) return 'mute';
   if (is(`unmute\\s+${it}`)) return 'unmute';
   if (is(`lock\\s+${it}(?:'s)?(?:\\s+screen)?`)) return 'lock the screen';
-  if (is(`(?:what(?:'s|\\s+is)\\s+on|read|show|describe)\\s+${it}(?:'s)?\\s+screen`)) return 'read the screen';
+  if (is(`(?:what(?:'s|\\s+is)\\s+on|read|describe)\\s+${it}(?:'s)?\\s+screen`)) return 'read the screen';
   if (
     is(`(?:which|what)\\s+app\\s+(?:is|have|has)\\s+.*(?:on|in)\\s+${it}`) ||
     is(`(?:which|what)\\s+app\\s+(?:is|have|has)\\s+(?:currently\\s+)?${it}\\s+(?:is\\s+)?(?:open(?:ed)?|running|using)`)
@@ -122,6 +122,20 @@ function wholeDevice(prompt: string, noun: string): string | null {
     return 'which app is open';
   }
   return null;
+}
+
+/** "Show my tablet's screen", "control my tablet from here": its screen, live, to touch. */
+function wantsScreen(prompt: string, noun: string): boolean {
+  const it = `(?:my\\s+|the\\s+)?${noun}(?:'?s)?`;
+  const here = '(?:\\s+(?:here|(?:on|in|from|with|to)\\s+(?:my\\s+|this\\s+|the\\s+)?(?:phone|mobile|here)))?';
+  const is = (source: string) => new RegExp(`^(?:(?:hey|ok)\\s+dex\\s+)?(?:(?:can|could|let)\\s+(?:you|i|me)\\s+|i\\s+(?:want|need|would\\s+like)\\s+to\\s+|i'd\\s+like\\s+to\\s+)?(?:please\\s+)?${source}${here}(?:\\s+please)?$`, 'i').test(prompt);
+  return (
+    is(`(?:show|see|view|watch|mirror|cast|open|display|share|look\\s+at)\\s+(?:me\\s+)?${it}\\s+(?:live\\s+)?(?:screen|display)`) ||
+    is(`(?:show|see|view|watch|open)\\s+(?:me\\s+)?(?:the\\s+)?(?:screen|display)\\s+(?:of|on)\\s+${it}`) ||
+    is(`(?:mirror|control|operate|use)\\s+${it}(?:\\s+screen)?`) ||
+    is(`(?:show|see|view|watch)\\s+(?:me\\s+)?${it}`) ||
+    is(`(?:remote(?:ly)?\\s+control|screen\\s+share|share\\s+screen\\s+(?:of|with|from))\\s+${it}`)
+  );
 }
 
 /** Puts a bare search or song in a form the other device opens by itself. */
@@ -171,7 +185,7 @@ export async function describeLinked(mesh: MeshSettings | undefined): Promise<st
     !isLinkedOnline(d.id)
       ? `• **${d.name}**: not connected right now. Open Dex on it.`
       : d.control
-        ? `• **${d.name}**: connected. You can say "open YouTube on my tablet".`
+        ? `• **${d.name}**: connected. You can say "open YouTube on my tablet", "show my tablet's screen" or "send my last photo to my tablet".`
         : `• **${d.name}**: connected, but it doesn't let this phone control it yet. Turn that on in **Devices** on it.`,
   );
   if (mesh?.pairedPeerUrl) {
@@ -214,6 +228,7 @@ export function parseLinkedCommand(
   if (tablet) named.push({ device: tablet, noun: '(?:tablet|tab|tap)' });
 
   for (const { device, noun } of named) {
+    if (wantsScreen(prompt, noun)) return { device, command: { kind: 'view_screen' } };
     const direct = parseMeshCommand(prompt, noun);
     if (direct) return { device, command: direct };
     const whole = wholeDevice(prompt, noun);

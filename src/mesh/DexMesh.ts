@@ -37,6 +37,36 @@ export interface MeshHostRequestEvent {
   requestId: string;
   prompt: string;
   fromDevice: string;
+  /** "files": the names of files that fit, for "get my resume from my tablet". */
+  kind?: 'prompt' | 'files';
+}
+
+/** One look at the other device's screen. */
+export interface MeshShot {
+  /** 200 with a picture, 204 when nothing moved, or why not. */
+  status: number;
+  image?: string;
+  id: string;
+  width: number;
+  height: number;
+  locked: boolean;
+  dark: boolean;
+  error?: string;
+}
+
+/** A touch, a button, or words for the box that is open there. */
+export type MeshTouch =
+  | { points: number[]; ms: number }
+  | { key: 'back' | 'home' | 'recents' | 'enter' | 'lock' | 'louder' | 'quieter' }
+  | { text: string };
+
+/** What became of a file on its way. */
+export interface MeshFileResult {
+  status: number;
+  name?: string;
+  path?: string;
+  size?: number;
+  error?: string;
 }
 
 /** A device paired with this one, sent each time it says it is here. */
@@ -91,6 +121,7 @@ export type MeshIntentKind =
   | { kind: 'peer_status' }
   | { kind: 'peer_hotspot'; enabled: boolean }
   | { kind: 'pull_otp' }
+  | { kind: 'view_screen' }
   | { kind: 'forward_prompt'; prompt: string };
 
 const native =
@@ -360,6 +391,38 @@ export const DexMesh = {
       ok: parsed?.ok !== false,
       reply: String(parsed?.reply || res.body || 'Done on the other device.'),
     };
+  },
+
+  /** "Let your phone control this device": without it no screen, touch or file is given. */
+  setControlAllowed(on: boolean): void {
+    native?.setControlAllowed?.(on);
+  },
+
+  async screenOf(baseUrl: string, token: string, ask: { start?: boolean; last?: string; side?: number }): Promise<MeshShot> {
+    if (!native) throw new Error('DexMesh native module is only available on Android.');
+    return native.screenOf(baseUrl, token, ask);
+  },
+
+  async touch(baseUrl: string, token: string, touch: MeshTouch): Promise<{ status: number; error?: string }> {
+    const res = await DexMesh.request(baseUrl, 'POST', '/touch', touch, token);
+    return { status: res.status, error: res.ok ? undefined : String(safeJson(res.body)?.error ?? '') };
+  },
+
+  /** The names on the other device that fit "my resume" or "my last 3 photos". */
+  async filesOn(baseUrl: string, token: string, what: string): Promise<{ status: number; error?: string; reply: string }> {
+    const res = await DexMesh.request(baseUrl, 'POST', '/files', { what }, token);
+    const parsed = safeJson(res.body);
+    return { status: res.status, error: res.ok && parsed?.ok !== false ? undefined : String(parsed?.error ?? parsed?.reply ?? ''), reply: String(parsed?.reply ?? '') };
+  },
+
+  async sendFile(baseUrl: string, token: string, from: string, path: string): Promise<MeshFileResult> {
+    if (!native) throw new Error('DexMesh native module is only available on Android.');
+    return native.sendFile(baseUrl, token, from, path);
+  },
+
+  async getFile(baseUrl: string, token: string, path: string): Promise<MeshFileResult> {
+    if (!native) throw new Error('DexMesh native module is only available on Android.');
+    return native.getFile(baseUrl, token, path);
   },
 
   async resolveHostRequest(requestId: string, payload: { ok: boolean; reply: string }): Promise<void> {

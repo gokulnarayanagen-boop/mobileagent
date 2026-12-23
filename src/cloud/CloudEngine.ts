@@ -116,6 +116,8 @@ const PERSONAL_TOOLS = new Set([
   'get_expense_summary',
   'find_files',
   'find_photos',
+  // What the user's other device answered: its codes, clipboard and screen.
+  'dex_mesh',
   'control_ir_appliance',
   'ring_phone',
   'list_installed_apps',

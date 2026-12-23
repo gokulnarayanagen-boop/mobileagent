@@ -12,6 +12,7 @@ import {
   Clipboard,
   Copy,
   Laptop,
+  MonitorSmartphone,
   Radio,
   RefreshCw,
   Search,
@@ -64,6 +65,8 @@ interface DevicesSheetProps {
   mesh: MeshSettings;
   onChangeMesh: (next: Partial<MeshSettings>) => void;
   onRunPrompt?: (prompt: string) => void;
+  /** Opens the linked device's screen here, to see and touch. */
+  onShowDevice?: (id: string) => void;
   onClose: () => void;
 }
 
@@ -88,12 +91,14 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
   mesh,
   onChangeMesh,
   onRunPrompt,
+  onShowDevice,
   onClose,
 }) => {
   const [localIp, setLocalIp] = useState('');
   const [deviceModel, setDeviceModel] = useState('Android');
   const [hasIr, setHasIr] = useState(false);
   const [canOpenBehind, setCanOpenBehind] = useState(true);
+  const [canShowScreen, setCanShowScreen] = useState(true);
   const [copied, setCopied] = useState(false);
   const [hostRunning, setHostRunning] = useState(false);
 
@@ -159,6 +164,7 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
     setHasIr(ir.hasEmitter);
     const can = await DeviceAgent.getPermissionStatus().catch(() => null);
     setCanOpenBehind(Boolean(can?.overlay));
+    setCanShowScreen(Boolean(can?.accessibility));
   }, []);
 
   useEffect(() => {
@@ -470,6 +476,7 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
                 </ListGroup>
                 {d.control && onRunPrompt ? (
                   <View style={styles.quickWrap}>
+                    {onShowDevice ? <SmallButton label="Control screen" icon={MonitorSmartphone} tone="accent" onPress={() => onShowDevice(d.id)} /> : null}
                     <SmallButton
                       label="Ring"
                       icon={Volume2}
@@ -518,7 +525,7 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
               icon={Shield}
               tint="teal"
               title="Let your phone control this device"
-              subtitle="It can open apps, change settings, ring it and use the clipboard."
+              subtitle="It can see and touch this screen, open apps, change settings, ring it, use the clipboard and get files you ask for."
               right={
                 <ToggleSwitch
                   accessibilityLabel="Let your phone control this device"
@@ -527,6 +534,15 @@ export const DevicesSheet: React.FC<DevicesSheetProps> = ({
                 />
               }
             />
+            {mesh.allowPeerControl && !canShowScreen ? (
+              <ListRow
+                icon={MonitorSmartphone}
+                tint="amber"
+                title="Show and touch this screen"
+                subtitle="Turn on Dex in Accessibility, so your phone can show this screen and tap on it. A red sign here says so while it does."
+                right={<SmallButton label="Turn on" onPress={() => DeviceAgent.openSystemSetting('accessibility')} />}
+              />
+            ) : null}
             {mesh.allowPeerControl && !canOpenBehind ? (
               <ListRow
                 icon={Zap}

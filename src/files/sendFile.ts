@@ -78,7 +78,7 @@ export function parseSendFile(prompt: string, now = Date.now()): SendFileAsk | n
 }
 
 /** Different files with one name are told apart by their folder. */
-function choices(files: PhoneFile[]): Record<string, string> {
+export function choices(files: PhoneFile[]): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of files.slice(0, 4)) {
     const name = f.name in out ? `${f.name} (${placeLabel(f.path)})` : f.name;
@@ -100,24 +100,33 @@ export interface SendCard {
 }
 
 const isPicture = (f: PhoneFile) => EXTENSIONS.image.includes(extOf(f.name));
+export const allPictures = (files: PhoneFile[]): boolean => files.length > 1 && files.every(isPicture);
+
+/** Where it is, from when and how big. */
+export const aboutFile = (f: PhoneFile, now: number): string =>
+  [f.path.includes('/attachments/') ? 'Attached here' : placeLabel(f.path), dateLabel(f.modified, now), f.size ? sizeLabel(f.size) : ''].filter(Boolean).join(' · ');
+
+/** Files on this phone about to be sent, to look at first. */
+export function shownFiles(files: PhoneFile[], now: number): A2UIComponentNode[] {
+  if (allPictures(files)) return [{ id: 'file_0', component: 'PhotoRow', photos: files.map(f => ({ name: f.name, path: f.path, size: f.size, at: f.modified })) }];
+  return files.slice(0, 5).map((f, i) => ({
+    id: `file_${i}`,
+    component: 'FileItem',
+    icon: isPicture(f) ? 'PICTURE' : 'DOC',
+    title: f.name,
+    subtitle: aboutFile(f, now),
+    ...(isPicture(f) ? { photo: { path: f.path, name: f.name, size: f.size, at: f.modified } } : null),
+    openLabel: `Open ${f.name}`,
+    open: { name: 'file_open', payload: { path: f.path, name: f.name } },
+  }));
+}
 
 export function buildSendFileSurface(surfaceId: string, card: SendCard, now = Date.now()): A2UIMessage[] {
   const matches = (card.matches ?? []).filter(m => m.name && m.phoneNumber).slice(0, 4);
   const picks = card.oneOf && card.oneOf.length > 1 ? choices(card.oneOf) : null;
   const first = card.send[0];
-  const pictures = card.send.length > 1 && card.send.every(isPicture);
-  const shown: A2UIComponentNode[] = pictures
-    ? [{ id: 'file_0', component: 'PhotoRow', photos: card.send.map(f => ({ name: f.name, path: f.path, size: f.size, at: f.modified })) }]
-    : card.send.slice(0, 5).map((f, i) => ({
-        id: `file_${i}`,
-        component: 'FileItem',
-        icon: isPicture(f) ? 'PICTURE' : 'DOC',
-        title: f.name,
-        subtitle: `${placeLabel(f.path)} · ${dateLabel(f.modified, now)} · ${sizeLabel(f.size)}`,
-        ...(isPicture(f) ? { photo: { path: f.path, name: f.name, size: f.size, at: f.modified } } : null),
-        openLabel: `Open ${f.name}`,
-        open: { name: 'file_open', payload: { path: f.path, name: f.name } },
-      }));
+  const pictures = allPictures(card.send);
+  const shown = shownFiles(card.send, now);
   return [
     { createSurface: { surfaceId, rootId: 'root' } },
     {

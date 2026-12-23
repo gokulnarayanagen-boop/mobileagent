@@ -151,6 +151,8 @@ interface AgentScreenProps {
   onOpenMemory?: () => void;
   /** A page of the day screens, over the chat. */
   onOpenPage?: (page: DayPage) => void;
+  /** The other device's screen, asked for in the chat. */
+  onShowDevice?: (id: string) => void;
   onUpdateSession: (
     sessionId: string,
     updater: (prev: ChatSession) => ChatSession,
@@ -245,6 +247,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   onCloseChat,
   onOpenMemory,
   onOpenPage,
+  onShowDevice,
   onUpdateSession,
   onOpenDrawer,
   onNewChat,
@@ -721,6 +724,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               messages: prev.messages.map(m => (m.id === assistantId ? { ...m, needsLanguage: lang } : m)),
             }));
           },
+          onShowDevice,
           onCloudModel: label => {
             onUpdateSession(targetSessionId, prev => ({
               ...prev,
@@ -773,6 +777,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     },
     [
       isBusy,
+      onShowDevice,
       onUpdateSession,
       pendingAtts,
       preferences,

@@ -228,6 +228,49 @@ export function asTitle(text: string): string {
     .trim();
 }
 
+/** Words for a file or picture, and the verbs for sending, bringing and showing one. */
+const FILE = /^(?:poto(?:lu|ni|s)?|tasvir(?:en)?|pikcar\w*|skrin[so]a?t\w*|pidiep\w*|r[ie][js]yum\w*|pail\w*|dakyu?ment\w*|dastavej|adar|vidiyo\w*|tik[ae]t\w*|bil[ul]*|patram|sartipiket\w*)$/;
+const SENDS = /^(?:pamp(?:u|incu|andi|incandi|ey|eyi|iya|ali|incali)|bej(?:o|na|do|dena|en|dijie|iye)?|ser|pet(?:u|andi))$/;
+const BRINGS = /^(?:tisukur\w*|tisuk\w*|tec\w*|tepinc\w*|te|tevali|lao|la|lana|lado|mangao|manga|mangana|do|den|kavali|cahie|cahiye|pamp(?:u|incu|andi|ey)|bej(?:o|do)?|ivu)$/;
+const SHOWS = /^(?:cup(?:u|incu|inci|incandi|andi|incava|etu)|dika(?:o|do|na|dena|en|iye)?|cudali|cudu|cudandi|dekna|deko|open|on|kolo|cey(?:i|andi)?)$/;
+const LAST = /^(?:last(?:u)?|civari|akari|akiri|picl[aei]|latest|let[ea]st|kota)$/;
+const THIS = /^(?:i|idi|ide|ye|yah|yahi|ivi)$/;
+
+/** "లాస్ట్ ఫోటో", "ఆఖరి 3 ఫోటోలు", "నా రెజ్యూమ్": as it is asked for in English. */
+async function fileIn(ws: W[], help: Help): Promise<string> {
+  const left = without(ws, POLITE, /^(?:na|ma|mera|meri|mere|apna|apni|ni|nu|ko|ka|ki|ke|ku|oka|ek|unca|una|cey(?:i|andi)?|karo|kardo|do)$/);
+  const shots = any(left, /^skrin[so]a?t/);
+  if (shots || any(left, /^(?:poto|tasvir|pikcar)/)) {
+    const thing = shots ? 'screenshot' : 'photo';
+    const n = left.map((_w, i) => numberAt(left, i)).find(x => x && x.value >= 2 && x.value <= 30)?.value;
+    if (n) return `my last ${n} ${thing}s`;
+    if (any(left, THIS) && !any(left, LAST)) return `this ${thing}`;
+    if (any(left, /^(?:nina|ninati)$/) || left.some(isKal)) return `yesterday's ${thing}s`;
+    return `my last ${thing}`;
+  }
+  const words = without(left, THIS);
+  if (!words.length) return 'it';
+  return `my ${(await help.en(words.map(w => w.to ?? w.raw).join(' '))).replace(/[.!]+$/, '').replace(/^(?:my|the)\s+/i, '').toLowerCase()}`;
+}
+
+/** "నా రెజ్యూమ్ రవికి పంపు", "रवि को आखिरी फोटो भेजो": a file for someone. */
+async function sendsFile(ws: W[], lang: Spoken, help: Help): Promise<string | null> {
+  const verb = ws.findIndex(w => /^(?:pamp|bej)/.test(w.s) && SENDS.test(w.s));
+  if (verb < 1 || !any(ws, FILE) || any(ws, MESSAGE)) return null;
+  const said = ws.slice(0, verb);
+  const mark = lang === 'te' ? /^(?:ki|ku)$/ : /^ko$/;
+  const end = said.findIndex((w, i) => (i > 0 && mark.test(w.s)) || (lang === 'te' && !!w.to && !FILE.test(w.s)));
+  if (end < 0) return `send ${await fileIn(said, help)}`;
+  const name = mark.test(said[end].s) ? end - 1 : end;
+  // The name starts after the words for the file, if those come first.
+  let start = name;
+  while (start > 0 && !FILE.test(said[start - 1].s) && !LAST.test(said[start - 1].s) && !/^(?:kard\w*|na|ma|mera|meri|mere|ni|nu|unca)$/.test(said[start - 1].s)) start -= 1;
+  const what = [...said.slice(0, start), ...said.slice(end + 1)];
+  if (!any(what, FILE)) return null;
+  const person = said.slice(start, name + 1).map(w => w.to ?? w.raw).join(' ');
+  return `send ${await fileIn(what, help)} to ${help.person(person)}`;
+}
+
 const placeIn = async (ws: W[], help: Help): Promise<string> => {
   const left = without(ws, /^(?:nunci|nundi|se|ki|ku|ko|na|ma|mera|mere|meri|main|mai|nenu|jab|men|lo|par|pe)$/);
   const s = left[0]?.s ?? '';
@@ -321,11 +364,19 @@ export function answerIn(text: string, lang: LangId, question: string, help: Hel
 export async function commandIn(text: string, lang: Spoken, help: Help): Promise<string | null> {
   let ws = wordsOf(text);
   // "టాబ్లెట్‌లో యూట్యూబ్ ఓపెన్ చెయ్": the same request, for the other device.
-  const other = ws.findIndex(w => /^t[aeiy]*b(?:let|lat|let)?(?:lo|ulo|u)?$/.test(w.s) && !/^(?:tab)$/i.test(w.raw));
-  if (other >= 0 && ws.length > 2) {
-    ws = ws.filter((w, i) => i !== other && !(i === other + 1 && /^(?:lo|men|par|pe|ni|ko)$/.test(w.s)) && !(i === other - 1 && /^(?:na|mera|mere)$/.test(w.s)));
-    const there = await commandIn(own(ws), lang, help);
-    return there && !/^(?:remind|i |who|send a)/i.test(there) ? `${there.replace(/\?$/, '')} on my tablet` : null;
+  const other = ws.findIndex(w => /^t[aeiy]*b(?:let|lat)?(?:lo|ulo|u|ki|ku|ni|nu|loni|nunci|nundi)?$/.test(w.s) && !/^(?:tab)$/i.test(w.raw));
+  if (other >= 0 && ws.length > 1) {
+    const from = /(?:nunci|nundi)$/.test(ws[other].s) || /^(?:nunci|nundi|se)$/.test(ws[other + 1]?.s ?? '');
+    ws = ws.filter((w, i) => i !== other && !(i === other + 1 && /^(?:lo|men|par|pe|ni|nu|ko|ki|ku|ka|ke|nunci|nundi|se)$/.test(w.s)) && !(i === other - 1 && /^(?:na|ma|mera|mere|meri)$/.test(w.s)));
+    if (any(ws, /^skrin(?:i|ni|nu)?$/) && !ws.some(w => OFF.test(w.s)) && any(ws, SHOWS)) return "show my tablet's screen";
+    if (any(ws, /^kantrol/) && ws.length <= 6) return 'control my tablet';
+    if (any(ws, /^ring\w*$/) && ws.length <= 3) return ws.some(w => STOP.test(w.s)) ? 'stop ringing my tablet' : 'ring my tablet';
+    if (any(ws, FILE)) {
+      if (from && any(ws, BRINGS)) return `get ${await fileIn(without(ws, BRINGS), help)} from my tablet`;
+      if (!from && any(ws, SENDS)) return `send ${await fileIn(without(ws, SENDS), help)} to my tablet`;
+    }
+    const there = ws.length > 1 ? await commandIn(own(ws), lang, help) : null;
+    return there && !/^(?:remind|i |who|send |call)/i.test(there) ? `${there.replace(/\?$/, '')} on my tablet` : null;
   }
   if (!ws.length || ws.length > 40) return null;
   const line = ws.map(w => w.s).join(' ');
@@ -397,6 +448,11 @@ export async function commandIn(text: string, lang: Spoken, help: Help): Promise
       while (body.length && (MESSAGE.test(body[0].s) || (body[0].s === 'deks') || (app && /^(?:lo|men|par|pe)$/.test(body[0].s)))) body = body.slice(1);
       return `send a ${app}message to ${help.person(to.person)}${body.length ? ` saying ${own(body)}` : ''}`;
     }
+  }
+
+  if (!asks) {
+    const file = await sendsFile(ws, lang, help);
+    if (file) return file;
   }
 
   // Money lent and borrowed.

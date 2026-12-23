@@ -31,7 +31,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -51,9 +50,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Encrypted-token private-LAN mesh ("Dex Mesh") connecting multiple Android
- * devices owned by the user
- * over local Wi-Fi using Android NsdManager (mDNS) and an embedded HTTP server.
+ * Private-LAN mesh ("Dex Mesh") connecting the user's own Android devices over
+ * local Wi-Fi, using Android NsdManager (mDNS) and a small HTTP server. A device
+ * needs the token it got by pairing; what is said is not encrypted by itself.
  */
 class DexMeshModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -141,6 +140,9 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
     private var regListener: NsdManager.RegistrationListener? = null
     private var discListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+
+    /** Pictures of the other screen, and files on their way. */
+    private val remoteWork = Executors.newCachedThreadPool()
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var discoveryStopRunnable: Runnable? = null
@@ -437,54 +439,121 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         }.start()
     }
 
-    /**
-     * A request to the paired device. Release builds allow only encrypted web
-     * requests, and that stays so: this talks straight to the device, and only
-     * to an address on the home network or hotspot.
-     */
+    /** A request to the paired device, answered in text. */
     private fun lanRequest(uri: URI, method: String, body: String?, token: String?): Pair<Int, String> {
-        val host = uri.host ?: throw IllegalArgumentException("Bad address")
-        val address = java.net.InetAddress.getByName(host.trim('[', ']'))
-        if (!address.isSiteLocalAddress && !address.isLinkLocalAddress && !address.isLoopbackAddress) {
-            throw SecurityException("Only devices on your own network are allowed.")
-        }
-        val port = if (uri.port > 0) uri.port else 80
-        Socket().use { sock ->
-            sock.connect(java.net.InetSocketAddress(address, port), 5_000)
+        val payload = body?.toByteArray(StandardCharsets.UTF_8)
+        return MeshWire.call(
+            uri, method, token,
+            headers = if (payload != null) mapOf("Content-Type" to "application/json;charset=utf-8") else emptyMap(),
+            length = payload?.size?.toLong() ?: 0,
             // The other device may be writing an answer with its model.
-            sock.soTimeout = (PROMPT_TIMEOUT_SEC.toInt() + 10) * 1000
-            val payload = body?.toByteArray(StandardCharsets.UTF_8)
-            val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
-            val head = buildString {
-                append("$method $path HTTP/1.1\r\n")
-                append("Host: $host:$port\r\n")
-                if (token != null) append("Authorization: Bearer ${token.filter { it.code in 33..126 }}\r\n")
-                if (payload != null) {
-                    append("Content-Type: application/json; charset=utf-8\r\n")
-                    append("Content-Length: ${payload.size}\r\n")
-                }
-                append("Connection: close\r\n\r\n")
-            }
-            val out = sock.getOutputStream()
-            out.write(head.toByteArray(StandardCharsets.US_ASCII))
-            if (payload != null) out.write(payload)
-            out.flush()
+            waitMs = (PROMPT_TIMEOUT_SEC.toInt() + 10) * 1000,
+            body = payload?.let { bytes -> { out -> out.write(bytes) } },
+        ) { status, _, input -> status to String(MeshWire.readAll(input, MAX_BODY_BYTES * 4), StandardCharsets.UTF_8) }
+    }
 
-            // Dex's host always closes after one answer.
-            val input = sock.getInputStream()
-            val got = java.io.ByteArrayOutputStream()
-            val buf = ByteArray(8192)
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                got.write(buf, 0, n)
-                if (got.size() > MAX_BODY_BYTES * 4) throw java.io.IOException("Answer too large")
+    private fun lanUri(baseUrl: String, path: String): URI {
+        val url = baseUrl.trim().trimEnd('/')
+        if (!isPrivateLanUrl(url) || !url.startsWith("http://", ignoreCase = true)) throw SecurityException("Only devices on your own network are allowed.")
+        return URI("$url$path")
+    }
+
+    private fun errorIn(input: java.io.InputStream): String = try {
+        JSONObject(String(MeshWire.readAll(input, MAX_BODY_BYTES), StandardCharsets.UTF_8)).optString("error")
+    } catch (_: Exception) {
+        ""
+    }
+
+    /** "Let your phone control this device", from Devices. Off until told otherwise. */
+    @ReactMethod
+    fun setControlAllowed(on: Boolean) {
+        MeshRemote.allow(on)
+    }
+
+    /** The other device's screen, as a picture to show. It is kept nowhere. */
+    @ReactMethod
+    fun screenOf(baseUrl: String, token: String, ask: com.facebook.react.bridge.ReadableMap, promise: Promise) {
+        remoteWork.execute {
+            try {
+                val headers = mapOf(
+                    "X-Start" to if (ask.hasKey("start") && ask.getBoolean("start")) "1" else "0",
+                    "X-Last" to (ask.getString("last") ?: ""),
+                    "X-Side" to (if (ask.hasKey("side")) ask.getInt("side") else 1280).toString(),
+                )
+                MeshWire.call(lanUri(baseUrl, "/screen"), "GET", token, headers, waitMs = 12_000) { status, got, input ->
+                    val out = Arguments.createMap().apply {
+                        putInt("status", status)
+                        putString("id", got["x-id"] ?: "")
+                        putInt("width", got["x-w"]?.toIntOrNull() ?: 0)
+                        putInt("height", got["x-h"]?.toIntOrNull() ?: 0)
+                        putBoolean("locked", got["x-locked"] == "1")
+                        putBoolean("dark", got["x-dark"] == "1")
+                    }
+                    if (status == 200) {
+                        out.putString("image", "data:image/jpeg;base64," + android.util.Base64.encodeToString(MeshWire.readAll(input, 6_000_000), android.util.Base64.NO_WRAP))
+                    } else if (status != 204) {
+                        out.putString("error", errorIn(input))
+                    }
+                    promise.resolve(out)
+                }
+            } catch (e: Exception) {
+                promise.reject("MESH_SCREEN_ERROR", e.message, e)
             }
-            val raw = got.toString("UTF-8")
-            val split = raw.indexOf("\r\n\r\n")
-            val status = raw.lineSequence().firstOrNull()?.split(" ")?.getOrNull(1)?.toIntOrNull()
-            if (split < 0 || status == null) throw java.io.IOException("The other device did not answer properly.")
-            return status to raw.substring(split + 4)
+        }
+    }
+
+    /** Sends one file the user chose to the other device's Downloads. */
+    @ReactMethod
+    fun sendFile(baseUrl: String, token: String, from: String, path: String, promise: Promise) {
+        remoteWork.execute {
+            try {
+                val file = PhoneFiles.tapped(reactApplicationContext, path)
+                val uri = lanUri(baseUrl, "/file")
+                val size = file.length()
+                val said = mapOf("X-Name" to MeshWire.pack(file.name), "X-From" to MeshWire.pack(from), "X-Size" to size.toString())
+                val (may, why) = MeshWire.call(uri, "POST", token, said + ("X-Check" to "1"), body = {}) { status, _, input -> status to if (status == 200) "" else errorIn(input) }
+                if (may != 200) {
+                    promise.resolve(Arguments.createMap().apply { putInt("status", may); putString("error", why) })
+                    return@execute
+                }
+                MeshWire.call(uri, "POST", token, said, length = size, waitMs = 60_000, body = { out ->
+                    // A file that grows meanwhile: only what was promised.
+                    file.inputStream().use { if (!MeshWire.copyExactly(it, out, size)) throw java.io.IOException("The file changed while it was sent.") }
+                }) { status, _, input ->
+                    val text = String(MeshWire.readAll(input, MAX_BODY_BYTES), StandardCharsets.UTF_8)
+                    val answer = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                    promise.resolve(Arguments.createMap().apply {
+                        putInt("status", status)
+                        putString("name", answer.optString("name", file.name))
+                        putString("error", answer.optString("error"))
+                    })
+                }
+            } catch (e: Exception) {
+                promise.reject("MESH_FILE_ERROR", e.message, e)
+            }
+        }
+    }
+
+    /** Brings one file the user chose from the other device into this one's Downloads. */
+    @ReactMethod
+    fun getFile(baseUrl: String, token: String, path: String, promise: Promise) {
+        remoteWork.execute {
+            try {
+                MeshWire.call(lanUri(baseUrl, "/file"), "GET", token, mapOf("X-Path" to MeshWire.pack(path)), waitMs = 60_000) { status, got, input ->
+                    val out = Arguments.createMap().apply { putInt("status", status) }
+                    if (status == 200) {
+                        val saved = MeshRemote.save(reactApplicationContext, MeshWire.unpack(got["x-name"]), got["content-length"]?.toLongOrNull() ?: 0, input)
+                        out.putString("name", saved.name)
+                        out.putString("path", saved.path)
+                        out.putDouble("size", got["content-length"]?.toDoubleOrNull() ?: 0.0)
+                    } else {
+                        out.putString("error", errorIn(input))
+                    }
+                    promise.resolve(out)
+                }
+            } catch (e: Exception) {
+                promise.reject("MESH_FILE_ERROR", e.message, e)
+            }
         }
     }
 
@@ -602,86 +671,36 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
             if (!fromLan) return
             try {
                 sock.soTimeout = 10_000
-                val input = BufferedInputStream(sock.getInputStream())
-                val rawReq = readHttpRequest(input) ?: return
-                val (statusCode, statusText, jsonBody) = routeRequest(
-                    rawReq.method,
-                    rawReq.path,
-                    rawReq.headers,
-                    rawReq.body,
-                    remote?.hostAddress.orEmpty()
-                )
-                val bodyBytes = jsonBody.toByteArray(StandardCharsets.UTF_8)
-                val header = buildString {
-                    append("HTTP/1.1 $statusCode $statusText\r\n")
-                    append("Content-Type: application/json; charset=utf-8\r\n")
-                    append("Content-Length: ${bodyBytes.size}\r\n")
-                    append("Connection: close\r\n")
-                    append("\r\n")
-                }.toByteArray(StandardCharsets.US_ASCII)
-                val out = sock.getOutputStream()
-                out.write(header)
-                out.write(bodyBytes)
-                out.flush()
+                val input = BufferedInputStream(sock.getInputStream(), 64 * 1024)
+                val head = MeshWire.readHead(input) ?: return
+                val answer = if (head.path in MeshRemote.PATHS) {
+                    if (mayTalk(head.headers)) {
+                        sock.soTimeout = 30_000
+                        MeshRemote.answer(reactApplicationContext, head, input)
+                    } else {
+                        MeshWire.Answer(401, JSONObject().put("error", "removed").toString())
+                    }
+                } else {
+                    val (status, _, json) = routeRequest(
+                        head.method,
+                        head.path,
+                        head.headers,
+                        MeshWire.readText(input, head.length, MAX_BODY_BYTES),
+                        remote.hostAddress.orEmpty(),
+                    )
+                    MeshWire.Answer(status, json)
+                }
+                MeshWire.write(sock.getOutputStream(), answer)
             } catch (_: Exception) {
                 // Ignore malformed peer socket
             }
         }
     }
 
-    private data class ParsedHttpRequest(
-        val method: String,
-        val path: String,
-        val headers: Map<String, String>,
-        val body: String,
-    )
-
-    private fun readHttpRequest(input: BufferedInputStream): ParsedHttpRequest? {
-        val headerBuf = ByteArrayOutputStream()
-        var prev3 = 0
-        var prev2 = 0
-        var prev1 = 0
-        var headerCount = 0
-        while (headerCount < 16_384) {
-            val b = input.read()
-            if (b == -1) return null
-            headerBuf.write(b)
-            headerCount++
-            if (prev3 == '\r'.code && prev2 == '\n'.code && prev1 == '\r'.code && b == '\n'.code) {
-                break
-            }
-            prev3 = prev2
-            prev2 = prev1
-            prev1 = b
-        }
-        val headerStr = headerBuf.toString("ISO_8859_1")
-        val lines = headerStr.split("\r\n")
-        if (lines.isEmpty()) return null
-        val reqParts = lines[0].split(" ")
-        if (reqParts.size < 2) return null
-        val method = reqParts[0].uppercase(Locale.US)
-        val path = reqParts[1].substringBefore("?")
-        val headers = HashMap<String, String>()
-        for (i in 1 until lines.size) {
-            val line = lines[i]
-            val idx = line.indexOf(':')
-            if (idx > 0) {
-                headers[line.substring(0, idx).trim().lowercase(Locale.US)] = line.substring(idx + 1).trim()
-            }
-        }
-        val contentLength = (headers["content-length"]?.toIntOrNull() ?: 0).coerceIn(0, MAX_BODY_BYTES)
-        var body = ""
-        if (contentLength > 0) {
-            val buf = ByteArray(contentLength)
-            var readTotal = 0
-            while (readTotal < contentLength) {
-                val n = input.read(buf, readTotal, contentLength - readTotal)
-                if (n <= 0) break
-                readTotal += n
-            }
-            body = String(buf, 0, readTotal, StandardCharsets.UTF_8)
-        }
-        return ParsedHttpRequest(method, path, headers, body)
+    /** Only a device that paired here has the token. */
+    private fun mayTalk(headers: Map<String, String>): Boolean {
+        val said = headers["authorization"] ?: ""
+        return said.startsWith("Bearer ", ignoreCase = true) && constantTimeEquals(said.substring(7).trim(), hostToken)
     }
 
     private fun routeRequest(
@@ -739,13 +758,7 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
             return Triple(200, "OK", json)
         }
 
-        val authHeader = headers["authorization"] ?: ""
-        val bearer = if (authHeader.startsWith("Bearer ", ignoreCase = true)) {
-            authHeader.substring(7).trim()
-        } else {
-            ""
-        }
-        if (!constantTimeEquals(bearer, hostToken)) {
+        if (!mayTalk(headers)) {
             return Triple(401, "Unauthorized", JSONObject().put("error", "Invalid or missing bearer token.").toString())
         }
 
@@ -797,11 +810,20 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
                     Triple(200, "OK", resultJson)
                 }
             }
+            // "Get my resume from my tablet": the names that fit, never a file by itself.
+            method == "POST" && path == "/files" -> {
+                val what = (try { JSONObject(body) } catch (_: Exception) { JSONObject() }).optString("what", "").trim()
+                when {
+                    !MeshRemote.allowed -> Triple(403, "Forbidden", JSONObject().put("error", "not_allowed").toString())
+                    what.isEmpty() -> Triple(400, "Bad Request", JSONObject().put("error", "bad").toString())
+                    else -> Triple(200, "OK", dispatchPromptToJsHost(what, "", "files"))
+                }
+            }
             else -> Triple(404, "Not Found", JSONObject().put("error", "Unknown endpoint $path").toString())
         }
     }
 
-    private fun dispatchPromptToJsHost(promptText: String, fromDevice: String): String {
+    private fun dispatchPromptToJsHost(promptText: String, fromDevice: String, kind: String = "prompt"): String {
         if (!reactApplicationContext.hasActiveReactInstance()) {
             return JSONObject().put("ok", false).put("reply", "Host app UI is not running.").toString()
         }
@@ -812,6 +834,7 @@ class DexMeshModule(reactContext: ReactApplicationContext) :
         emitEvent("DexMeshHostRequest", Arguments.createMap().apply {
             putString("requestId", reqId)
             putString("prompt", promptText)
+            putString("kind", kind)
             putString("fromDevice", fromDevice)
         })
 
