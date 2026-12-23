@@ -187,6 +187,8 @@ import { itemKey } from '../day/items';
 import { ownKind } from '../day/ownKinds';
 import { answerBills, scanBill } from '../day/billChat';
 import { asksToAddBill, asksToScanBill } from '../day/receipt';
+import { asksExpiryOf, parseExpiry } from '../day/expiries';
+import { answerExpiry, answerExpiryPhoto } from '../day/expiryChat';
 import { parseLoan } from '../day/loans';
 import { answerLoan } from '../day/loanChat';
 import type { RouteKit } from './routeKit';
@@ -4973,6 +4975,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       const asked = asksToAddBill(prompt);
       if ((asked || (!said.trim() && !ctx.smart)) && (await answerBills(ctx.attachments, asked, p => device.readRows(p), kitOf(callbacks, token)))) return;
     }
+    // "Remind me before this expires", with a photo of it.
+    if (ctx.attachments?.length && asksExpiryOf(prompt) && (await answerExpiryPhoto(ctx.attachments, p => device.readRows(p), kitOf(callbacks, token)))) return;
     if (wantsCloud && ctx.attachments?.length && !staysHere) {
       cloudTried = true;
       const res = await runCloudRoute(said, history, ctx, token, callbacks);
@@ -5007,6 +5011,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     // "Scan a bill": the camera, then what it says to check. Only on the phone in the hand.
     if (!ctx.skipMeshForward && asksToScanBill(prompt)) {
       await scanBill(() => device.scanPaper(), kitOf(callbacks, token));
+      return;
+    }
+    // "My licence expires on 12 March 2027", "when does my passport expire?"
+    const expiry = parseExpiry(prompt);
+    if (expiry && (await answerExpiry(expiry, kitOf(callbacks, token), ctx.skipMeshForward ? null : () => device.scanPaper()))) {
       return;
     }
     // "I gave Ravi 500, he will return it", "who owes me?", "Ravi paid me back".

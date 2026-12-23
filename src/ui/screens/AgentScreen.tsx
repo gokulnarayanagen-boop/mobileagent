@@ -100,6 +100,8 @@ import {
   readAttachment,
 } from '../../attachments/Attachments';
 import { asAttachment, takeGiven } from '../../attachments/Given';
+import type { DayPage } from '../day/TodayScreen';
+import { expiryAction } from '../../day/expiryChat';
 import { billAction } from '../../day/billChat';
 import { buildLoanSurface, flipLoanRow, type LoanRow } from '../../day/loanChat';
 import { buildFilesSurface } from '../../files/fileCard';
@@ -145,6 +147,8 @@ interface AgentScreenProps {
   onCloseChat?: () => void;
   /** Search what the phone has seen. */
   onOpenMemory?: () => void;
+  /** A page of the day screens, over the chat. */
+  onOpenPage?: (page: DayPage) => void;
   onUpdateSession: (
     sessionId: string,
     updater: (prev: ChatSession) => ChatSession,
@@ -235,6 +239,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   covered = false,
   onCloseChat,
   onOpenMemory,
+  onOpenPage,
   onUpdateSession,
   onOpenDrawer,
   onNewChat,
@@ -853,6 +858,10 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           onOpenSheet?.(sheet);
           return true;
         }
+        case 'open_page': {
+          onOpenPage?.(String(context.page) as DayPage);
+          return true;
+        }
         case 'connect_calendar': {
           await requestCalendarAccess();
           onOpenSheet?.('plans');
@@ -903,6 +912,13 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             return false;
           });
           return !on;
+        }
+        case 'expiry_save':
+        case 'expiry_drop': {
+          const next = await expiryAction(name, context, surfaceId);
+          if (typeof next === 'string') Alert.alert('One thing first', next);
+          else applySurfaceInPlace(next);
+          return true;
         }
         case 'bill_add':
         case 'bill_drop':
@@ -963,7 +979,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           return false;
       }
     },
-    [applySurfaceInPlace, onOpenSheet],
+    [applySurfaceInPlace, onOpenPage, onOpenSheet],
   );
 
   const handleSurfaceAction = useCallback(

@@ -9,6 +9,7 @@
  */
 import { markdownToPlain } from '../ui/markdown/parse';
 import { normalizeMemoryText } from '../memory/MemoryBank';
+import type { Expiry } from '../day/expiries';
 import { isOpen, type Loan } from '../day/loans';
 import type { TodoItem } from '../plans/TodoStore';
 import type {
@@ -36,6 +37,8 @@ export interface BackupData {
   todos?: TodoItem[];
   /** Money still owed, either way. */
   loans?: Loan[];
+  /** When papers and warranties run out. */
+  expiries?: Expiry[];
 }
 
 export interface BackupFile {
@@ -77,6 +80,7 @@ export function buildBackup(input: BackupData, now = Date.now()): BackupFile {
       reminders: (input.reminders ?? []).filter(r => !r.done),
       todos: (input.todos ?? []).filter(t => !t.doneAt),
       loans: (input.loans ?? []).filter(isOpen),
+      expiries: input.expiries ?? [],
     },
   };
 }

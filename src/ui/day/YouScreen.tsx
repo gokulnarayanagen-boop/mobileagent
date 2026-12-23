@@ -4,6 +4,7 @@ import { AppState, StyleSheet, View } from 'react-native';
 import { DEFAULT_BRIEF_TIME } from '../../brief/MorningBrief';
 import { dateName } from '../../day/bills';
 import type { Day } from '../../day/DayStore';
+import { useExpiries } from '../../day/expiries';
 import { cap, inWords } from '../../day/headline';
 import { RuleStore, useRules } from '../../day/rules';
 import { midnight } from '../../day/spending';
@@ -47,6 +48,7 @@ const names = (list: string[]) => (list.length > 2 ? `${list[0]}, ${list[1]} and
 
 export const YouScreen: React.FC<YouProps> = ({ data, top, bottom, info, onBrief, onSheet, onPage, onClose }) => {
   const { rules, nudge } = useRules();
+  const expiries = useExpiries();
   const [guard, setGuard] = useState<GuardState | null>(null);
   const [apps, setApps] = useState<string[]>([]);
   const [warn, setWarn] = useState(true);
@@ -106,6 +108,7 @@ export const YouScreen: React.FC<YouProps> = ({ data, top, bottom, info, onBrief
           <Row title="AI model" value={info.model} onPress={() => onSheet('models')} />
           <Row title="Voice" value={info.voice} onPress={() => onSheet('voice')} />
           <Row title="What Dex remembers" value={data.since ? `Since ${dateName(midnight(data.since), false)}` : ''} onPress={() => onPage('keep')} />
+          <Row title="Expiry dates" value={expiries.length ? `${cap(inWords(expiries.length))} saved` : 'Licence, insurance'} onPress={() => onPage('expiries')} />
           <Row title="When something happens" value={live ? `${cap(inWords(live))} ${live === 1 ? 'thing' : 'things'}` : 'Nothing yet'} onPress={() => onPage('rules')} />
           <Row title="About you" value={info.name || 'Your name'} onPress={() => onSheet('about')} />
           <Row last title="Home screen widget" value={widget ? 'Added' : 'Add it'} onPress={async () => {

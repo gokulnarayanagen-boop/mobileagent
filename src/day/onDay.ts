@@ -107,8 +107,22 @@ export function fullDate(text: string): number | null {
   return n ? at(n[1], Number(n[3]) - 1, n[4]) ?? at(n[3], Number(n[1]) - 1, n[4]) : null;
 }
 
+/** Every full date in a line: "12/03/2017  11/03/2027". */
+export function fullDates(line: string): number[] {
+  const out: number[] = [];
+  const one = new RegExp(String.raw`\b\d{1,2}(?:st|nd|rd|th)?[\s./-]*(?:${MON})[\s.,'’/-]*(?:20\d{2}|\d{2})\b|\b(?:${MON})\s+\d{1,2}(?:st|nd|rd|th)?,?\s+20\d{2}\b|(?<![\d/.-])\d{1,4}\s?[-/.]\s?\d{1,2}\s?[-/.]\s?\d{2,4}(?![\d/-])`, 'gi');
+  for (const m of line.matchAll(one)) {
+    const d = fullDate(m[0]);
+    if (d !== null) out.push(d);
+  }
+  return out;
+}
+
 const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "12 March 2027". */
+export const longDate = (day: number): string => `${new Date(day).getDate()} ${MONTH[new Date(day).getMonth()]} ${new Date(day).getFullYear()}`;
 
 /** "today", "tomorrow", "Friday 25 December", "12 March 2027". */
 export function dayWords(day: number, now = Date.now()): string {

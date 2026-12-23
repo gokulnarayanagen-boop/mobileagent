@@ -4,6 +4,7 @@
  * tell whether what the microphone heard makes sense as it is.
  */
 import { parseTaskRequest } from '../plans/ScheduledTasks';
+import { parseExpiry } from '../day/expiries';
 import { parseLoan } from '../day/loans';
 import { parsePlanRequest } from '../plans/planRequests';
 import { parseTodoRequest } from '../plans/voiceTodos';
@@ -25,6 +26,7 @@ export function understands(p: string): Understood | null {
   if (!p.trim()) return null;
   const loan = parseLoan(p);
   if (loan && !(loan.kind === 'back' && !loan.sure)) return 'expense';
+  if (parseExpiry(p)) return 'plan';
   if (parseMemoryIntent(p)) return 'memory';
   if (parseTimeQuestion(p)) return 'time';
   if (evaluateMathQuestion(p) ?? convertUnitsQuestion(p)) return 'sum';

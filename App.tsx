@@ -110,6 +110,7 @@ import { DayShell, placeFor, usePlace } from './src/ui/day/DayShell';
 import { DEFAULT_EVENING_TIME, type YouSheet } from './src/ui/day/YouScreen';
 import { ModelsSheet } from './src/ui/screens/ModelsSheet';
 import { PersonalizationSheet } from './src/ui/screens/PersonalizationSheet';
+import { ExpiryStore } from './src/day/expiries';
 import { LoanStore } from './src/day/loans';
 import { isTodoDone, todosForRange, TodoStore, useTodos } from './src/plans/TodoStore';
 import { PlansSheet } from './src/ui/screens/PlansSheet';
@@ -952,7 +953,7 @@ function AppShell() {
       Alert.alert('Backup', 'Saving a backup works on the phone.');
       return;
     }
-    await Promise.all([TodoStore.load(), LoanStore.load()]);
+    await Promise.all([TodoStore.load(), LoanStore.load(), ExpiryStore.load()]);
     const backup = buildBackup({
       sessions,
       preferences,
@@ -962,6 +963,7 @@ function AppShell() {
       reminders: PlansStore.all(),
       todos: TodoStore.all(),
       loans: LoanStore.all(),
+      expiries: ExpiryStore.all(),
     });
     try {
       await Files.saveTextDocument(
@@ -1038,6 +1040,7 @@ function AppShell() {
     }
     await TodoStore.restore(backup.data.todos);
     await LoanStore.merge(backup.data.loans);
+    await ExpiryStore.merge(backup.data.expiries);
     const { chats, memories, routines } = merged.summary;
     const parts = [
       `${chats} ${chats === 1 ? 'chat' : 'chats'}`,
@@ -1777,6 +1780,7 @@ function AppShell() {
           covered={chatCovered}
           onCloseChat={() => goTab('today')}
           onOpenMemory={() => openPage('memory')}
+          onOpenPage={openPage}
           onUpdateSession={handleUpdateSession}
           onOpenDrawer={() => setDrawerOpen(true)}
           onNewChat={handleNewChat}

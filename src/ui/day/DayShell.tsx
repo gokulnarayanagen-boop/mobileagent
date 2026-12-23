@@ -8,6 +8,7 @@ import { KeyboardPad, useKeyboardUp } from '../components/KeyboardPad';
 import { BriefScreen } from './BriefScreen';
 import { CheckScreen } from './CheckScreen';
 import { DiaryPagesScreen, DiaryScreen } from './DiaryScreen';
+import { ExpiriesScreen } from './ExpiriesScreen';
 import { FocusScreen } from './FocusScreen';
 import { KeepScreen } from './KeepScreen';
 import { MemoryScreen } from './MemoryScreen';
@@ -32,9 +33,9 @@ export interface Place {
 }
 
 /** Where a page belongs: what is under it when a notification opens it. */
-const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans' };
+const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans', expiries: 'plans' };
 const TABS: string[] = ['today', 'people', 'ask', 'money', 'plans'];
-const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check'];
+const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries'];
 
 /** A place named by a notification, the widget or the scroll guard; null when it is not one. */
 export function placeFor(name: string | undefined): Place | null {
@@ -141,6 +142,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
       case 'scam': return <ScamScreen {...common} />;
       case 'notme': return <NotMeScreen {...common} />;
       case 'check': return <CheckScreen {...common} />;
+      case 'expiries': return <ExpiriesScreen {...common} />;
     }
   };
   const tab = () => {
