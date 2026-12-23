@@ -261,21 +261,22 @@ export const Orb: React.FC<{ size?: number; bg?: string }> = ({ size = 62, bg = 
   </View>
 );
 
-export const BottomBar: React.FC<{ tab: Tab; bottom: number; dark?: boolean; waiting?: number; onTab: (t: Tab) => void; onHoldAsk?: () => void }> = ({ tab, bottom, dark, waiting = 0, onTab, onHoldAsk }) => {
+export const BottomBar: React.FC<{ tab: Tab; bottom: number; dark?: boolean; waiting?: number; check?: number; onTab: (t: Tab) => void; onHoldAsk?: () => void }> = ({ tab, bottom, dark, waiting = 0, check = 0, onTab, onHoldAsk }) => {
   const item = ({ id, name, Icon, fill }: (typeof TABS)[number]) => {
     const on = tab === id;
+    const dot = id === 'people' ? waiting : id === 'money' ? check : 0;
     const color = dark ? (on ? '#FFFFFF' : '#A9B6C0') : on ? ink : day.quiet;
     return (
       <Pressable
         key={id}
         accessibilityRole="tab"
         accessibilityState={{ selected: on }}
-        accessibilityLabel={id === 'people' && waiting ? `People, ${waiting} waiting` : name}
+        accessibilityLabel={dot ? `${name}, ${dot} ${id === 'money' ? 'to check' : 'waiting'}` : name}
         onPress={() => onTab(id)}
         style={styles.tab}>
         <View>
           <Icon size={25} color={color} strokeWidth={on ? 2.4 : 2} fill={on && !dark ? fill : 'none'} />
-          {id === 'people' && waiting > 0 && !on ? <View style={[styles.dot, dark && { borderColor: '#0B1015' }]} /> : null}
+          {dot > 0 && !on ? <View style={[styles.dot, dark && { borderColor: '#0B1015' }]} /> : null}
         </View>
         <Txt w={on ? 'extra' : 'semi'} s={14} l={17} c={color}>{name}</Txt>
       </Pressable>

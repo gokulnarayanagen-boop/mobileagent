@@ -10,7 +10,7 @@ jest.mock('@react-native-async-storage/async-storage', () => {
 import { ExpenseExclusions } from '../src/agent/ExpenseExclusions';
 import { buildExpenseSummarySurface } from '../src/agent/RealSurfaceBuilder';
 
-test('"Not mine" is remembered, and "Show again" brings it back', async () => {
+test('"Leave out" is remembered, and "Show again" brings it back', async () => {
   await ExpenseExclusions.exclude('sms_1');
   await ExpenseExclusions.exclude('sms_2');
   ExpenseExclusions.reset(); // as after a restart
@@ -20,18 +20,18 @@ test('"Not mine" is remembered, and "Show again" brings it back', async () => {
   expect([...(await ExpenseExclusions.load())]).toEqual(['sms_2']);
 });
 
-test('the card offers "Not mine" on each transaction and "Show again" for hidden ones', () => {
+test('the card offers "Leave out" on each transaction and "Show again" for hidden ones', () => {
   const tx = (id: string, merchant: string, amount: number) => ({
-    id, kind: 'debit' as const, amount, currency: '₹', merchant, category: 'Transfers' as const, timestamp: 1,
+    id, kind: 'debit' as const, amount, currency: '₹', merchant, category: 'Friends & Family' as const, timestamp: 1,
   });
   const msgs = buildExpenseSummarySurface('s1', {
     period: 'month', periodLabel: 'This month', currency: '₹', totalSpent: 412, totalCredited: 0,
-    debitCount: 1, creditCount: 0, byCategory: [], recent: [tx('a', 'Swiggy', 412)], hidden: [tx('b', 'Ravi', 1500)],
+    debitCount: 1, creditCount: 0, byCategory: [], recent: [tx('a', 'Swiggy', 412)], hidden: [tx('b', 'Ravi', 1500)], toCheck: 0,
   });
   const json = JSON.stringify(msgs);
-  expect(json).toContain('"actionLabel":"Not mine"');
+  expect(json).toContain('"actionLabel":"Leave out"');
   expect(json).toContain('"name":"expense_exclude"');
-  expect(json).toContain('1 marked not mine');
+  expect(json).toContain('1 left out');
   expect(json).toContain('"name":"expense_restore"');
 });
 
@@ -41,10 +41,10 @@ describe('adding an expense by hand', () => {
 
   test.each([
     ['add 30rs expense', { amount: 30, note: 'Cash', category: 'Other' }],
-    ['Add ₹30 for tea', { amount: 30, note: 'Tea', category: 'Food & Dining' }],
-    ['spent 200 on petrol', { amount: 200, note: 'Petrol', category: 'Transport & Fuel' }],
-    ['I paid 50 rupees for parking', { amount: 50, note: 'Parking', category: 'Transport & Fuel' }],
-    ['add 1,200 for groceries', { amount: 1200, note: 'Groceries', category: 'Shopping & Groceries' }],
+    ['Add ₹30 for tea', { amount: 30, note: 'Tea', category: 'Food' }],
+    ['spent 200 on petrol', { amount: 200, note: 'Petrol', category: 'Transport' }],
+    ['I paid 50 rupees for parking', { amount: 50, note: 'Parking', category: 'Transport' }],
+    ['add 1,200 for groceries', { amount: 1200, note: 'Groceries', category: 'Groceries' }],
   ])('%s', (p, want) => {
     expect(parseAddExpense(p)).toEqual(want);
   });
@@ -53,9 +53,9 @@ describe('adding an expense by hand', () => {
     expect(parseAddExpense(p)).toBeNull();
   });
 
-  test('saved, counted in the month, and "Not mine" removes it', async () => {
+  test('saved, counted in the month, and "Leave out" removes it', async () => {
     const now = new Date(2026, 11, 10, 12, 0).getTime();
-    const tx = await ManualExpenses.add({ amount: 30, note: 'Tea', category: 'Food & Dining' }, now);
+    const tx = await ManualExpenses.add({ amount: 30, note: 'Tea', category: 'Food' }, now);
     ManualExpenses.reset();
     const list = await ManualExpenses.list();
     expect(list.map((t: { id: string }) => t.id)).toContain(tx.id);

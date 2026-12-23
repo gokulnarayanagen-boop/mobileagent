@@ -1,15 +1,18 @@
 /** Money: what went out in the last seven days, by day or by type, and the bills still to come. */
 import React, { useEffect, useMemo, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
-import { ChevronRight, Plus, X } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, ChevronUp, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
 import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
 import { billReminder, dateName, dayName, dueLabel, type Bill } from '../../day/bills';
 import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
+import { PaymentChoices } from '../../day/payments';
 import { useSafeSpend } from '../../day/safeSpend';
-import { midnight, rupees, shopName, spendTypes, totalOf } from '../../day/spending';
+import { shopKey, type ExpenseCategory } from '../../day/shops';
+import { midnight, rupees, shopName, spendTypes, toCheck, totalOf } from '../../day/spending';
 import { PlansStore, useReminders } from '../../plans/PlansStore';
+import { KindPicker } from './KindPicker';
 import { day as look, face, ink } from './look';
 import type { DayPage } from './TodayScreen';
 import { Box, Page, Pill, RoundButton, styles as base, Tap, Txt } from './parts';
@@ -59,7 +62,8 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   const most = Math.max(...data.week.map(d => d.total), 1);
   const types = useMemo(() => spendTypes(data.week), [data.week]);
   const nameOf = (i: number) => (i === last ? 'Today' : i === last - 1 ? 'Yesterday' : dateName(data.week[i].day).split(' ').slice(0, 2).join(' '));
-  const items = [...day.items, ...day.left].sort((a, b) => b.timestamp - a.timestamp);
+  const [open, setOpen] = useState('');
+  const [showLeft, setShowLeft] = useState(false);
 
   const add = async () => {
     const text = draft.trim();
@@ -135,6 +139,15 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
       }>
       <View style={styles.body}>
         <View>
+          {data.check.length ? (
+            <Tap label={`${toCheck(data.check.length)}. They count once you say yes. Open`} onPress={() => onPage('check')} style={styles.check}>
+              <View style={base.flex}>
+                <Txt w="bold" s={18} l={23}>{toCheck(data.check.length)}</Txt>
+                <Txt s={15} l={19} c={look.soft}>They count once you say yes</Txt>
+              </View>
+              <ChevronRight size={20} color={look.text} strokeWidth={2.2} />
+            </Tap>
+          ) : null}
           {adding ? (
             <View style={styles.adding}>
               <View style={styles.addRow}>
@@ -160,8 +173,15 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
             <Txt w="bold" s={20} l={26} accessibilityRole="header">{nameOf(sel)}</Txt>
             <Txt w="bold" s={20} l={26}>{rupees(day.total)}</Txt>
           </View>
-          {items.map(t => <Payment key={t.id} t={t} off={day.left.includes(t)} />)}
-          {items.length === 0 ? (
+          {day.items.map(t => <Payment key={t.id} t={t} open={open === t.id} onOpen={() => setOpen(o => (o === t.id ? '' : t.id))} />)}
+          {day.left.length ? (
+            <Tap label={`${day.left.length} left out. ${showLeft ? 'Hide' : 'Show'}`} onPress={() => setShowLeft(x => !x)} style={styles.leftHead}>
+              <Txt w="semi" c={look.quiet} style={base.flex}>{day.left.length} left out</Txt>
+              <Txt w="semi" s={15} c={look.quiet}>{showLeft ? 'Hide' : 'Show'}</Txt>
+            </Tap>
+          ) : null}
+          {showLeft ? day.left.map(t => <LeftOut key={t.id} t={t} />) : null}
+          {day.items.length + day.left.length === 0 ? (
             <Txt c={look.soft} l={22} style={styles.none}>
               {data.access.money ? (sel === last ? 'Nothing spent yet. Bank and UPI messages show up here by themselves.' : 'Nothing spent.')
                 : data.access.sms ? 'You told Dex not to read bank messages, so only cash you add shows up here.'
@@ -189,27 +209,68 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   );
 };
 
-/** One payment, with a way to leave it out of the count. */
-const Payment: React.FC<{ t: ParsedTransaction; off: boolean }> = ({ t, off }) => {
-  const line = off ? styles.struck : undefined;
+/** One payment: a tap opens what it was for, the bank's message, and the way to leave it out. */
+const Payment: React.FC<{ t: ParsedTransaction; open: boolean; onOpen: () => void }> = ({ t, open, onOpen }) => {
   // Written in by hand: of course it was theirs.
   const own = t.id.startsWith('manual_');
+  const name = shopName(t.merchant);
+  const pick = async (category: ExpenseCategory) => {
+    if (own) await ManualExpenses.setCategory(t.id, category);
+    else await PaymentChoices.accept(t, { category });
+    DayStore.refresh();
+  };
   return (
     <View style={styles.payment}>
-      <Txt s={17} l={22} style={[base.flex, line]} numberOfLines={1}>{shopName(t.merchant)}</Txt>
-      <Tap
-        label={off ? `Count ${shopName(t.merchant)} again` : own ? `Remove ${shopName(t.merchant)}` : `${shopName(t.merchant)} is not mine`}
-        onPress={async () => {
-          await (off ? ExpenseExclusions.include(t.id) : ExpenseExclusions.exclude(t.id));
-          DayStore.refresh();
-        }}
-        style={styles.flip}>
-        <Txt w="semi" s={15} c={look.quiet}>{off ? 'Count it' : own ? 'Remove' : 'Not mine'}</Txt>
+      <Tap label={`${name}, ${t.category}, ${rupees(t.amount)}`} accessibilityState={{ expanded: open }} onPress={onOpen} style={styles.payLine}>
+        <View style={base.flex}>
+          <Txt w="semi" s={17} l={22} numberOfLines={1}>{name}</Txt>
+          <Txt s={15} l={19} c={look.quiet} numberOfLines={1}>{t.category}</Txt>
+        </View>
+        <Txt w="bold" s={17} l={22} style={styles.sum}>{rupees(t.amount)}</Txt>
+        {open ? <ChevronUp size={18} color={look.quiet} strokeWidth={2.2} /> : <ChevronDown size={18} color={look.quiet} strokeWidth={2.2} />}
       </Tap>
-      <Txt w="bold" s={17} l={22} style={[styles.sum, line]}>{rupees(t.amount)}</Txt>
+      {open ? (
+        <View style={styles.more}>
+          <KindPicker value={t.category} onPick={pick} />
+          {!own && shopKey(t.merchant) ? <Txt s={15} l={19} c={look.quiet}>Dex remembers what you pick for {name}.</Txt> : null}
+          {t.sms ? <Txt s={15} l={21} c={look.soft} selectable>{t.sms.from}: {t.sms.text.trim().slice(0, 500)}</Txt> : null}
+          <Pill
+            text={own ? 'Remove' : 'Leave it out'}
+            label={own ? `Remove ${name}` : `Leave ${name} out`}
+            size={16}
+            height={44}
+            bg="#FFFFFF"
+            color={look.text}
+            edge={look.edge}
+            style={styles.leave}
+            onPress={async () => {
+              await ExpenseExclusions.exclude(t.id);
+              DayStore.refresh();
+            }}
+          />
+        </View>
+      ) : null}
     </View>
   );
 };
+
+const LeftOut: React.FC<{ t: ParsedTransaction }> = ({ t }) => (
+  <View style={styles.leftRow}>
+    <Txt s={17} l={22} style={[base.flex, styles.struck]} numberOfLines={1}>{shopName(t.merchant)}</Txt>
+    <Tap
+      label={`Count ${shopName(t.merchant)}, ${rupees(t.amount)}`}
+      onPress={async () => {
+        // Said yes to, or it would only go back to the ones to check.
+        if (!t.id.startsWith('manual_')) await PaymentChoices.accept(t);
+        await ExpenseExclusions.include(t.id);
+        DayStore.refresh();
+      }}
+      style={styles.flip}>
+      <Txt w="semi" s={15} c={look.tealInk}>Count it</Txt>
+    </Tap>
+    <Txt w="bold" s={17} l={22} style={[styles.sum, styles.struck]}>{rupees(t.amount)}</Txt>
+  </View>
+);
 
 const BillRow: React.FC<{ bill: Bill; now: number; last: boolean; paid: boolean; onPaid: (on: boolean) => void }> = ({ bill, now, last, paid, onPaid }) => {
   const title = billReminder(bill);
@@ -266,7 +327,13 @@ const styles = StyleSheet.create({
   addRow: { flexDirection: 'row', gap: 8 },
   box: { flex: 1, height: 48, paddingHorizontal: 16, paddingVertical: 0, borderWidth: 2, borderColor: ink, borderRadius: 24, color: look.text, fontFamily: face.regular, fontSize: 17, includeFontPadding: false },
   dayHead: { flexDirection: 'row', justifyContent: 'space-between' },
-  payment: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 46, borderBottomWidth: 1, borderBottomColor: look.line },
+  check: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 60, marginBottom: 14, paddingVertical: 8, paddingHorizontal: 16, borderRadius: 18, backgroundColor: look.sunWash },
+  payment: { borderBottomWidth: 1, borderBottomColor: look.line },
+  payLine: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, paddingVertical: 6 },
+  more: { gap: 12, paddingBottom: 16 },
+  leave: { alignSelf: 'flex-start', paddingHorizontal: 22 },
+  leftHead: { flexDirection: 'row', alignItems: 'center', minHeight: 46 },
+  leftRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 46, borderTopWidth: 1, borderTopColor: look.line },
   flip: { height: 44, paddingHorizontal: 10, justifyContent: 'center' },
   sum: { minWidth: 48, textAlign: 'right' },
   struck: { textDecorationLine: 'line-through', color: look.quiet },

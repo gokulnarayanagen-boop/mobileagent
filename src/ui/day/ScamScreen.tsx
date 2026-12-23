@@ -152,7 +152,7 @@ export const ScamScreen: React.FC<{ data: Day; top: number; bottom: number; onCl
 
 /** A payment the user did not make: the first hour counts. */
 export const NotMeScreen: React.FC<{ data: Day; top: number; bottom: number; onClose: () => void }> = ({ data, top, bottom, onClose }) => {
-  const last = data.week.flatMap(d => [...d.items, ...d.left]).sort((a, b) => b.timestamp - a.timestamp)[0];
+  const last = [...data.week.flatMap(d => [...d.items, ...d.left]), ...data.check.filter(t => t.currency === '₹')].sort((a, b) => b.timestamp - a.timestamp)[0];
   const steps: Array<{ title: string; why: string; act?: { text: string; go: () => void } }> = [
     { title: 'Call 1930 now', why: 'The government’s line for online fraud. The sooner you call, the better the chance to stop the money.', act: { text: 'Call 1930', go: () => dial('1930') } },
     { title: 'Tell your bank to block it', why: 'Block the card or UPI in your bank’s own app, or call the number on the back of your card.' },

@@ -1387,7 +1387,7 @@ describe('AgentOrchestrator', () => {
               id: 'tx_1',
               address: 'AX-HDFCBK',
               contactName: '',
-              body: 'Rs. 450 debited at Swiggy',
+              body: 'Rs. 450 debited from A/c XX4321 at Swiggy',
               timestamp: now - 60_000,
               isInbox: true,
             },

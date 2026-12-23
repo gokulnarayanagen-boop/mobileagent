@@ -302,7 +302,7 @@ class AgentNotificationListenerService : NotificationListenerService() {
                 val l = lines.lastOrNull() ?: Line("", text, whenOf(sbn), false)
                 if (!l.mine && isNew(sbn, name, l, until)) {
                     RulesEngine.onMessage(ctx, sbn.key, name, "", l.text, l.at)
-                    RulesEngine.onPayment(ctx, l.text)
+                    RulesEngine.onPayment(ctx, name, l.text)
                     ScamGuard.onMessage(ctx, "SMS", name, l.text)
                     // The SMS itself is written a moment after its alert.
                     main.postDelayed({ DayModule.changed() }, 1500)

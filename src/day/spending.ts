@@ -1,12 +1,12 @@
 /** What was spent each day, from bank and UPI messages and what was added by hand. */
-import type { ExpenseCategory, ParsedTransaction } from '../agent/OtpAndExpenses';
+import type { ParsedTransaction } from '../agent/OtpAndExpenses';
 
 export interface SpendDay {
   /** Midnight at its start. */
   day: number;
   total: number;
   items: ParsedTransaction[];
-  /** Marked "Not mine": shown crossed out, never counted. */
+  /** Left out by the user: shown crossed out, never counted. */
   left: ParsedTransaction[];
 }
 
@@ -33,21 +33,17 @@ export function spendDays(all: ParsedTransaction[], excluded: ReadonlySet<string
 
 export const totalOf = (days: SpendDay[]): number => round(days.reduce((sum, d) => sum + d.total, 0));
 
-const SHORT: Record<ExpenseCategory, string> = {
-  'Food & Dining': 'Food',
-  'Transport & Fuel': 'Transport',
-  'Shopping & Groceries': 'Shopping',
-  'Bills & Utilities': 'Bills',
-  Transfers: 'Sent to people',
-  Other: 'Other',
-};
-
-/** The biggest kinds of spending first. */
+/** The biggest kinds of spending first; past `most`, the small ones are one. */
 export function spendTypes(days: SpendDay[], most = 4): Array<{ name: string; total: number }> {
   const sums = new Map<string, number>();
-  for (const t of days.flatMap(d => d.items)) sums.set(SHORT[t.category], (sums.get(SHORT[t.category]) ?? 0) + t.amount);
-  return [...sums].map(([name, total]) => ({ name, total: round(total) })).sort((a, b) => b.total - a.total).slice(0, most);
+  for (const t of days.flatMap(d => d.items)) sums.set(t.category, (sums.get(t.category) ?? 0) + t.amount);
+  const all = [...sums].map(([name, total]) => ({ name, total: round(total) })).sort((a, b) => b.total - a.total);
+  if (all.length <= most) return all;
+  return [...all.slice(0, most - 1), { name: 'Everything else', total: round(all.slice(most - 1).reduce((n, t) => n + t.total, 0)) }];
 }
+
+/** "3 payments to check". */
+export const toCheck = (n: number): string => `${n} ${n === 1 ? 'payment' : 'payments'} to check`;
 
 /** Rupees without paise when large: ₹640, ₹3,180, ₹72.50. */
 export function rupees(n: number): string {
@@ -61,7 +57,9 @@ export function rupees(n: number): string {
 
 /** "AMAZON", "swiggy instamart" from a bank's message, the way people write it. */
 export function shopName(merchant: string): string {
-  const name = merchant.replace(/[_*]+/g, ' ').replace(/\s+/g, ' ').replace(/[\s.,-]+$/, '').trim();
+  // A UPI ID with a name in it: "priya.sharma@okaxis" is Priya Sharma.
+  const upi = /^([^@\s]*\p{L}[^@\s]*)@[a-z0-9.-]+$/iu.exec(merchant.trim())?.[1].replace(/[._-]+/g, ' ');
+  const name = (upi ?? merchant).replace(/[_*]+/g, ' ').replace(/\s+/g, ' ').replace(/[\s.,-]+$/, '').trim();
   if (!name) return 'Payment';
   const shouting = name === name.toUpperCase();
   return name

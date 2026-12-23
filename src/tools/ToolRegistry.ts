@@ -18,6 +18,7 @@ import {
 import { findInstalledApp } from '../agent/AppNames';
 import { bestTitle } from '../plans/planRequests';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
+import { PaymentChoices } from '../day/payments';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
 import { callKey, closingAt, looseJson, readSegment, toolNamed, unknownCall, writtenCall } from './ToolCalls';
 
@@ -654,10 +655,10 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       if (!Array.isArray(sms)) {
         sms = await device.readSms(100);
       }
-      // Transactions marked "Not mine" stay out of the figures.
+      // Transactions the user left out stay out of the figures.
       const excluded = await ExpenseExclusions.load();
       const manual = await ManualExpenses.list();
-      return summarizeExpenses(sms, period, new Date(), excluded, manual);
+      return summarizeExpenses(sms, period, new Date(), excluded, manual, await PaymentChoices.load());
     },
   },
   fetch_url: {

@@ -6,6 +6,7 @@ import { RuleStore, useRules } from '../../day/rules';
 import type { BriefSettings, VoiceSettings } from '../../types/ui';
 import { KeyboardPad, useKeyboardUp } from '../components/KeyboardPad';
 import { BriefScreen } from './BriefScreen';
+import { CheckScreen } from './CheckScreen';
 import { DiaryPagesScreen, DiaryScreen } from './DiaryScreen';
 import { FocusScreen } from './FocusScreen';
 import { KeepScreen } from './KeepScreen';
@@ -31,9 +32,9 @@ export interface Place {
 }
 
 /** Where a page belongs: what is under it when a notification opens it. */
-const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', rules: 'plans' };
+const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans' };
 const TABS: string[] = ['today', 'people', 'ask', 'money', 'plans'];
-const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme'];
+const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check'];
 
 /** A place named by a notification, the widget or the scroll guard; null when it is not one. */
 export function placeFor(name: string | undefined): Place | null {
@@ -139,6 +140,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
       case 'rules': return <RulesScreen {...common} />;
       case 'scam': return <ScamScreen {...common} />;
       case 'notme': return <NotMeScreen {...common} />;
+      case 'check': return <CheckScreen {...common} />;
     }
   };
   const tab = () => {
@@ -156,7 +158,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
         {place.tab !== 'ask' && !first ? (
           <View style={StyleSheet.absoluteFill} importantForAccessibility={covered ? 'no-hide-descendants' : 'auto'}>
             <View style={styles.fill}><Covered.Provider value={covered}>{tab()}</Covered.Provider></View>
-            {typing ? null : <BottomBar tab={place.tab} bottom={bottom} dark={evening} waiting={data.waiting.length} onTab={goTab} onHoldAsk={onTalk} />}
+            {typing ? null : <BottomBar tab={place.tab} bottom={bottom} dark={evening} waiting={data.waiting.length} check={data.check.length} onTab={goTab} onHoldAsk={onTalk} />}
           </View>
         ) : null}
         {pages.map((p, i) => (

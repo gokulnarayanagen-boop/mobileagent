@@ -1,10 +1,10 @@
 import {
   extractLatestOtp,
   parseExpenseIntent,
-  parseExpenseTransactions,
   parseOtpIntent,
   summarizeExpenses,
 } from '../src/agent/OtpAndExpenses';
+import { sortPayments } from '../src/day/payments';
 import type { SmsMessageInfo } from '../src/native/DeviceAgent';
 
 describe('OtpAndExpenses', () => {
@@ -95,17 +95,17 @@ describe('OtpAndExpenses', () => {
       },
     ];
 
-    const txns = parseExpenseTransactions(sms);
+    const txns = sortPayments(sms).counted;
     expect(txns).toHaveLength(3);
     expect(txns[0]).toMatchObject({
       kind: 'debit',
       amount: 450,
-      category: 'Food & Dining',
+      category: 'Food',
     });
     expect(txns[1]).toMatchObject({
       kind: 'debit',
       amount: 1250,
-      category: 'Transport & Fuel',
+      category: 'Transport',
     });
     expect(txns[2]).toMatchObject({
       kind: 'credit',
@@ -117,17 +117,21 @@ describe('OtpAndExpenses', () => {
     expect(summary.totalCredited).toBe(5000);
     expect(summary.debitCount).toBe(2);
     expect(summary.creditCount).toBe(1);
-    expect(summary.byCategory[0].category).toBe('Transport & Fuel');
+    expect(summary.byCategory[0].category).toBe('Transport');
 
-    // "Not mine": the fuel payment is left out of every figure, and listed as hidden.
+    // "Leave out": the fuel payment is left out of every figure, and listed as hidden.
     const fuel = txns[1];
     const without = summarizeExpenses(sms, 'week', new Date(now), new Set([fuel.id]));
     expect(without.totalSpent).toBe(450);
     expect(without.debitCount).toBe(1);
-    expect(without.byCategory.map(c => c.category)).toEqual(['Food & Dining']);
+    expect(without.byCategory.map(c => c.category)).toEqual(['Food']);
     expect(without.recent.some(t => t.id === fuel.id)).toBe(false);
     expect(without.hidden.map(t => t.id)).toEqual([fuel.id]);
 
+    // The bank's own words never leave with a summary.
+    expect(JSON.stringify(summary)).not.toContain('XX8821');
+
+    expect(parseExpenseIntent('how much did I spend on rent this month')).toEqual({ period: 'month', category: 'Housing & Rent' });
     expect(parseExpenseIntent('how much did I spend this week?')).toEqual({
       period: 'week',
     });

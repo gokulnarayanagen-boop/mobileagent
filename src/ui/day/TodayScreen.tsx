@@ -9,7 +9,7 @@ import { dateName } from '../../day/bills';
 import { DayStore, type Day } from '../../day/DayStore';
 import { dayTime, leftOver, wakeFor, type PlanLine } from '../../day/dayPlan';
 import { cap, dayHeadline, eveningHeadline, inSentence, inWords, speakingSeconds, spokenDay } from '../../day/headline';
-import { midnight, rupees, shopName, totalOf } from '../../day/spending';
+import { midnight, rupees, shopName, toCheck, totalOf } from '../../day/spending';
 import { howLong } from '../../day/waiting';
 import { DeviceAgent } from '../../native/DeviceAgent';
 import { PlansStore } from '../../plans/PlansStore';
@@ -19,7 +19,7 @@ import { speak } from '../../voice/VoiceService';
 import { day as look, ink, night } from './look';
 import { Avatar, Page, Pill, Sentence, styles as base, Tap, Txt, YouButton, type Tab } from './parts';
 
-export type DayPage = 'you' | 'start' | 'brief' | 'nudge' | 'spend' | 'diary' | 'pages' | 'focus' | 'memory' | 'keep' | 'rules' | 'scam' | 'notme';
+export type DayPage = 'you' | 'start' | 'brief' | 'nudge' | 'spend' | 'diary' | 'pages' | 'focus' | 'memory' | 'keep' | 'rules' | 'scam' | 'notme' | 'check';
 
 interface TodayProps {
   data: Day;
@@ -194,6 +194,12 @@ const Daytime: React.FC<TodayProps> = ({ data, top, voice, onTab, onPage, onPers
             </Tap>
           )}
           {data.access.money || totalOf(data.week) > 0 ? <MoneyStrip data={data} onPress={() => onTab('money')} /> : null}
+          {data.check.length ? (
+            <Tap label={`${toCheck(data.check.length)}. Open`} onPress={() => onPage('check')} style={styles.check}>
+              <Txt w="bold" s={17} style={base.flex}>{toCheck(data.check.length)}</Txt>
+              <ChevronRight size={20} color={look.text} strokeWidth={2.2} />
+            </Tap>
+          ) : null}
         </View>
       )}
     </Page>
@@ -371,6 +377,7 @@ const styles = StyleSheet.create({
   shrink: { flexShrink: 1 },
   reply: { height: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: look.tomatoWash, justifyContent: 'center' },
   blocks: { gap: 20, paddingTop: 20 },
+  check: { flexDirection: 'row', alignItems: 'center', minHeight: 48, marginTop: -8 },
   strip: { flexDirection: 'row', gap: 6, minHeight: 48 },
   stripItem: { flex: 1, borderTopWidth: 5, paddingTop: 7, minWidth: 0 },
   noPlans: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingLeft: 18, paddingRight: 12, borderRadius: 18, backgroundColor: look.blueWash },

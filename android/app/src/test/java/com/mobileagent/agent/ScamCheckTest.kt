@@ -34,16 +34,4 @@ class ScamCheckTest {
         assertEquals(wrong.joinToString("\n"), 0, wrong.size)
         assertTrue("only $seen examples", seen > 25)
     }
-
-    @Test
-    fun moneyThatWentOut() {
-        assertEquals(500.0, Payments.wentOut("Sent Rs.500.00 From HDFC Bank A/C x1234 To SWIGGY On 22/12/26. Not You? Call 18002586161"))
-        assertEquals(2540.0, Payments.wentOut("INR 2,540.00 debited from A/c XX12 on 22-12-26 to AMAZON. Avl Bal INR 10,000"))
-        assertEquals(1200.0, Payments.wentOut("₹1,200 spent on your card at Reliance"))
-        assertEquals(null, Payments.wentOut("Rs.50,000 credited to your a/c XX12 by NEFT"))
-        assertEquals(null, Payments.wentOut("482913 is your OTP for a txn of Rs.2,000"))
-        assertEquals(null, Payments.wentOut("Rs.999 will be debited on 25 Dec for Netflix"))
-        assertEquals(null, Payments.wentOut("Your payment of Rs 300 failed"))
-        assertEquals(null, Payments.wentOut("See you at 5"))
-    }
 }

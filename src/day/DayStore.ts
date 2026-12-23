@@ -6,7 +6,6 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
-import { parseExpenseTransactions, type ParsedTransaction } from '../agent/OtpAndExpenses';
 import { DayNative } from '../native/DayNative';
 import { DeviceAgent, type CapturedNotificationInfo, type SmsMessageInfo } from '../native/DeviceAgent';
 import { buildAgenda, PlansStore } from '../plans/PlansStore';
@@ -17,6 +16,7 @@ import { billReminder, findBills, type Bill } from './bills';
 import { planLines, type PlanLine } from './dayPlan';
 import type { DayFacts } from './headline';
 import { loadJson, saveJson } from './keep';
+import { NO_CHOICES, PaymentChoices, sortPayments, type ToCheck } from './payments';
 import { checkScam, isCompany, type ScamHit } from './scam';
 import { midnight, rupees, spendDays, totalOf, type SpendDay } from './spending';
 import { chatApp, splitCount, waitingPeople, type WaitingPerson } from './waiting';
@@ -55,6 +55,10 @@ export interface Day {
   weekBefore: number | null;
   /** This month, from the 1st to today. */
   month: SpendDay[];
+  /** Payments that count only once the user says so, the newest first. */
+  check: ToCheck[];
+  /** Every payment is asked about, not only the unclear ones. */
+  askAll: boolean;
   weather: { temp: number; desc: string; place: string } | null;
   /** From the last week, the newest first. */
   scams: ScamFound[];
@@ -62,7 +66,7 @@ export interface Day {
 
 const EMPTY: Day = {
   ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false, money: false },
-  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), weather: null, scams: [],
+  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), check: [], askAll: false, weather: null, scams: [],
 };
 
 const HANDLED_KEY = 'mobileagent.day.handled.v1';
@@ -88,23 +92,6 @@ const listeners = new Set<() => void>();
 function set(next: Partial<Day>) {
   day = { ...day, ...next };
   listeners.forEach(l => l());
-}
-
-/** The same messages give the same transactions: read each one once. */
-const read = new Map<string, ParsedTransaction | null>();
-export function transactionsIn(messages: SmsMessageInfo[]): ParsedTransaction[] {
-  if (read.size > 4000) read.clear();
-  const out: ParsedTransaction[] = [];
-  for (const m of messages) {
-    const key = `${m.id}:${m.timestamp}`;
-    let t = read.get(key);
-    if (t === undefined) {
-      t = parseExpenseTransactions([m])[0] ?? null;
-      read.set(key, t);
-    }
-    if (t) out.push(t);
-  }
-  return out;
 }
 
 async function marks(): Promise<{ handled: Record<string, number>; hidden: string[]; ticks: Record<string, number> }> {
@@ -188,7 +175,7 @@ async function readAll(): Promise<void> {
     quiet(DayNative.scam(), { on: true, quiet: [], trusted: [] }),
   ]);
   const chats = () => (DayNative.available ? DayNative.waiting() : DeviceAgent.getRecentNotifications(undefined, 100));
-  const [since, notices, talk, money, agenda, , excluded, manual] = await Promise.all([
+  const [since, notices, talk, money, agenda, , excluded, manual, said] = await Promise.all([
     quiet(DeviceAgent.readingSince(), 0),
     perms?.notificationListener ? quiet(chats(), []) : [],
     perms?.smsRead ? quiet(DeviceAgent.readSms(100), []) : [],
@@ -198,11 +185,13 @@ async function readAll(): Promise<void> {
     quiet(TodoStore.load(), undefined),
     quiet(ExpenseExclusions.load(), new Set<string>()),
     quiet(ManualExpenses.list(), []),
+    quiet(PaymentChoices.load(), NO_CHOICES),
   ]);
   allBills = findBills(money, now);
   const bills = allBills.filter(b => !kept.ticks[`bill_${b.id}`]);
   const next = new Date(now).getHours() >= 17 ? (await quiet(buildAgenda(tomorrow, midnight(now, 2)), { items: [], calendarConnected: false })).items : [];
-  const spent = [...transactionsIn(money), ...manual];
+  const payments = sortPayments(money, said, excluded);
+  const spent = [...payments.counted, ...payments.rejected, ...manual];
   const lines = ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now));
   const fortnight = spendDays(spent, excluded, 14, now);
   set({
@@ -220,6 +209,8 @@ async function readAll(): Promise<void> {
     // A week Dex did not see in full would make this one look like a splurge.
     weekBefore: since > 0 && since <= midnight(now, -13) ? totalOf(fortnight.slice(0, 7)) : null,
     month: spendDays(spent, excluded, new Date(now).getDate(), now),
+    check: payments.toCheck,
+    askAll: said.askAll > 0,
     scams: settled.on ? findScams(talk, notices, money, [...settled.quiet, ...settled.trusted], now) : [],
   });
   tellWidget(day);
@@ -359,8 +350,8 @@ export const DayStore = {
     city = '';
     weatherAt = 0;
     onWidget = '';
-    read.clear();
     checked.clear();
+    PaymentChoices.reset();
   },
 };
 

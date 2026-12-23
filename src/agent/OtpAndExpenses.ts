@@ -1,4 +1,6 @@
 import type { CapturedNotificationInfo, SmsMessageInfo } from '../native/DeviceAgent';
+import { categoryNamed, guessCategory, type ExpenseCategory } from '../day/shops';
+import { sortPayments, type Choices } from '../day/payments';
 import { digits } from './Numbers';
 
 // ---------------------------------------------------------------------------
@@ -123,14 +125,6 @@ export function mergeOtpSources(
 
 export type ExpensePeriod = 'today' | 'yesterday' | 'week' | 'month';
 
-export type ExpenseCategory =
-  | 'Food & Dining'
-  | 'Transport & Fuel'
-  | 'Shopping & Groceries'
-  | 'Bills & Utilities'
-  | 'Transfers'
-  | 'Other';
-
 export interface ParsedTransaction {
   id: string;
   kind: 'debit' | 'credit';
@@ -139,6 +133,8 @@ export interface ParsedTransaction {
   merchant: string;
   category: ExpenseCategory;
   timestamp: number;
+  /** The bank's message, for the user's own eyes: never part of a summary. */
+  sms?: { from: string; text: string };
 }
 
 export interface ExpenseSummary {
@@ -151,8 +147,10 @@ export interface ExpenseSummary {
   creditCount: number;
   byCategory: Array<{ category: ExpenseCategory; amount: number; pct: number }>;
   recent: ParsedTransaction[];
-  /** Transactions marked "Not mine" in this period: left out of every figure. */
+  /** Transactions left out in this period: left out of every figure. */
   hidden: ParsedTransaction[];
+  /** Payments in this period that wait for a yes or no on the Money page. */
+  toCheck: number;
 }
 
 export interface ExpenseQuestion {
@@ -191,8 +189,8 @@ export function parseExpenseIntent(prompt: string): ExpenseQuestion | null {
         ? 'week'
         : 'month';
   const on = p.match(/\b(?:on|for|at)\s+(?!(?:today|yesterday|this|last|the\s+(?:week|month)|my\s+(?:phone|card))\b)([a-z][a-z &]{2,24}?)(?:\s+(?:today|yesterday|this|last|in|so)\b.*)?$/)?.[1];
-  const category = on ? classifyMerchant(on, on) : 'Other';
-  return category !== 'Other' ? { period, category } : { period };
+  const category = on ? categoryNamed(on) ?? thingFor(on) ?? guessCategory(on, false) : null;
+  return category ? { period, category } : { period };
 }
 
 export function periodCutoffMs(period: ExpensePeriod, now = new Date()): {
@@ -215,142 +213,18 @@ export function periodCutoffMs(period: ExpensePeriod, now = new Date()): {
   return { sinceMs: now.getTime() - 30 * 86400_000, label: 'Last 30 days' };
 }
 
-const PROMO_OR_FAILED_RE =
-  /\b(?:pre[-\s]?approved|eligible\s+for|apply\s+now|get\s+(?:a\s+)?loan|offer|cashback\s+up\s+to|failed|declined|reversed|unsuccessful|could\s+not\s+be\s+processed|minimum\s+amount\s+due|total\s+amount\s+due|bill\s+generated|statement\s+is\s+ready)\b/i;
-
-const DEBIT_RE =
-  /\b(?:debited|spent|paid|sent|withdrawn|purchase(?:\s+of)?|charged|txn\s+of|deducted|dr\.?\s+(?:from|for)|payment\s+of)\b/i;
-
-const CREDIT_RE =
-  /\b(?:credited|received|refund(?:ed)?|deposited|cr\.?\s+to)\b/i;
-
-const AMOUNT_PATTERNS: Array<{ re: RegExp; defaultCurrency: string }> = [
-  {
-    re: /(?:₹|rs\.?|inr)\s*(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)/i,
-    defaultCurrency: '₹',
-  },
-  {
-    re: /(\d+(?:,\d{2,3})*(?:\.\d{1,2})?)\s*(?:inr|rs\.?)\b/i,
-    defaultCurrency: '₹',
-  },
-  {
-    re: /(?:usd|\$)\s*(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i,
-    defaultCurrency: '$',
-  },
+/** Things people write down when they pay cash: "tea", "auto", "milk". Shops have their own list. */
+const THINGS: Array<[RegExp, ExpenseCategory]> = [
+  [/\b(?:swiggy|zomato|dominos|pizza|kfc|mcdonald|starbucks|cafe|coffee|restaurant|bakery|biryani|eatclub|magicpin|dining|tea|chai|snacks?|lunch|dinner|breakfast|juice|food|meals?|tiffin|hotel)\b/i, 'Food'],
+  [/\b(?:uber|ola|rapido|metro|irctc|redbus|petrol|diesel|fuel|shell|hpcl|bpcl|indian\s*oil|fastag|toll|parking|auto|bus|cab|taxi|train|ticket)\b/i, 'Transport'],
+  [/\b(?:indigo|air\s*india|makemytrip|goibibo|flight)\b/i, 'Travel & Stays'],
+  [/\b(?:zepto|blinkit|instamart|bigbasket|dmart|reliance\s+smart|jiomart|supermarket|grocery|groceries|vegetables|veggies|fruits|milk)\b/i, 'Groceries'],
+  [/\b(?:amazon|flipkart|myntra|ajio|meesho|nykaa|decathlon|apple|croma)\b/i, 'Shopping'],
+  [/\b(?:netflix|spotify|youtube|google\s+play|prime|hotstar)\b/i, 'Entertainment'],
+  [/\b(?:insurance|lic)\b/i, 'Insurance'],
+  [/\b(?:airtel|jio|vi|vodafone|bsnl|act\s+fibernet|electricity|bescom|tneb|mahadiscom|water\s+bill|gas|indane|bharatgas|icloud|recharge|broadband)\b/i, 'Bills'],
 ];
-
-export function classifyMerchant(merchant: string, body: string): ExpenseCategory {
-  const s = `${merchant} ${body}`.toLowerCase();
-  if (
-    /\b(?:swiggy|zomato|dominos|pizza|kfc|mcdonald|starbucks|cafe|coffee|restaurant|bakery|biryani|eatclub|magicpin|dining|tea|chai|snacks?|lunch|dinner|breakfast|juice|food|meals?|tiffin|hotel)\b/.test(
-      s,
-    )
-  ) {
-    return 'Food & Dining';
-  }
-  if (
-    /\b(?:uber|ola|rapido|metro|irctc|redbus|indigo|air\s*india|makemytrip|goibibo|petrol|diesel|fuel|shell|hpcl|bpcl|indian\s*oil|fastag|toll|parking|auto|bus|cab|taxi|train|ticket)\b/.test(
-      s,
-    )
-  ) {
-    return 'Transport & Fuel';
-  }
-  if (
-    /\b(?:amazon|flipkart|myntra|ajio|meesho|nykaa|zepto|blinkit|instamart|bigbasket|dmart|reliance\s+smart|jiomart|supermarket|grocery|groceries|vegetables|veggies|fruits|milk|decathlon|apple|croma)\b/.test(
-      s,
-    )
-  ) {
-    return 'Shopping & Groceries';
-  }
-  if (
-    /\b(?:airtel|jio|vi\b|vodafone|bsnl|act\s+fibernet|electricity|bescom|tneb|mahadiscom|water\s+bill|gas|indane|bharatgas|netflix|spotify|youtube|google\s+play|icloud|prime|hotstar|recharge|broadband|insurance|lic)\b/.test(
-      s,
-    )
-  ) {
-    return 'Bills & Utilities';
-  }
-  if (/\b(?:upi|imps|neft|rtgs|trf|transfer)\b/.test(s) && merchant !== 'Purchase') {
-    return 'Transfers';
-  }
-  return 'Other';
-}
-
-function extractMerchant(body: string, fallbackSender: string): string {
-  const patterns = [
-    /\b(?:paid\s+to|sent\s+to|trf\s+to|transfer(?:red)?\s+to|at|towards|to\s+vpa|vpa)\s+([A-Za-z0-9@._&' -]{2,32}?)(?=\s+(?:on|ref|upi|txn|via|from|avl|bal|using|dated|\()|[.,;]|$)/i,
-    /\bto\s+([A-Z][A-Za-z0-9&' .-]{2,28}?)(?=\s+(?:on|ref|upi|txn|via|avl|bal)|[.,;]|$)/,
-    /\bfrom\s+([A-Za-z0-9@._&' -]{2,28}?)(?=\s+(?:on|ref|upi|txn|via|avl|bal)|[.,;]|$)/i,
-  ];
-  for (const re of patterns) {
-    const m = body.match(re);
-    if (m?.[1]) {
-      const cleaned = m[1]
-        .replace(/@[a-z0-9]+$/i, '')
-        .replace(/\b(?:a\/c|acct|account|xx+\d+|upi|ref)\b.*/i, '')
-        .replace(/\s+/g, ' ')
-        .trim();
-      if (cleaned.length >= 2 && !/^(?:your|a\/c|ac|bank|card)$/i.test(cleaned)) {
-        return cleaned;
-      }
-    }
-  }
-  const cleanSender = fallbackSender.replace(/^[A-Z]{2}-/i, '').trim();
-  return cleanSender || 'Purchase';
-}
-
-export function parseExpenseTransactions(
-  messages: SmsMessageInfo[],
-): ParsedTransaction[] {
-  const txns: ParsedTransaction[] = [];
-  for (const m of messages) {
-    if (!m.isInbox) continue;
-    const body = (m.body ?? '').replace(/\s+/g, ' ').trim();
-    if (!body) continue;
-    // Skip pure OTP messages that aren't completed debits/credits
-    if (OTP_KEYWORD_RE.test(body) && !/\bdebited\b|\bcredited\b/i.test(body)) continue;
-    if (PROMO_OR_FAILED_RE.test(body)) continue;
-
-    const isDebit = DEBIT_RE.test(body);
-    const isCredit = CREDIT_RE.test(body);
-    if (!isDebit && !isCredit) continue;
-
-    // When a message mentions both ("debited from A/c ... credited to Swiggy"),
-    // whichever comes first is the user's own account action.
-    let kind: 'debit' | 'credit' = isDebit ? 'debit' : 'credit';
-    if (isDebit && isCredit) {
-      const dIdx = body.search(DEBIT_RE);
-      const cIdx = body.search(CREDIT_RE);
-      kind = cIdx >= 0 && cIdx < dIdx ? 'credit' : 'debit';
-    }
-
-    let amount = NaN;
-    let currency = '₹';
-    for (const p of AMOUNT_PATTERNS) {
-      const hit = body.match(p.re);
-      if (hit?.[1]) {
-        amount = Number(hit[1].replace(/,/g, ''));
-        currency = p.defaultCurrency;
-        break;
-      }
-    }
-    if (!Number.isFinite(amount) || amount <= 0) continue;
-
-    const merchant = extractMerchant(body, m.address);
-    const category =
-      kind === 'debit' ? classifyMerchant(merchant, body) : 'Transfers';
-
-    txns.push({
-      id: m.id || `tx_${m.timestamp}_${txns.length}`,
-      kind,
-      amount,
-      currency,
-      merchant,
-      category,
-      timestamp: m.timestamp,
-    });
-  }
-  return txns.sort((a, b) => b.timestamp - a.timestamp);
-}
+const thingFor = (note: string): ExpenseCategory | null => THINGS.find(([re]) => re.test(note))?.[1] ?? null;
 
 export function summarizeExpenses(
   messages: SmsMessageInfo[],
@@ -359,12 +233,16 @@ export function summarizeExpenses(
   excluded: ReadonlySet<string> = new Set(),
   /** Expenses the user added by hand ("add 30rs for tea"). */
   manual: ParsedTransaction[] = [],
+  /** What the user said about each payment. */
+  said?: Choices,
 ): ExpenseSummary {
   const { sinceMs, untilMs, label } = periodCutoffMs(period, now);
   const inside = (t: number) => t >= sinceMs && (untilMs === undefined || t < untilMs);
   const filtered = messages.filter(m => (m.timestamp ? inside(m.timestamp) : untilMs === undefined));
+  const sorted = sortPayments(filtered, said, excluded);
   const all = [
-    ...parseExpenseTransactions(filtered),
+    // The message itself stays out: a summary can go to a model.
+    ...sorted.counted.map(({ sms: _, ...t }) => t),
     ...manual.filter(t => inside(t.timestamp)),
   ].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
   const hidden = all.filter(t => excluded.has(t.id));
@@ -399,6 +277,7 @@ export function summarizeExpenses(
     byCategory,
     recent: txns.slice(0, 6),
     hidden,
+    toCheck: sorted.toCheck.length,
   };
 }
 
@@ -445,10 +324,11 @@ export function parseAddExpense(prompt: string): AddExpenseRequest | null {
     const amount = Number(m[1]);
     if (!Number.isFinite(amount) || amount <= 0) return null;
     const note = (m[2] ?? m[3] ?? '').replace(/\b(?:expense|spend|spent)\b/gi, '').trim();
-    const category = note ? classifyMerchant(note, note) : 'Other';
+    const thing = thingFor(note);
+    const category = thing ?? categoryNamed(note) ?? guessCategory(note, false) ?? 'Other';
     // "Add 2 more chairs" has a number too: it takes a money word, or a thing people buy.
     const money = /₹|\b(?:rs|inr|rupees?|bucks|expense|spend|spent|paid|gave)\b|\d\s*(?:rs|\/-)|\d\s+(?:for|on|at|towards)\s/i.test(p);
-    if (!money && category === 'Other') return null;
+    if (!money && !thing) return null;
     return {
       amount,
       note: note ? note[0].toUpperCase() + note.slice(1) : 'Cash',

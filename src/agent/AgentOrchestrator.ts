@@ -1987,9 +1987,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     const summary = res.result as ExpenseSummary;
+    const n = summary.toCheck;
+    const waiting = n ? ` ${n} more ${n === 1 ? 'payment waits' : 'payments wait'} for your yes or no in **Money**.` : '';
     if (summary.debitCount === 0 && summary.creditCount === 0) {
       callbacks.onTextDelta(
-        `No spending found for **${summary.periodLabel.toLowerCase()}**. I count bank and UPI messages that came after Dex was installed, and anything you add, like “add 50 for tea”.`,
+        n
+          ? `Nothing counted for **${summary.periodLabel.toLowerCase()}** yet.${waiting.replace(' more', '')}`
+          : `No spending found for **${summary.periodLabel.toLowerCase()}**. I count bank and UPI messages that came after Dex was installed, and anything you add, like “add 50 for tea”.`,
       );
       return;
     }
@@ -1997,7 +2001,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (category) {
       const part = summary.byCategory.find(c => c.category === category);
       callbacks.onTextDelta(
-        `**${summary.periodLabel}:** ${part ? `**${formatMoney(part.amount, summary.currency)}**` : 'nothing'} on ${category}, out of ${formatMoney(summary.totalSpent, summary.currency)} spent in all.`,
+        `**${summary.periodLabel}:** ${part ? `**${formatMoney(part.amount, summary.currency)}**` : 'nothing'} on ${category}, out of ${formatMoney(summary.totalSpent, summary.currency)} spent in all.${waiting}`,
       );
       const card = nextAgentId('surf_exp');
       callbacks.onA2UIMessages(buildExpenseSummarySurface(card, summary), card);
@@ -2012,7 +2016,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         ? ` Credited: **${formatMoney(summary.totalCredited, summary.currency)}**.`
         : '';
     callbacks.onTextDelta(
-      `**${summary.periodLabel}:** spent **${formatMoney(summary.totalSpent, summary.currency)}** across ${summary.debitCount} ${summary.debitCount === 1 ? 'transaction' : 'transactions'}.${topNote}${creditNote}`,
+      `**${summary.periodLabel}:** spent **${formatMoney(summary.totalSpent, summary.currency)}** across ${summary.debitCount} ${summary.debitCount === 1 ? 'transaction' : 'transactions'}.${topNote}${creditNote}${waiting}`,
     );
     const sid = nextAgentId('surf_exp');
     callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);
@@ -4882,8 +4886,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       const total = removed.reduce((acc, t) => acc + t.amount, 0);
       callbacks.onTextDelta(
         removed.length
-          ? `✓ Cleared ${removed.length} expense${removed.length === 1 ? '' : 's'} you added${when} (${formatMoney(total, '₹')}). Expenses from bank messages stay; tap **Not mine** on any of them in the summary to leave it out.`
-          : `There are no expenses you added${when} to clear. Expenses from bank messages can't be deleted, but you can tap **Not mine** on any of them in the summary to leave it out.`,
+          ? `✓ Cleared ${removed.length} expense${removed.length === 1 ? '' : 's'} you added${when} (${formatMoney(total, '₹')}). Expenses from bank messages stay; tap **Leave out** on any of them in the summary to leave it out.`
+          : `There are no expenses you added${when} to clear. Expenses from bank messages can't be deleted, but you can tap **Leave out** on any of them in the summary to leave it out.`,
       );
       return;
     }
@@ -5204,7 +5208,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           return;
         }
 
-        // Spend Summary: "Not mine" / "Show again" — recount and update the card.
+        // Spend Summary: "Leave out" / "Show again" — recount and update the card.
         case 'expense_exclude':
         case 'expense_restore': {
           const period = String(context.period ?? 'month') as ExpensePeriod;

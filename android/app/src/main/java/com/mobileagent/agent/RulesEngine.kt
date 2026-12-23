@@ -186,9 +186,10 @@ object RulesEngine {
     /** Chats a note was sent about: key → when they had written. */
     private fun told(ctx: Context): JSONObject = try { JSONObject(prefs(ctx).getString("told", "{}")!!) } catch (_: Exception) { JSONObject() }
 
-    fun onPayment(ctx: Context, text: String) {
-        val amount = Payments.wentOut(text) ?: return
-        on(ctx, "payment").filter { amount > it.getJSONObject("when").optDouble("over", 0.0) }.forEach { run(ctx, it, text, amount = amount) }
+    fun onPayment(ctx: Context, from: String, text: String) {
+        val rules = on(ctx, "payment").ifEmpty { return }
+        val amount = BankSms.get(ctx).wentOut(text, from) ?: return
+        rules.filter { amount > it.getJSONObject("when").optDouble("over", 0.0) }.forEach { run(ctx, it, text, amount = amount) }
     }
 
     /** The clock's alarm was ringing and has been stopped. */
@@ -428,19 +429,6 @@ object RulesEngine {
 
     fun post(ctx: Context, code: Int, title: String, text: String, page: String) =
         show(ctx, code, builder(ctx).setContentTitle(title).setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(page(ctx, code, page)))
-}
-
-/** Money that left the account, read from a bank's message. */
-object Payments {
-    private val PAID = Regex("\\b(?:debited|spent|paid|sent|withdrawn|purchase|txn|transferred)\\b", RegexOption.IGNORE_CASE)
-    private val NOT_PAID = Regex("\\b(?:credited to your|credited to a/?c|received|refund\\w*|otp|will be|requested|is due|failed|declined|reversed|offer|loan|not been debited)\\b", RegexOption.IGNORE_CASE)
-    private val AMOUNT = Regex("(?:₹|\\brs\\.?|\\binr)\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
-
-    /** The amount, or null for anything that is not a payment made. */
-    fun wentOut(text: String): Double? {
-        if (!PAID.containsMatchIn(text) || NOT_PAID.containsMatchIn(text)) return null
-        return AMOUNT.find(text)?.groupValues?.get(1)?.replace(",", "")?.toDoubleOrNull()
-    }
 }
 
 class RuleReceiver : BroadcastReceiver() {

@@ -2,7 +2,7 @@ import type { CapturedNotificationInfo, SmsMessageInfo } from '../src/native/Dev
 import { dueLabel, findBills } from '../src/day/bills';
 import { midnight, rupees, shopName, spendDays, spendTypes, totalOf } from '../src/day/spending';
 import { howLong, waitingPeople } from '../src/day/waiting';
-import { parseExpenseTransactions } from '../src/agent/OtpAndExpenses';
+import { NO_CHOICES, sortPayments } from '../src/day/payments';
 
 const NOW = new Date(2026, 11, 22, 9, 0).getTime();
 const MIN = 60000;
@@ -62,20 +62,20 @@ describe('who is waiting', () => {
 
 describe('spending per day', () => {
   const day = (d: number, h = 12) => midnight(NOW, -d) + h * 3600000;
-  const list = parseExpenseTransactions([
-    sms('VM-HDFCBK', 'Rs.340 debited from a/c XX12 to Swiggy on 21-12-26', { timestamp: day(1) }),
-    sms('VM-HDFCBK', 'Rs.300.00 spent at Metro on 21-12-26', { timestamp: day(1, 18) }),
-    sms('VM-HDFCBK', 'Rs.2,540 debited from a/c XX12 to Amazon', { timestamp: day(3) }),
+  const { counted: list } = sortPayments([
+    sms('VM-HDFCBK', 'Rs.340 debited from a/c XX1212 to Swiggy on 21-12-26', { timestamp: day(1) }),
+    sms('VM-HDFCBK', 'Rs.300.00 spent on card XX4545 at Metro on 21-12-26', { timestamp: day(1, 18) }),
+    sms('VM-HDFCBK', 'Rs.2,540 debited from a/c XX1212 to Amazon', { timestamp: day(3) }),
     sms('VM-HDFCBK', 'Rs.50,000 credited to your a/c', { timestamp: day(2) }),
     sms('VM-HDFCBK', 'Rs.99 debited to Netflix', { timestamp: day(9) }),
-  ]);
+  ], { ...NO_CHOICES, shops: { amazon: 'Shopping' } });
   test('seven days, today last; money in and older days left out', () => {
     const days = spendDays(list, new Set(), 7, NOW);
     expect(days.map(d => d.total)).toEqual([0, 0, 0, 2540, 0, 640, 0]);
     expect(totalOf(days)).toBe(3180);
     expect(spendTypes(days)[0]).toEqual({ name: 'Shopping', total: 2540 });
   });
-  test('"Not mine" is kept aside', () => {
+  test('a payment left out is kept aside', () => {
     const days = spendDays(list, new Set([list.find(t => t.amount === 340)!.id]), 7, NOW);
     expect(days[5].total).toBe(300);
     expect(days[5].left).toHaveLength(1);
@@ -119,6 +119,9 @@ describe('shop names from bank messages', () => {
     ["McDonald's", "McDonald's"],
     ['Third Wave', 'Third Wave'],
     ['zomato order', 'Zomato Order'],
+    ['swiggy@ybl', 'Swiggy'],
+    ['priya.sharma@okaxis', 'Priya Sharma'],
+    ['9800000002@ybl', '9800000002@ybl'],
     ['', 'Payment'],
   ])('%s is shown as %s', (from, to) => {
     expect(shopName(from)).toBe(to);

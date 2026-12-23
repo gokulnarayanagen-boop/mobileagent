@@ -1,6 +1,8 @@
-import type { ExpenseCategory, ParsedTransaction } from './OtpAndExpenses';
+import type { ExpenseCategory } from '../day/shops';
+import type { ParsedTransaction } from './OtpAndExpenses';
+
 /**
- * Transactions the user marked "Not mine" (a transfer to themselves, a
+ * Transactions the user left out (a transfer to themselves, a
  * family member's card, a refund…). Kept on the phone, by SMS id, so they
  * stay out of every later summary until shown again.
  */
@@ -41,6 +43,11 @@ export const ExpenseExclusions = {
     (await ExpenseExclusions.load()).add(id);
     await save();
   },
+  async excludeAll(ids: string[]): Promise<void> {
+    const set = await ExpenseExclusions.load();
+    ids.forEach(id => set.add(id));
+    await save();
+  },
   async include(id: string): Promise<void> {
     (await ExpenseExclusions.load()).delete(id);
     await save();
@@ -59,6 +66,10 @@ export const ExpenseExclusions = {
 // ---------------------------------------------------------------------------
 // Expenses added by hand ("add 30rs for tea"): cash and anything without an SMS.
 
+/** What the kinds were called before December 2026. */
+const OLD_NAMES: Record<string, ExpenseCategory> = {
+  'Food & Dining': 'Food', 'Transport & Fuel': 'Transport', 'Shopping & Groceries': 'Shopping', 'Bills & Utilities': 'Bills', Transfers: 'Friends & Family',
+};
 
 const MANUAL_KEY = 'mobileagent.expenses.manual.v1';
 let manualCache: ParsedTransaction[] | null = null;
@@ -69,7 +80,7 @@ export const ManualExpenses = {
     if (manualCache) return manualCache;
     try {
       const raw = await storage()?.getItem(MANUAL_KEY);
-      manualCache = raw ? (JSON.parse(raw) as ParsedTransaction[]) : [];
+      manualCache = raw ? (JSON.parse(raw) as ParsedTransaction[]).map(t => ({ ...t, category: OLD_NAMES[t.category] ?? t.category })) : [];
     } catch {
       manualCache = [];
     }
@@ -91,6 +102,10 @@ export const ManualExpenses = {
     manualCache = [tx, ...list].filter(t => now - t.timestamp < 400 * 86400000).slice(0, 2000);
     await storage()?.setItem(MANUAL_KEY, JSON.stringify(manualCache)).catch(() => undefined);
     return tx;
+  },
+  async setCategory(id: string, category: ExpenseCategory): Promise<void> {
+    manualCache = (await ManualExpenses.list()).map(t => (t.id === id ? { ...t, category } : t));
+    await storage()?.setItem(MANUAL_KEY, JSON.stringify(manualCache)).catch(() => undefined);
   },
   /** Removes the hand-added expenses from sinceMs on (all of them by default). */
   async clear(sinceMs = 0, untilMs = Infinity): Promise<ParsedTransaction[]> {

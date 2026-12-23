@@ -907,7 +907,7 @@ export function buildExpenseSummarySurface(
         title: `${shopName(tx.merchant)} · ${sign}${formatMoney(tx.amount, tx.currency)}`,
         subtitle: tx.category,
         // Not the user's spending (own transfer, family card, refund…).
-        actionLabel: 'Not mine',
+        actionLabel: 'Leave out',
         action: {
           name: 'expense_exclude',
           payload: {
@@ -938,7 +938,7 @@ export function buildExpenseSummarySurface(
         component: 'Text',
         variant: 'caption',
         tone: 'secondary',
-        text: `${hidden.length} marked not mine${hiddenTotal > 0 ? ` (${formatMoney(hiddenTotal, summary.currency)})` : ''}`,
+        text: `${hidden.length} left out${hiddenTotal > 0 ? ` (${formatMoney(hiddenTotal, summary.currency)})` : ''}`,
       },
       {
         id: 'hidden_btn',
