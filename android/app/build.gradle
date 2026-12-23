@@ -113,6 +113,8 @@ dependencies {
 
     // Reads text in photos and PDFs on the phone (bundled model, works offline).
     implementation("com.google.mlkit:text-recognition:16.0.1")
+    // Translation on the phone; each language is downloaded only when asked for
+    implementation("com.google.mlkit:translate:17.0.3")
     // Reminders by place: the phone itself notices leaving or reaching one.
     implementation("com.google.android.gms:play-services-location:21.3.0")
     // Turns camera photos upright.

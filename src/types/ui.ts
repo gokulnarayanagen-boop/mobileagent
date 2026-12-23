@@ -38,6 +38,8 @@ export interface UserPreferences {
   started?: boolean;
   /** Phone and tablet working together over the local network. */
   mesh?: MeshSettings;
+  /** The Indian language the user picked ("te"); messages in others work too. */
+  language?: string;
 }
 
 export interface BriefSettings {
@@ -151,6 +153,10 @@ export interface ChatMessage {
   cloudModel?: string;
   /** The user edited this message after sending it. */
   edited?: boolean;
+  /** What it was in English, when it was said in another language. */
+  english?: string;
+  /** Its language isn't on the phone yet: offered under the reply. */
+  needsLanguage?: string;
 }
 
 export interface MemoryNote {

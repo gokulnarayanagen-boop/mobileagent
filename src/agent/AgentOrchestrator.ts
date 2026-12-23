@@ -193,6 +193,8 @@ import { answerPlace } from '../day/placeChat';
 import { parsePlace, PlacesStore, placeWhen } from '../day/places';
 import { parseLoan } from '../day/loans';
 import { answerLoan } from '../day/loanChat';
+import { inLanguage } from '../language/inLanguage';
+import type { LangId } from '../language/script';
 import type { RouteKit } from './routeKit';
 import { PaymentChoices } from '../day/payments';
 import { wasGuessed } from '../voice/HeardRight';
@@ -262,6 +264,10 @@ export interface AgentTurnCallbacks {
   onSources?: (sources: SourceLink[]) => void;
   /** A cloud model wrote this reply, e.g. "Claude Opus 5.5". */
   onCloudModel?: (label: string) => void;
+  /** The message and the reply in English, when they were said in another language. */
+  onEnglish?: (asked: string, reply: string) => void;
+  /** The language it was written in isn't on this phone yet. */
+  onNeedsLanguage?: (lang: LangId) => void;
   onComplete: () => void;
 }
 
@@ -4888,7 +4894,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
   }
 
-  async function runAgentTurn(
+  async function runEnglishTurn(
     asked: string,
     history: ChatMessage[],
     turn: AgentContext,
@@ -4957,6 +4963,20 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onComplete();
     }
   }
+
+  /** Contacts and apps, to know them by sound in another language. */
+  let known: { at: number; people: Promise<string[]>; apps: Promise<string[]> } | null = null;
+  const phoneNames = () => {
+    if (!known || Date.now() - known.at > 5 * 60000) {
+      const list = <T>(get: Promise<T[]>, name: (t: T) => string) => get.then(all => (Array.isArray(all) ? all.map(name) : [])).catch(() => []);
+      known = { at: Date.now(), people: list(device.searchContacts('', 5000), c => c.name), apps: list(device.listInstalledApps(), a => a.label) };
+    }
+    return known;
+  };
+
+  /** A message in any language: in Telugu it is answered in Telugu. */
+  const runAgentTurn = (asked: string, history: ChatMessage[], ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks): Promise<void> =>
+    inLanguage(runEnglishTurn, { people: () => phoneNames().people, apps: () => phoneNames().apps }, asked, history, ctx, token, callbacks);
 
   /** One request, from the quickest way to answer it to the slowest. */
   async function answerOne(

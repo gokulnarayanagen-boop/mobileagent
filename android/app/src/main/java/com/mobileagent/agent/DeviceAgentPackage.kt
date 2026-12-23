@@ -17,6 +17,7 @@ class DeviceAgentPackage : ReactPackage {
             FilesModule(reactContext),
             PhoneFilesModule(reactContext),
             PlacesModule(reactContext),
+            LanguageModule(reactContext),
             ContactPickerModule(reactContext),
             NeedleModule(reactContext),
             DexMeshModule(reactContext),

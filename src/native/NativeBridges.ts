@@ -131,9 +131,13 @@ export const VoiceIO = {
 
   speak(
     text: string,
-    opts: { rate?: number; pitch?: number; voiceName?: string; utteranceId?: string; queue?: boolean },
+    opts: { rate?: number; pitch?: number; voiceName?: string; utteranceId?: string; queue?: boolean; language?: string },
   ): Promise<boolean> {
     return VoiceIONative ? VoiceIONative.speak(text, opts) : Promise.resolve(false);
+  },
+  /** Android's own page to add a voice for a language. */
+  addVoices(): Promise<boolean> {
+    return VoiceIONative?.addVoices ? VoiceIONative.addVoices() : Promise.resolve(false);
   },
   stopSpeaking(): Promise<boolean> {
     return VoiceIONative ? VoiceIONative.stopSpeaking() : Promise.resolve(true);

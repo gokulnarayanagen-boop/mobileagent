@@ -15,6 +15,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { langOf } from '../language/script';
 import {
   ArrowUp,
   Bell,
@@ -256,6 +257,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
       };
 
       let latestText = '';
+      let english: { asked: string; reply: string } | null = null as { asked: string; reply: string } | null;
       try {
         await runAgentTurn(prompt, priorHistory, ctx, token, {
           onToolTraceUpsert: () => {},
@@ -272,6 +274,14 @@ const AssistPanel: React.FC<AssistRootProps> = ({
             if (token.cancelled || !aliveRef.current) return;
             setFollowUps(chips.slice(0, 4));
           },
+          onEnglish: (askedIn, replied) => {
+            english = { asked: askedIn, reply: replied };
+          },
+          onNeedsLanguage: lang => {
+            if (token.cancelled || !aliveRef.current || latestText) return;
+            latestText = `Dex can answer in ${langOf(lang)?.name ?? 'your language'} after one download. Open Dex, then You › Language.`;
+            setAnswer(latestText);
+          },
           onComplete: () => {
             if (token.cancelled || !aliveRef.current) return;
             setPhase('done');
@@ -285,6 +295,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
           role: 'user',
           text: prompt,
           timestamp: now,
+          ...(english?.asked ? { english: english.asked } : {}),
           ...(attachments ? { attachments } : {}),
         };
         const assistantMsg: ChatMessage = {
@@ -292,6 +303,7 @@ const AssistPanel: React.FC<AssistRootProps> = ({
           role: 'assistant',
           text: latestText,
           timestamp: now + 1,
+          ...(english?.reply ? { english: english.reply } : {}),
         };
         historyRef.current = [...priorHistory, userMsg, assistantMsg];
       } catch (err) {

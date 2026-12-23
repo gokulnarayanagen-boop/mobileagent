@@ -1170,6 +1170,8 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
         val pitch = if (options?.hasKey("pitch") == true) options.getDouble("pitch").toFloat() else 1f
         val voiceName = if (options?.hasKey("voiceName") == true) options.getString("voiceName") else null
         val queue = options?.hasKey("queue") == true && options.getBoolean("queue")
+        // The language of the words, when it isn't English: "te-IN".
+        val language = if (options?.hasKey("language") == true) options.getString("language") else null
         val utteranceId = if (options?.hasKey("utteranceId") == true) {
             options.getString("utteranceId") ?: "mobileagent_tts"
         } else {
@@ -1191,7 +1193,20 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
                     onFail = emitFail,
                 ) { engine ->
                     var voiceSet = false
-                    if (!voiceName.isNullOrBlank()) {
+                    if (!language.isNullOrBlank()) {
+                        val wanted = Locale.forLanguageTag(language)
+                        val best = engine.voices.orEmpty()
+                            .filter { it.locale.language == wanted.language && !it.isNetworkConnectionRequired && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+                            .maxWithOrNull(compareBy<Voice>({ it.name == voiceName }, { it.locale == wanted }, { it.quality }))
+                        if (best == null) {
+                            // No voice for it on the phone: silence is better than an English voice spelling it out.
+                            emitFail()
+                            return@withTts
+                        }
+                        engine.voice = best
+                        voiceSet = true
+                    }
+                    if (!voiceSet && !voiceName.isNullOrBlank()) {
                         val match = engine.voices?.firstOrNull { it.name == voiceName }
                         if (match != null) {
                             engine.voice = match
@@ -1277,6 +1292,20 @@ class VoiceIOModule(reactContext: ReactApplicationContext) :
             if (best != null) engine.voice = best
         } catch (_: Exception) {
         }
+    }
+
+    /** Android's page to add voices; its text-to-speech settings when there is none. */
+    @ReactMethod
+    fun addVoices(promise: Promise) {
+        for (action in listOf(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA, "com.android.settings.TTS_SETTINGS")) {
+            try {
+                reactApplicationContext.startActivity(android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                promise.resolve(true)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        promise.resolve(false)
     }
 
     @ReactMethod

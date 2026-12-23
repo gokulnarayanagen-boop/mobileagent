@@ -8,6 +8,7 @@ import { useExpiries } from '../../day/expiries';
 import { cap, inWords } from '../../day/headline';
 import { RuleStore, useRules } from '../../day/rules';
 import { midnight } from '../../day/spending';
+import { langOf } from '../../language/script';
 import { DayNative, type GuardState } from '../../native/DayNative';
 import type { BriefSettings } from '../../types/ui';
 import { day as look } from './look';
@@ -31,6 +32,8 @@ export interface YouInfo {
   access: string;
   devices: string;
   brief?: BriefSettings;
+  /** "te"; none is English. */
+  language?: string;
 }
 
 interface YouProps {
@@ -107,6 +110,7 @@ export const YouScreen: React.FC<YouProps> = ({ data, top, bottom, info, onBrief
           <SectionName>Dex</SectionName>
           <Row title="AI model" value={info.model} onPress={() => onSheet('models')} />
           <Row title="Voice" value={info.voice} onPress={() => onSheet('voice')} />
+          <Row title="Language" value={langOf(info.language)?.name ?? 'English'} onPress={() => onPage('language')} />
           <Row title="What Dex remembers" value={data.since ? `Since ${dateName(midnight(data.since), false)}` : ''} onPress={() => onPage('keep')} />
           <Row title="Expiry dates" value={expiries.length ? `${cap(inWords(expiries.length))} saved` : 'Licence, insurance'} onPress={() => onPage('expiries')} />
           <Row title="When something happens" value={live ? `${cap(inWords(live))} ${live === 1 ? 'thing' : 'things'}` : 'Nothing yet'} onPress={() => onPage('rules')} />

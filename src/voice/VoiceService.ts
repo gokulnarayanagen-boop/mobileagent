@@ -15,6 +15,7 @@ import {
 } from '../native/NativeBridges';
 import type { VoiceEngineId, VoiceSettings } from '../types/ui';
 import { markdownToSpeech, splitThinking } from '../ui/markdown/parse';
+import { langIn, langOf, LANGS } from '../language/script';
 import { hearRight, listenHint, type KnownNames } from './HeardRight';
 
 export interface WhisperModelInfo {
@@ -74,6 +75,7 @@ export const VOICE_LANGUAGES: Array<{ tag: string; label: string }> = [
   { tag: 'mr-IN', label: 'Marathi' },
   { tag: 'bn-IN', label: 'Bengali' },
   { tag: 'gu-IN', label: 'Gujarati' },
+  { tag: 'ur-IN', label: 'Urdu' },
   { tag: 'es-ES', label: 'Spanish' },
   { tag: 'fr-FR', label: 'French' },
   { tag: 'de-DE', label: 'German' },
@@ -495,7 +497,17 @@ export async function startListening(
     }
   }
 
-  innerSession = whisperState?.downloaded
+  // Whisper Base is weak in Indian languages. The phone's own listener is
+  // better there, when it has the language and so stays offline.
+  const indian = LANGS.some(l => l.tag === settings.language);
+  const phoneKnows = indian && whisperState?.downloaded
+    ? (await VoiceIO.speechLanguageState(settings.language).catch(() => null))?.state === 'ready'
+    : false;
+  if (isSuperseded()) {
+    return { finish: () => {}, cancel: () => {} };
+  }
+
+  innerSession = whisperState?.downloaded && !phoneKnows
     ? startWhisperSession(whisperState.path, settings, cb, () => {
         if (activeListenCancel === cancelOuter) activeListenCancel = null;
       }, opts)
@@ -1143,7 +1155,7 @@ export function extractReadySentences(
       if (seg.length >= (isDoubleBreak ? 18 : Math.max(minLen, 20))) {
         boundaryEnd = i + 1;
       }
-    } else if (ch === '.' || ch === '!' || ch === '?') {
+    } else if (ch === '.' || ch === '!' || ch === '?' || ch === '।') {
       const next = fullText[i + 1] ?? '';
       const atEnd = i + 1 === fullText.length;
       // While still streaming, wait for trailing whitespace so decimals, ellipses,
@@ -1204,6 +1216,9 @@ export function extractReadySentences(
 
   return { sentences, nextConsumedLen: start };
 }
+
+/** A reply in Telugu needs a Telugu voice, whatever the usual one is. */
+const tagFor = (text: string): string | undefined => langOf(langIn(text))?.tag;
 
 export interface SpeakCallbacks {
   onStart?: () => void;
@@ -1293,6 +1308,7 @@ export function createStreamingSpeaker(
       voiceName: settings.voiceName,
       utteranceId,
       queue,
+      language: tagFor(clean),
     })
       .then(ok => {
         if (done) return;
@@ -1401,6 +1417,7 @@ export function speak(
     rate: settings.speechRate,
     voiceName: settings.voiceName,
     utteranceId,
+    language: tagFor(spoken),
   })
     .then(ok => {
       if (!ok) finish(false);

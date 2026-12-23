@@ -55,6 +55,7 @@ import { readableReply } from '../chatPreview';
 import { MarkdownText } from '../components/MarkdownText';
 import { ModelLoadingCard } from '../components/ModelLoadingCard';
 import { PhotoViewer } from '../components/PhotoViewer';
+import { LanguageCard } from '../components/LanguageCard';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
 import { markdownToPlain, splitThinking } from '../markdown/parse';
@@ -227,6 +228,9 @@ function deriveChatTitle(prompt: string): string {
   return cleaned.length > 34 ? `${cleaned.slice(0, 34)}…` : cleaned;
 }
 
+/** For looking at what it is about: rules read English. */
+const inEnglish = (m: ChatMessage): ChatMessage => (m.english ? { ...m, text: m.english } : m);
+
 export const AgentScreen: React.FC<AgentScreenProps> = ({
   session,
   preferences,
@@ -286,6 +290,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   const [plusOpen, setPlusOpen] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  /** The reply shown in English too. */
+  const [englishOf, setEnglishOf] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [openThinkingId, setOpenThinkingId] = useState<string | null>(null);
   const keyboardVisible = useKeyboardUp();
@@ -699,6 +705,20 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
               messages: prev.messages.map(m =>
                 m.id === assistantId ? { ...m, sources } : m,
               ),
+            }));
+          },
+          onEnglish: (askedIn, replied) => {
+            onUpdateSession(targetSessionId, prev => ({
+              ...prev,
+              messages: prev.messages.map(m =>
+                m.id === userMsg.id && askedIn ? { ...m, english: askedIn } : m.id === assistantId && replied ? { ...m, english: replied } : m,
+              ),
+            }));
+          },
+          onNeedsLanguage: lang => {
+            onUpdateSession(targetSessionId, prev => ({
+              ...prev,
+              messages: prev.messages.map(m => (m.id === assistantId ? { ...m, needsLanguage: lang } : m)),
             }));
           },
           onCloudModel: label => {
@@ -1536,7 +1556,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 Array.isArray(msg.followUps) &&
                 msg.followUps.length > 0;
               const asked = session.messages[idx - 1];
-              const google = msg.isStreaming || !msg.text ? null : googleWords(asked?.role === 'user' ? asked : undefined, msg, isPersonalTool);
+              const google = msg.isStreaming || !msg.text ? null : googleWords(asked?.role === 'user' ? inEnglish(asked) : undefined, inEnglish(msg), isPersonalTool);
               return (
                 <View key={msg.id} style={styles.assistantTurn}>
                   {msg.cloudModel ? (
@@ -1645,6 +1665,16 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                     <SourcesRow sources={msg.sources} />
                   ) : null}
 
+                  {!msg.isStreaming && msg.needsLanguage ? (
+                    <LanguageCard lang={msg.needsLanguage} again={!msg.text} onReady={() => handleRetryMessage(idx)} />
+                  ) : null}
+
+                  {msg.english && englishOf === msg.id ? (
+                    <View style={styles.englishBox}>
+                      <Text selectable style={styles.englishText}>{markdownToPlain(msg.english)}</Text>
+                    </View>
+                  ) : null}
+
                   {!msg.isStreaming && msg.text ? (
                     <View style={styles.msgActionsRow}>
                       <TouchableOpacity accessibilityRole="button" accessibilityLabel={isCopied ? 'Copied' : 'Copy reply'} activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleCopyMessage(msg.id, markdownToPlain(msg.text))}>
@@ -1656,6 +1686,17 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                       <TouchableOpacity accessibilityRole="button" accessibilityLabel="Try again" activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleRetryMessage(idx)}>
                         <RotateCcw size={19} color={colors.textMuted} />
                       </TouchableOpacity>
+                      {msg.english && msg.english !== msg.text ? (
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          accessibilityState={{ expanded: englishOf === msg.id }}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 5, bottom: 5 }}
+                          style={styles.googleBtn}
+                          onPress={() => setEnglishOf(curr => (curr === msg.id ? null : msg.id))}>
+                          <Text style={styles.googleText}>{englishOf === msg.id ? 'Hide English' : 'See in English'}</Text>
+                        </TouchableOpacity>
+                      ) : null}
                       {google ? (
                         <TouchableOpacity
                           accessibilityRole="button"
@@ -2201,6 +2242,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
   },
+  englishBox: { padding: 14, borderRadius: 16, backgroundColor: colors.surface },
+  englishText: { fontSize: 15, lineHeight: 22, color: colors.textPrimary },
   googleText: {
     fontSize: 13,
     fontWeight: '600',

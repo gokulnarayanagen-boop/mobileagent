@@ -22,6 +22,8 @@ import { NotMeScreen, ScamScreen } from './ScamScreen';
 import { SpendScreen } from './SpendScreen';
 import { StartScreen } from './StartScreen';
 import { TodayScreen, type DayPage } from './TodayScreen';
+import type { LangId } from '../../language/script';
+import { LanguageScreen } from './LanguageScreen';
 import { YouScreen, type YouInfo, type YouSheet } from './YouScreen';
 import { BottomBar, Covered, type Tab } from './parts';
 
@@ -36,7 +38,7 @@ export interface Place {
 /** Where a page belongs: what is under it when a notification opens it. */
 const HOME: Partial<Record<DayPage, Tab>> = { scam: 'people', nudge: 'people', notme: 'money', spend: 'money', check: 'money', rules: 'plans', expiries: 'plans', places: 'plans' };
 const TABS: string[] = ['today', 'people', 'ask', 'money', 'plans'];
-const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries', 'places'];
+const PAGES: string[] = ['you', 'start', 'brief', 'nudge', 'spend', 'diary', 'pages', 'focus', 'memory', 'keep', 'rules', 'scam', 'notme', 'check', 'expiries', 'places', 'language'];
 
 /** A place named by a notification, the widget or the scroll guard; null when it is not one. */
 export function placeFor(name: string | undefined): Place | null {
@@ -105,12 +107,13 @@ interface ShellProps {
   first: boolean;
   onStarted: () => void;
   onBrief: (next: Partial<BriefSettings>) => void;
+  onLanguage: (id: LangId | undefined) => void;
   onSheet: (s: YouSheet | 'plans') => void;
   /** Holding the button in the middle: talk at once. */
   onTalk: () => void;
 }
 
-export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, first, onStarted, onBrief, onSheet, onTalk }) => {
+export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, first, onStarted, onBrief, onLanguage, onSheet, onTalk }) => {
   const { place, goTab, openPage, closePage } = at;
   const data = useDay();
   const { rules } = useRules();
@@ -145,6 +148,7 @@ export const DayShell: React.FC<ShellProps> = ({ at, top, bottom, voice, info, f
       case 'check': return <CheckScreen {...common} />;
       case 'expiries': return <ExpiriesScreen {...common} />;
       case 'places': return <PlacesScreen {...common} />;
+      case 'language': return <LanguageScreen top={top} bottom={bottom} language={info.language} onLanguage={onLanguage} onClose={closePage} />;
     }
   };
   const tab = () => {

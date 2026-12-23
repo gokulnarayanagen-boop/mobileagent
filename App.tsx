@@ -117,6 +117,7 @@ import { PlansSheet } from './src/ui/screens/PlansSheet';
 import { ShortcutsSheet } from './src/ui/screens/ShortcutsSheet';
 import { VoiceSettingsSheet } from './src/ui/screens/VoiceSettingsSheet';
 import { colors } from './src/ui/theme';
+import { langOf } from './src/language/script';
 import { DEFAULT_VOICE_SETTINGS } from './src/voice/VoiceService';
 
 const VOICE_NAMES: Record<VoiceSettings['engine'], string> = { system: 'Phone', whisper_base: 'Whisper', whisper_small: 'Whisper, larger' };
@@ -1731,6 +1732,7 @@ function AppShell() {
     access: `${permissionsReadyCount} of ${permissions.length} on`,
     devices: linked || preferences.mesh?.pairedPeerUrl ? `${Math.max(1, linked)} linked` : 'None',
     brief: preferences.brief,
+    language: preferences.language,
   };
 
   return (
@@ -1902,6 +1904,11 @@ function AppShell() {
           first={firstMinutes}
           onStarted={() => setPreferences(prev => ({ ...prev, started: true, welcomed: true }))}
           onBrief={handleBriefChange}
+          onLanguage={id => {
+            setPreferences(prev => ({ ...prev, language: id }));
+            // Listening follows, so the microphone expects the same language.
+            setVoiceSettings(prev => ({ ...prev, language: langOf(id)?.tag ?? 'auto' }));
+          }}
           onSheet={handleYouSheet}
           onTalk={() => {
             goTab('ask');
