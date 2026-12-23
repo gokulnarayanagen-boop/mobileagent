@@ -1391,6 +1391,7 @@ describe('AgentOrchestrator', () => {
               timestamp: now - 60_000,
               isInbox: true,
             },
+            { id: 'tx_2', address: 'AX-HDFCBK', contactName: '', body: 'Rs. 900 debited from A/c XX4321 to LOTUS IMPEX', timestamp: now - 90_000, isInbox: true },
           ];
         }),
       });
@@ -1417,6 +1418,7 @@ describe('AgentOrchestrator', () => {
       await orchestrator.runAgentTurn('how much did I spend this week?', [], makeContext(), { cancelled: false }, expSpy.callbacks);
       expect(device.requestRuntimePermissions).toHaveBeenCalledWith(['sms_read']);
       expect(expSpy.deltas[expSpy.deltas.length - 1]).toContain('₹450');
+      expect(expSpy.deltas[expSpy.deltas.length - 1]).toContain('1 more payment waits for your yes or no in **Money**.');
     });
 
     test('"read previous messages from Amma" resolves contact alias "Mummy" and finds old SMS via senderQuery', async () => {
