@@ -1,5 +1,7 @@
 import type { CapturedNotificationInfo, SmsMessageInfo } from '../native/DeviceAgent';
-import { categoryNamed, guessCategory, type ExpenseCategory } from '../day/shops';
+import { categoryNamed, type ExpenseCategory } from '../day/shops';
+import { itemKind } from '../day/items';
+import { kindToSave } from '../day/ownKinds';
 import { sortPayments, type Choices } from '../day/payments';
 import { digits } from './Numbers';
 
@@ -133,6 +135,8 @@ export interface ParsedTransaction {
   merchant: string;
   category: ExpenseCategory;
   timestamp: number;
+  /** Written in by hand, and the user chose its kind. */
+  picked?: true;
   /** The bank's message, for the user's own eyes: never part of a summary. */
   sms?: { from: string; text: string };
 }
@@ -189,7 +193,7 @@ export function parseExpenseIntent(prompt: string): ExpenseQuestion | null {
         ? 'week'
         : 'month';
   const on = p.match(/\b(?:on|for|at)\s+(?!(?:today|yesterday|this|last|the\s+(?:week|month)|my\s+(?:phone|card))\b)([a-z][a-z &]{2,24}?)(?:\s+(?:today|yesterday|this|last|in|so)\b.*)?$/)?.[1];
-  const category = on ? categoryNamed(on) ?? thingFor(on) ?? guessCategory(on, false) : null;
+  const category = on ? categoryNamed(on) ?? itemKind(on)?.kind : null;
   return category ? { period, category } : { period };
 }
 
@@ -212,19 +216,6 @@ export function periodCutoffMs(period: ExpensePeriod, now = new Date()): {
   }
   return { sinceMs: now.getTime() - 30 * 86400_000, label: 'Last 30 days' };
 }
-
-/** Things people write down when they pay cash: "tea", "auto", "milk". Shops have their own list. */
-const THINGS: Array<[RegExp, ExpenseCategory]> = [
-  [/\b(?:swiggy|zomato|dominos|pizza|kfc|mcdonald|starbucks|cafe|coffee|restaurant|bakery|biryani|eatclub|magicpin|dining|tea|chai|snacks?|lunch|dinner|breakfast|juice|food|meals?|tiffin|hotel)\b/i, 'Food'],
-  [/\b(?:uber|ola|rapido|metro|irctc|redbus|petrol|diesel|fuel|shell|hpcl|bpcl|indian\s*oil|fastag|toll|parking|auto|bus|cab|taxi|train|ticket)\b/i, 'Transport'],
-  [/\b(?:indigo|air\s*india|makemytrip|goibibo|flight)\b/i, 'Travel & Stays'],
-  [/\b(?:zepto|blinkit|instamart|bigbasket|dmart|reliance\s+smart|jiomart|supermarket|grocery|groceries|vegetables|veggies|fruits|milk)\b/i, 'Groceries'],
-  [/\b(?:amazon|flipkart|myntra|ajio|meesho|nykaa|decathlon|apple|croma)\b/i, 'Shopping'],
-  [/\b(?:netflix|spotify|youtube|google\s+play|prime|hotstar)\b/i, 'Entertainment'],
-  [/\b(?:insurance|lic)\b/i, 'Insurance'],
-  [/\b(?:airtel|jio|vi|vodafone|bsnl|act\s+fibernet|electricity|bescom|tneb|mahadiscom|water\s+bill|gas|indane|bharatgas|icloud|recharge|broadband)\b/i, 'Bills'],
-];
-const thingFor = (note: string): ExpenseCategory | null => THINGS.find(([re]) => re.test(note))?.[1] ?? null;
 
 export function summarizeExpenses(
   messages: SmsMessageInfo[],
@@ -312,31 +303,46 @@ export function parseAddExpense(prompt: string): AddExpenseRequest | null {
   const yesterday = /\s+yesterday\b/i.test(said);
   const p = said.replace(/\s+yesterday\b/i, '').replace(/^yesterday\s+/i, '');
   if (!p || /^(?:how|what|show|did|do|list)\b/i.test(p)) return null;
-  const patterns = [
+  const patterns: Array<{ re: RegExp; amount: number; notes: number[] }> = [
     // "add 30rs expense", "add ₹30 for tea", "log 120 for lunch", "add expense 50 auto"
-    new RegExp(`^(?:please\\s+)?(?:add|log|record|note|put)\\s+(?:an?\\s+)?(?:expense\\s+(?:of\\s+)?)?${MONEY}(?:\\s+(?:expense|spend|spent))?(?:\\s+(?:for|on|at|towards)\\s+(.+?)|\\s+([a-z][a-z &'-]{1,40}?))?(?:\\s+(?:expense|today|in cash|cash))?$`, 'i'),
+    { re: new RegExp(`^(?:please\\s+)?(?:add|log|record|note|put)\\s+(?:an?\\s+)?(?:expense\\s+(?:of\\s+)?)?${MONEY}(?:\\s+(?:expense|spend|spent))?(?:\\s+(?:for|on|at|towards)\\s+(.+?)|\\s+([a-z][a-z &'-]{1,40}?))?(?:\\s+(?:expense|today|in cash|cash))?$`, 'i'), amount: 1, notes: [2, 3] },
     // "spent 200 on petrol", "I paid 50 rupees for parking"
-    new RegExp(`^(?:i\\s+)?(?:spent|paid|gave)\\s+${MONEY}(?:\\s+(?:on|for|at|to)\\s+(.+?))?(?:\\s+(?:today|in cash|cash))?$`, 'i'),
+    { re: new RegExp(`^(?:i\\s+)?(?:spent|paid|gave)\\s+${MONEY}(?:\\s+(?:on|for|at|to)\\s+(.+?))?(?:\\s+(?:today|in cash|cash))?$`, 'i'), amount: 1, notes: [2] },
+    // "add noodles 50", "log auto for 60"
+    { re: new RegExp(`^(?:please\\s+)?(?:add|log|record|note|put)\\s+(?:expense\\s+(?:for\\s+)?)?([a-z][a-z &'-]{1,40}?)\\s*(?:\\s(?:for|of)|[-=:])?\\s*${MONEY}(?:\\s+(?:expense|today|in cash|cash))?$`, 'i'), amount: 2, notes: [1] },
+    // "bought noodles for 50", "took an auto for 60 rupees"
+    { re: new RegExp(`^(?:i\\s+)?(?:just\\s+)?(?:bought|got|ordered|took|had|ate)\\s+(?:an?\\s+|some\\s+)?([a-z][a-z &'-]{1,40}?)\\s+(?:for|worth)\\s+${MONEY}(?:\\s+(?:today|in cash|cash))?$`, 'i'), amount: 2, notes: [1] },
   ];
-  for (const re of patterns) {
+  for (const { re, amount: at, notes } of patterns) {
     const m = p.match(re);
     if (!m) continue;
-    const amount = Number(m[1]);
+    const amount = Number(m[at]);
     if (!Number.isFinite(amount) || amount <= 0) return null;
-    const note = (m[2] ?? m[3] ?? '').replace(/\b(?:expense|spend|spent)\b/gi, '').trim();
-    const thing = thingFor(note);
-    const category = thing ?? categoryNamed(note) ?? guessCategory(note, false) ?? 'Other';
-    // "Add 2 more chairs" has a number too: it takes a money word, or a thing people buy.
+    const note = (notes.map(i => m[i]).find(Boolean) ?? '').replace(/\b(?:expense|spend|spent)\b/gi, '').trim();
+    // "Add 2 more chairs" has a number too: it takes a money word, or a thing people pay for every day.
     const money = /₹|\b(?:rs|inr|rupees?|bucks|expense|spend|spent|paid|gave)\b|\d\s*(?:rs|\/-)|\d\s+(?:for|on|at|towards)\s/i.test(p);
-    if (!money && !thing) return null;
+    if (!money && !soundsPaid(note, amount)) return null;
+    const saved = kindToSave(note, /\bgave\b|\bto\s/i.test(p));
     return {
       amount,
       note: note ? note[0].toUpperCase() + note.slice(1) : 'Cash',
-      category,
+      category: saved === 'Other' ? categoryNamed(note) ?? 'Other' : saved,
       ...(yesterday ? { yesterday: true } : null),
     };
   }
   return null;
+}
+
+/** "Add 50 noodles" is money; "add 12 eggs" and "add 20 snacks to my list" are not. */
+function soundsPaid(note: string, amount: number): boolean {
+  if (/\b(?:list|cart|basket|reminders?|to-?dos?|tasks?|calendar|notes?|people|guests?|more)\b/i.test(note)) return false;
+  // "Add lunch 12" may well be the time.
+  if (amount <= 12 && /\b(?:breakfast|brunch|lunch|dinner|movie|party|match|show|train|bus|flight)\b/i.test(note)) return false;
+  const hit = itemKind(note);
+  if (!hit?.sure || !/^(?:Food|Groceries|Transport|Bills|Entertainment)$/.test(hit.kind)) return false;
+  // Several of a thing: a round amount, not a number of them.
+  const many = /s$/i.test(note) && !/(?:ss|us|is)$/i.test(note) && !/^(?:snacks|groceries|vegetables|veggies|fruits|meals)$/i.test(note);
+  return many ? hit.kind !== 'Groceries' && amount >= 20 && amount % 10 === 0 : amount >= 10;
 }
 
 /** "Clear all those expenses", "delete the expenses I added today". */

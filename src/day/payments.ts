@@ -5,6 +5,7 @@
 import type { ParsedTransaction } from '../agent/OtpAndExpenses';
 import type { SmsMessageInfo } from '../native/DeviceAgent';
 import { readCredit, readPayment, type BankCredit, type BankPayment } from './bankSms';
+import { itemKey } from './items';
 import { loadJson, saveJson } from './keep';
 import { guessCategory, shopKey, sureCategory, type ExpenseCategory } from './shops';
 
@@ -33,11 +34,19 @@ export interface Choices {
   shops: Record<string, ExpenseCategory>;
   /** Ask about every payment from this moment on; 0 for only the unclear ones. */
   askAll: number;
+  /** What the user picked for things written in by hand, by itemKey. */
+  items: Record<string, ExpenseCategory>;
+  /** What the AI on the phone thinks those things are. Bank payments never use it. */
+  ai: Record<string, ExpenseCategory>;
 }
 
 const KEY = 'mobileagent.day.payments.v1';
-export const NO_CHOICES: Choices = { yes: {}, shops: {}, askAll: 0 };
+export const NO_CHOICES: Choices = { yes: {}, shops: {}, askAll: 0, items: {}, ai: {} };
 let choices: Choices | null = null;
+
+const without = <T,>(all: Record<string, T>, key: string): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([k]) => k !== key));
+/** The last 500: far more things than anybody writes down. */
+const lately = <T,>(all: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(all).slice(-500));
 
 async function save(next: Choices): Promise<void> {
   choices = next;
@@ -77,6 +86,18 @@ export const PaymentChoices = {
 
   async askAll(on: boolean): Promise<void> {
     await save({ ...(await PaymentChoices.load()), askAll: on ? Date.now() : 0 });
+  },
+
+  /** What the user picked for a thing written in by hand: the next one gets it too. */
+  async pickItem(note: string, category: ExpenseCategory): Promise<void> {
+    const key = itemKey(note);
+    const now = await PaymentChoices.load();
+    if (key) await save({ ...now, items: lately({ ...without(now.items, key), [key]: category }) });
+  },
+
+  async aiSays(key: string, category: ExpenseCategory): Promise<void> {
+    const now = await PaymentChoices.load();
+    await save({ ...now, ai: lately({ ...without(now.ai, key), [key]: category }) });
   },
 
   /** For tests. */

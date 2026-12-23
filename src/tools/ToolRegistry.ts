@@ -18,6 +18,7 @@ import {
 import { findInstalledApp } from '../agent/AppNames';
 import { bestTitle } from '../plans/planRequests';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
+import { withKinds } from '../day/ownKinds';
 import { PaymentChoices } from '../day/payments';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
 import { callKey, closingAt, looseJson, readSegment, toolNamed, unknownCall, writtenCall } from './ToolCalls';
@@ -657,8 +658,9 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       }
       // Transactions the user left out stay out of the figures.
       const excluded = await ExpenseExclusions.load();
-      const manual = await ManualExpenses.list();
-      return summarizeExpenses(sms, period, new Date(), excluded, manual, await PaymentChoices.load());
+      const said = await PaymentChoices.load();
+      const manual = withKinds(await ManualExpenses.list(), said);
+      return summarizeExpenses(sms, period, new Date(), excluded, manual, said);
     },
   },
   fetch_url: {

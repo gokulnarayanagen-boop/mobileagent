@@ -175,6 +175,10 @@ import { splitRequests, understands } from './Understand';
 import { checkToolArgs, doneInWords, fitResult } from '../tools/ToolArgs';
 import { callKey, mayBeCall } from '../tools/ToolCalls';
 import { ExpenseExclusions, ManualExpenses } from './ExpenseExclusions';
+import { KindAsker } from '../day/askKind';
+import { itemKey } from '../day/items';
+import { ownKind } from '../day/ownKinds';
+import { PaymentChoices } from '../day/payments';
 import { wasGuessed } from '../voice/HeardRight';
 import { plainlyMeant, selectTools } from '../tools/ToolSelection';
 import { Needle } from '../llm/Needle';
@@ -4895,17 +4899,26 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     const addExpense = parseAddExpense(prompt);
     if (addExpense) {
       const tx = await ManualExpenses.add(addExpense, Date.now() - (addExpense.yesterday ? 86400000 : 0));
-      const res = await executeToolWithTrace('get_expense_summary', { period: 'month' }, callbacks);
-      if (token.cancelled) return;
       const what = `${formatMoney(tx.amount, tx.currency)}${tx.merchant !== 'Cash' ? ` for ${tx.merchant.toLowerCase()}` : ''}${addExpense.yesterday ? ' yesterday' : ''}`;
-      if (!res.ok) {
-        // Saved either way; the SMS side may just need permission.
-        callbacks.onTextDelta(`✓ Added ${what} (${tx.category}).`);
-        return;
-      }
+      let reply = `✓ Added ${what}`;
+      callbacks.onTextDelta(reply);
+      // Not an everyday thing: the AI on the phone has a moment to say what it is.
+      const own = ownKind(tx, await PaymentChoices.load());
+      const kind = (own.ask ? await KindAsker.now(tx.merchant, 5000) : null) ?? own.kind;
+      const later = own.ask && KindAsker.finding().includes(itemKey(tx.merchant));
+      reply += later
+        ? '. Dex is still working out its kind; you can see it in **Money** soon.'
+        : kind === 'Other' && tx.merchant !== 'Cash'
+          ? ' (Other). You can pick its kind in **Money**.'
+          : ` (${kind}).`;
+      callbacks.onTextDelta(reply);
+      if (token.cancelled) return;
+      const res = await executeToolWithTrace('get_expense_summary', { period: 'month' }, callbacks);
+      // Saved either way; the SMS side may just need permission.
+      if (token.cancelled || !res.ok) return;
       const summary = res.result as ExpenseSummary;
       callbacks.onTextDelta(
-        `✓ Added ${what} (${tx.category}). ${summary.periodLabel}: **${formatMoney(summary.totalSpent, summary.currency)}** spent.`,
+        `${reply} ${summary.periodLabel}: **${formatMoney(summary.totalSpent, summary.currency)}** spent.`,
       );
       const sid = nextAgentId('surf_exp');
       callbacks.onA2UIMessages(buildExpenseSummarySurface(sid, summary), sid);

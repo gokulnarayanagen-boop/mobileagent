@@ -17,7 +17,7 @@ jest.mock('@react-native-async-storage/async-storage', () => {
 const NOW = new Date(2026, 11, 23, 12, 0).getTime();
 let n = 0;
 const sms = (body: string, from = 'VM-HDFCBK-S', more: Partial<SmsMessageInfo> = {}): SmsMessageInfo => ({ id: `m${++n}`, address: from, contactName: '', body, timestamp: NOW - n * 60000, isInbox: true, ...more });
-const none: Choices = { yes: {}, shops: {}, askAll: 0 };
+const none: Choices = { yes: {}, shops: {}, askAll: 0, items: {}, ai: {} };
 const why = (body: string, from?: string, said = none) => {
   const s = sortPayments([sms(body, from)], said);
   return s.toCheck[0]?.why ?? (s.counted.length ? 'counted' : 'ignored');

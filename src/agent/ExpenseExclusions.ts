@@ -104,7 +104,7 @@ export const ManualExpenses = {
     return tx;
   },
   async setCategory(id: string, category: ExpenseCategory): Promise<void> {
-    manualCache = (await ManualExpenses.list()).map(t => (t.id === id ? { ...t, category } : t));
+    manualCache = (await ManualExpenses.list()).map(t => (t.id === id ? { ...t, category, picked: true as const } : t));
     await storage()?.setItem(MANUAL_KEY, JSON.stringify(manualCache)).catch(() => undefined);
   },
   /** Removes the hand-added expenses from sinceMs on (all of them by default). */

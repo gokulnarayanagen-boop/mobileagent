@@ -12,10 +12,12 @@ import { buildAgenda, PlansStore } from '../plans/PlansStore';
 import type { ReminderItem } from '../types/ui';
 import { isTodoDone, todosForRange, TodoStore } from '../plans/TodoStore';
 import { searchWeather } from '../web/WebSearch';
+import { KindAsker } from './askKind';
 import { billReminder, findBills, type Bill } from './bills';
 import { planLines, type PlanLine } from './dayPlan';
 import type { DayFacts } from './headline';
 import { loadJson, saveJson } from './keep';
+import { ownKind, withKinds } from './ownKinds';
 import { NO_CHOICES, PaymentChoices, sortPayments, type ToCheck } from './payments';
 import { checkScam, isCompany, type ScamHit } from './scam';
 import { midnight, rupees, spendDays, totalOf, type SpendDay } from './spending';
@@ -59,6 +61,8 @@ export interface Day {
   check: ToCheck[];
   /** Every payment is asked about, not only the unclear ones. */
   askAll: boolean;
+  /** Things written in by hand whose kind the AI is looking up now, by itemKey. */
+  finding: string[];
   weather: { temp: number; desc: string; place: string } | null;
   /** From the last week, the newest first. */
   scams: ScamFound[];
@@ -66,7 +70,7 @@ export interface Day {
 
 const EMPTY: Day = {
   ready: false, now: Date.now(), since: 0, firstDay: false, access: { sms: false, chats: false, calendar: false, money: false },
-  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), check: [], askAll: false, weather: null, scams: [],
+  waiting: [], bills: [], plans: [], jobs: [], tomorrow: [], week: spendDays([], new Set()), weekBefore: null, month: spendDays([], new Set(), 1), check: [], askAll: false, finding: [], weather: null, scams: [],
 };
 
 const HANDLED_KEY = 'mobileagent.day.handled.v1';
@@ -191,7 +195,8 @@ async function readAll(): Promise<void> {
   const bills = allBills.filter(b => !kept.ticks[`bill_${b.id}`]);
   const next = new Date(now).getHours() >= 17 ? (await quiet(buildAgenda(tomorrow, midnight(now, 2)), { items: [], calendarConnected: false })).items : [];
   const payments = sortPayments(money, said, excluded);
-  const spent = [...payments.counted, ...payments.rejected, ...manual];
+  const spent = [...payments.counted, ...payments.rejected, ...withKinds(manual, said)];
+  KindAsker.look(manual.filter(t => t.timestamp >= midnight(now, -35) && !excluded.has(t.id) && ownKind(t, said).ask).map(t => t.merchant));
   const lines = ticked(planLines({ agenda: agenda.items, todos: todosForRange(TodoStore.all(), today, tomorrow, now), bills: allBills, isDone: isTodoDone }, today, now));
   const fortnight = spendDays(spent, excluded, 14, now);
   set({
@@ -211,6 +216,7 @@ async function readAll(): Promise<void> {
     month: spendDays(spent, excluded, new Date(now).getDate(), now),
     check: payments.toCheck,
     askAll: said.askAll > 0,
+    finding: KindAsker.finding(),
     scams: settled.on ? findScams(talk, notices, money, [...settled.quiet, ...settled.trusted], now) : [],
   });
   tellWidget(day);
@@ -352,6 +358,7 @@ export const DayStore = {
     onWidget = '';
     checked.clear();
     PaymentChoices.reset();
+    KindAsker.reset();
   },
 };
 
@@ -373,6 +380,7 @@ export function useDay(active = true): Day {
     });
     const sub = AppState.addEventListener('change', s => s === 'active' && go());
     const offTodos = TodoStore.subscribe(go);
+    const offKinds = KindAsker.onChange(go);
     let last = PlansStore.all();
     // Reading the plans tells its listeners too: only real changes count.
     const offPlans = PlansStore.subscribe(() => {
@@ -387,6 +395,7 @@ export function useDay(active = true): Day {
       offPhone();
       sub.remove();
       offTodos();
+      offKinds();
       offPlans();
     };
   }, [active]);

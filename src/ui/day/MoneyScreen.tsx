@@ -3,14 +3,17 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, View } from 'react-native';
 import { ChevronDown, ChevronRight, ChevronUp, Plus, X } from 'lucide-react-native';
 import { ExpenseExclusions, ManualExpenses } from '../../agent/ExpenseExclusions';
-import { parseAddExpense, type ParsedTransaction } from '../../agent/OtpAndExpenses';
+import type { ParsedTransaction } from '../../agent/OtpAndExpenses';
 import { billReminder, dateName, dayName, dueLabel, type Bill } from '../../day/bills';
 import { dayTime } from '../../day/dayPlan';
 import { DayStore, type Day } from '../../day/DayStore';
+import { itemKey } from '../../day/items';
+import { kindToSave } from '../../day/ownKinds';
 import { PaymentChoices } from '../../day/payments';
 import { useSafeSpend } from '../../day/safeSpend';
 import { shopKey, type ExpenseCategory } from '../../day/shops';
 import { midnight, rupees, shopName, spendTypes, toCheck, totalOf } from '../../day/spending';
+import { readTyped } from '../../day/typed';
 import { PlansStore, useReminders } from '../../plans/PlansStore';
 import { KindPicker } from './KindPicker';
 import { day as look, face, ink } from './look';
@@ -68,15 +71,19 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
   const add = async () => {
     const text = draft.trim();
     if (!text) return;
-    const n = parseAddExpense(/^\s*(?:add|spent|paid)\b/i.test(text) ? text : `add ${text}`);
-    if (!n) {
+    const { items, yesterday } = readTyped(text);
+    if (!items.length) {
       setWrong(true);
       return;
     }
-    await ManualExpenses.add(n);
+    // One after the other: each is saved with the ones before it.
+    for (const { amount, note, toSomeone } of items) {
+      const name = note ? note[0].toUpperCase() + note.slice(1) : 'Cash';
+      await ManualExpenses.add({ amount, note: name, category: kindToSave(note, toSomeone) }, Date.now() - (yesterday ? 86400000 : 0));
+    }
     setDraft('');
     setAdding(false);
-    setPicked(last);
+    setPicked(yesterday ? last - 1 : last);
     Keyboard.dismiss();
     DayStore.refresh();
   };
@@ -154,7 +161,7 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                 <Box
                   autoFocus
                   accessibilityLabel="What did you spend?"
-                  placeholder="30 for tea"
+                  placeholder="Noodles 50"
                   value={draft}
                   onChangeText={t => {
                     setDraft(t);
@@ -166,14 +173,14 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
                 />
                 <Pill text="Add" size={17} height={48} onPress={add} />
               </View>
-              {wrong ? <Txt s={15} c={look.tomatoDeep}>Write the amount and what for, like “30 for tea”.</Txt> : null}
+              {wrong ? <Txt s={15} c={look.tomatoDeep}>Write what for and how much, like “noodles 50”.</Txt> : null}
             </View>
           ) : null}
           <View style={styles.dayHead}>
             <Txt w="bold" s={20} l={26} accessibilityRole="header">{nameOf(sel)}</Txt>
             <Txt w="bold" s={20} l={26}>{rupees(day.total)}</Txt>
           </View>
-          {day.items.map(t => <Payment key={t.id} t={t} open={open === t.id} onOpen={() => setOpen(o => (o === t.id ? '' : t.id))} />)}
+          {day.items.map(t => <Payment key={t.id} t={t} finding={data.finding} open={open === t.id} onOpen={() => setOpen(o => (o === t.id ? '' : t.id))} />)}
           {day.left.length ? (
             <Tap label={`${day.left.length} left out. ${showLeft ? 'Hide' : 'Show'}`} onPress={() => setShowLeft(x => !x)} style={styles.leftHead}>
               <Txt w="semi" c={look.quiet} style={base.flex}>{day.left.length} left out</Txt>
@@ -210,21 +217,26 @@ export const MoneyScreen: React.FC<MoneyProps> = ({ data, top, onPage }) => {
 };
 
 /** One payment: a tap opens what it was for, the bank's message, and the way to leave it out. */
-const Payment: React.FC<{ t: ParsedTransaction; open: boolean; onOpen: () => void }> = ({ t, open, onOpen }) => {
+const Payment: React.FC<{ t: ParsedTransaction; finding: string[]; open: boolean; onOpen: () => void }> = ({ t, finding, open, onOpen }) => {
   // Written in by hand: of course it was theirs.
   const own = t.id.startsWith('manual_');
   const name = shopName(t.merchant);
+  const key = own ? itemKey(t.merchant) : shopKey(t.merchant);
+  // The AI on the phone is working out what it is.
+  const kind = own && finding.includes(key) ? 'Finding the kind…' : t.category;
   const pick = async (category: ExpenseCategory) => {
-    if (own) await ManualExpenses.setCategory(t.id, category);
-    else await PaymentChoices.accept(t, { category });
+    if (own) {
+      await ManualExpenses.setCategory(t.id, category);
+      await PaymentChoices.pickItem(t.merchant, category);
+    } else await PaymentChoices.accept(t, { category });
     DayStore.refresh();
   };
   return (
     <View style={styles.payment}>
-      <Tap label={`${name}, ${t.category}, ${rupees(t.amount)}`} accessibilityState={{ expanded: open }} onPress={onOpen} style={styles.payLine}>
+      <Tap label={`${name}, ${kind}, ${rupees(t.amount)}`} accessibilityState={{ expanded: open }} onPress={onOpen} style={styles.payLine}>
         <View style={base.flex}>
           <Txt w="semi" s={17} l={22} numberOfLines={1}>{name}</Txt>
-          <Txt s={15} l={19} c={look.quiet} numberOfLines={1}>{t.category}</Txt>
+          <Txt s={15} l={19} c={look.quiet} numberOfLines={1}>{kind}</Txt>
         </View>
         <Txt w="bold" s={17} l={22} style={styles.sum}>{rupees(t.amount)}</Txt>
         {open ? <ChevronUp size={18} color={look.quiet} strokeWidth={2.2} /> : <ChevronDown size={18} color={look.quiet} strokeWidth={2.2} />}
@@ -232,7 +244,7 @@ const Payment: React.FC<{ t: ParsedTransaction; open: boolean; onOpen: () => voi
       {open ? (
         <View style={styles.more}>
           <KindPicker value={t.category} onPick={pick} />
-          {!own && shopKey(t.merchant) ? <Txt s={15} l={19} c={look.quiet}>Dex remembers what you pick for {name}.</Txt> : null}
+          {key ? <Txt s={15} l={19} c={look.quiet}>Dex remembers what you pick for {name}.</Txt> : null}
           {t.sms ? <Txt s={15} l={21} c={look.soft} selectable>{t.sms.from}: {t.sms.text.trim().slice(0, 500)}</Txt> : null}
           <Pill
             text={own ? 'Remove' : 'Leave it out'}

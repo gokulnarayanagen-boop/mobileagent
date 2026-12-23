@@ -83,6 +83,19 @@ export interface LlamaEngineInterface {
    * message only has to read the user's own words.
    */
   warmUp?(messages: LlamaMessage[]): Promise<void>;
+  /**
+   * A short question beside the chat, answered with one of `choices`. The chat
+   * comes first: null when the model is in use, and as soon as a reply needs it.
+   */
+  aside?(messages: LlamaMessage[], choices: readonly string[]): Promise<AsideAnswer | null>;
+  /** After asides: read the chat again, so its next reply starts as fast as before. */
+  backToChat?(): Promise<void>;
+}
+
+export interface AsideAnswer {
+  text: string;
+  /** How sure the model was of its first word, 0 to 1. */
+  sure: number;
 }
 
 interface CompletionTimings {
@@ -111,6 +124,7 @@ interface LlamaContextLike {
       function?: { name?: string; arguments?: string };
     }>;
     timings?: CompletionTimings;
+    completion_probabilities?: Array<{ content: string; probs: Array<{ tok_str: string; prob: number }> }>;
   }>;
   stopCompletion: () => Promise<void>;
   bench?: (
@@ -148,6 +162,12 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   private loadedKey: string | null = null;
   private stops = 0;
   private loading: { key: string; promise: Promise<void> } | null = null;
+  /** Replies being written, or waiting to start. */
+  private replies = 0;
+  private beside: Promise<unknown> | null = null;
+  /** The chat as the model last read it, and whether an aside has pushed it out since. */
+  private chat: LlamaMessage[] | null = null;
+  private pushedOut = false;
 
   /** What can't change without loading again (threads are left out on purpose). */
   private keyFor(modelPath: string, config: RuntimeConfig, opts?: LoadOptions): string {
@@ -165,17 +185,67 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     return this.context !== null && this.loadedKey === key;
   }
 
+  /** Two answers at once are an error in llama.cpp: stop the aside, and wait until it has. */
+  private async stopAside(): Promise<void> {
+    for (let asked = this.beside; asked; asked = this.beside) {
+      const over = asked.catch(() => undefined);
+      await this.context?.stopCompletion().catch(() => undefined);
+      // A stop that comes before it has really begun is lost: say it again.
+      await Promise.race([over, new Promise(r => setTimeout(r, 150))]);
+    }
+  }
+
+  async aside(messages: LlamaMessage[], choices: readonly string[]): Promise<AsideAnswer | null> {
+    // Reading the instructions after loading: this can wait for that.
+    if (this.warming) await this.warming;
+    const ctx = this.context;
+    if (!ctx || this.busy || this.replies > 0 || this.warming || this.beside) return null;
+    this.pushedOut = true;
+    const asked = ctx.completion({
+      messages: messages.map(m => ({ role: m.role, content: m.content })),
+      enable_thinking: false,
+      n_predict: 12,
+      temperature: 0,
+      grammar: `root ::= ${choices.map(c => JSON.stringify(c)).join(' | ')}`,
+      n_probs: 5,
+      // The model's own odds, before the grammar narrows them.
+      post_sampling_probs: false,
+      stop: DEFAULT_STOP_WORDS,
+    });
+    this.beside = asked;
+    try {
+      const r = await asked;
+      const text = (r.content || r.text || '').trim();
+      // Stopped half way: "Trav" is not an answer.
+      if (this.replies > 0 || !choices.includes(text)) return null;
+      const first = r.completion_probabilities?.[0];
+      return { text, sure: first?.probs.find(p => p.tok_str === first.content)?.prob ?? 0 };
+    } catch {
+      return null;
+    } finally {
+      if (this.beside === asked) this.beside = null;
+    }
+  }
+
+  async backToChat(): Promise<void> {
+    if (this.pushedOut && this.chat && !this.beside && this.replies === 0) await this.warmUp(this.chat);
+  }
+
   warmUp(messages: LlamaMessage[]): Promise<void> {
     const ctx = this.context;
     if (!ctx || this.busy || this.warming) return this.warming ?? Promise.resolve();
     const started = Date.now();
-    this.warming = ctx
-      .completion({
-        messages: messages.map(m => ({ role: m.role, content: m.content })),
-        n_predict: 1,
-        temperature: 0,
-        stop: DEFAULT_STOP_WORDS,
-      })
+    this.chat = messages;
+    this.pushedOut = false;
+    this.warming = this.stopAside()
+      .then(() =>
+        ctx.completion({
+          messages: messages.map(m => ({ role: m.role, content: m.content })),
+          n_predict: 1,
+          temperature: 0,
+          stop: DEFAULT_STOP_WORDS,
+        }),
+      )
       .then(r => {
         console.log(
           `[Dex speed] warm-up read ${r.timings?.prompt_n ?? '?'} tokens in ${Date.now() - started} ms`,
@@ -324,6 +394,7 @@ class LocalLlamaEngine implements LlamaEngineInterface {
   }
 
   async unloadModel(): Promise<void> {
+    await this.stopAside();
     if (this.warming && this.context) {
       try {
         await this.context.stopCompletion();
@@ -337,6 +408,8 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     this.loadedPath = null;
     this.loadedKey = null;
     this.vision = false;
+    this.chat = null;
+    this.pushedOut = false;
     if (ctx) {
       try {
         await ctx.release();
@@ -366,6 +439,23 @@ class LocalLlamaEngine implements LlamaEngineInterface {
     if (this.busy) {
       throw new Error('The model is being tested; try again in a minute.');
     }
+    this.replies += 1;
+    const stops = this.stops;
+    try {
+      await this.stopAside();
+      if (stops !== this.stops) return { text: '', content: '', nativeToolCalls: [] };
+      return await this.reply(messages, config, onToken, opts);
+    } finally {
+      this.replies -= 1;
+    }
+  }
+
+  private async reply(
+    messages: LlamaMessage[],
+    config: RuntimeConfig,
+    onToken?: (token: string) => void,
+    opts?: GenerateOptions,
+  ): Promise<LlamaGenerateResult> {
     // Still reading the instructions from load: let it finish, it's the head start.
     if (this.warming) {
       const stops = this.stops;
@@ -377,6 +467,9 @@ class LocalLlamaEngine implements LlamaEngineInterface {
       throw new Error('No local model loaded.');
     }
 
+    // Pictures would have to be looked at again: those chats start over instead.
+    this.chat = messages.some(m => m.images?.length) ? null : messages;
+    this.pushedOut = false;
     const vision = this.vision;
     const prepared = messages.map(m => {
       if (vision && m.images && m.images.length > 0) {
