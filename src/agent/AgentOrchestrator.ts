@@ -80,6 +80,9 @@ import {
 import { findInstalledApp } from './AppNames';
 import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, type FoundVideo, searchUrl, type AppSearch } from './AppSearch';
 import { parseScreenControl } from './ScreenControl';
+import { buildFileAccessOnSurface, buildFileAccessSurface, buildFilesSurface, sayNeedsAccess, type FileToolResult } from '../files/fileCard';
+import { argsFromAsk, askFromArgs, parseFindFile, type FileAsk } from '../files/findFile';
+import { placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
 import { findOnScreen, isRiskyTap, listedChoices, parseScreenQuestion, parseTapCommand, tapChoices, type TapCommand } from './TapCommand';
 import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
@@ -4334,6 +4337,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           }
           call.arguments = { ...call.arguments, phoneNumber: who.number, recipient: who.name };
         }
+        // What was found is said as it is, with its card: names of files are not for the model to retell.
+        if (call.name === 'find_files') {
+          waiting = true;
+          shown.push(await showFiles(call.arguments, token, adding, Boolean(ctx.skipMeshForward)));
+          continue;
+        }
         const exec = await executeToolWithTrace(
           call.name,
           call.arguments,
@@ -4557,6 +4566,50 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     );
   }
 
+  /** Looks for a file by its name and shows what was found. Returns what it said. */
+  async function showFiles(
+    args: Record<string, unknown>,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+    /** Asked from another device: nothing can be tapped there, so the names are in the text. */
+    fromAfar = false,
+  ): Promise<string> {
+    const say = (text: string) => {
+      callbacks.onTextDelta(text);
+      return text;
+    };
+    const needsAccess = (label: string) => {
+      const sid = nextAgentId('surf_files');
+      callbacks.onA2UIMessages(buildFileAccessSurface(sid, args), sid);
+      return say(`${sayNeedsAccess(label)}${fromAfar ? ' Ask for it in Dex on that device to turn it on.' : ''}`);
+    };
+    // Asked first: a step "Looked through file names" would not be true.
+    if ((await device.filesAllowed().catch(() => true)) === false) return token.cancelled ? '' : needsAccess(askFromArgs(args).label);
+    const res = await executeToolWithTrace('find_files', args, callbacks);
+    if (token.cancelled) return '';
+    const found = res.result as FileToolResult | null;
+    if (!res.ok || !found) return say(`I couldn't look through the files: ${(res.error ?? 'unknown error').replace(/[.\s]+$/, '')}.`);
+    if (found.needsAccess) return needsAccess(found.label);
+    const sid = nextAgentId('surf_files');
+    if (found.files.length) callbacks.onA2UIMessages(buildFilesSurface(sid, found.files), sid);
+    if (!fromAfar) return say(sayFound(found));
+    const names = found.files.slice(0, 5).map(f => `- ${plainName(f.name)} (${placeLabel(f.path)})`);
+    return say([sayFound(found).replace(/ Tap (?:it|one) to open it\.$/, ''), ...names].join('\n'));
+  }
+
+  const runFileRoute = (ask: FileAsk, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks) =>
+    showFiles(argsFromAsk(ask), token, callbacks, Boolean(ctx.skipMeshForward));
+
+  /** Quietly: is there a file by that name? For words that may well mean something else. */
+  async function hasFileNamed(ask: FileAsk): Promise<boolean> {
+    try {
+      if (!(await device.filesAllowed())) return false;
+      return (await searchFiles(ask, q => device.findFiles(q))).how === 'named';
+    } catch {
+      return false;
+    }
+  }
+
   /** Needle's tool calls for this request, shown as a step. */
   async function pickWithNeedle(
     prompt: string,
@@ -4696,7 +4749,10 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       (!!ctx.smart || (cloud.mode === 'auto' && !!cloud.keyHint && looksHard(prompt)));
     let cbs = callbacks;
     let cloudTried = false;
-    if (wantsCloud && ctx.attachments?.length) {
+    // A file Dex found on the phone is only ever read here, also when a smart answer is asked for.
+    const staysHere = !!ctx.attachments?.some(a => a.staysHere);
+    if (staysHere && ctx.smart) cbs = withNote(callbacks, 'Files found on this phone are never sent out.');
+    if (wantsCloud && ctx.attachments?.length && !staysHere) {
       cloudTried = true;
       const res = await runCloudRoute(said, history, ctx, token, callbacks);
       if (res.answered) return;
@@ -4793,6 +4849,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
+      return;
+    }
+    // "Find my resume pdf": looked up by name in the files on this phone.
+    const file = parseFindFile(prompt);
+    if (file?.sure && !file.maybeApp) {
+      await runFileRoute(file, ctx, token, callbacks);
       return;
     }
     // "What profiles are there in Netflix?": asked from the phone, or here
@@ -4942,6 +5004,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       await runInboxOrSmsRoute(inboxReq, ctx, token, callbacks);
       return;
     }
+    // "Open downloads", "open files": the app, or else the files themselves.
+    if (file?.maybeApp) {
+      const app = parseOpenRequest(prompt);
+      if (app && (await openNamedApp(app.query, token, callbacks, false))) return;
+      if (!token.cancelled) await runFileRoute(file, ctx, token, callbacks);
+      return;
+    }
     const quickAction = parseQuickActionIntent(prompt);
     if (quickAction) {
       await runQuickActionRoute(quickAction, token, callbacks);
@@ -4952,6 +5021,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (openReq && (await openNamedApp(openReq.query, token, callbacks, false))) {
       return;
     }
+    // "Find goa trip in my phone": if a file has that name.
+    if (file && (await hasFileNamed(file))) {
+      if (!token.cancelled) await runFileRoute(file, ctx, token, callbacks);
+      return;
+    }
+    if (token.cancelled) return;
     // Everything above is answered at once. From here on the model matters,
     // so a message sent while it loads waits instead of getting a basic reply.
     if (!wantsCloud) {
@@ -5247,6 +5322,13 @@ export function createAgentOrchestrator(deps: AgentDeps) {
               ? `Okay, ${String(context.merchant ?? 'that transaction')} (${String(context.amount ?? '')}) isn't counted any more. ${summary.periodLabel}: **${total}** spent.`
               : `Brought them back. ${summary.periodLabel}: **${total}** spent.`,
           );
+          return;
+        }
+
+        // Access was just turned on: the search it was needed for.
+        case 'files_allow': {
+          callbacks.onA2UIMessages(buildFileAccessOnSurface(surfaceId));
+          await showFiles((context.args ?? {}) as Record<string, unknown>, token, callbacks);
           return;
         }
 

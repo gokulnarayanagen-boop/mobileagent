@@ -14,6 +14,7 @@ export type A2UIComponentType =
   | 'ChipGroup'
   | 'Button'
   | 'ListItem'
+  | 'FileItem'
   | 'Image'
   | 'ImageStrip';
 

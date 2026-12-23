@@ -2,4 +2,6 @@
 <paths>
     <!-- Camera photos land here briefly before being copied into the chat. -->
     <cache-path name="camera" path="camera/" />
+    <!-- The one file the user taps to open or share. Other apps only get what they are handed. -->
+    <external-path name="shared" path="." />
 </paths>

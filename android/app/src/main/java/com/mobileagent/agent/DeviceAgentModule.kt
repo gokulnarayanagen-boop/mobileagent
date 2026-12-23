@@ -163,6 +163,7 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
             putBoolean("defaultAssistant", AssistSupport.isDefaultAssistant(reactApplicationContext))
             putBoolean("batteryUnrestricted", batteryUnrestricted)
             putBoolean("hasIrBlaster", hasIrBlaster)
+            putBoolean("files", PhoneFiles.allowed(reactApplicationContext))
             putBoolean("photos", ScreenshotReader.allowed(reactApplicationContext))
             putBoolean("usageAccess", ScrollGuard.canCount(reactApplicationContext))
         }

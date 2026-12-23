@@ -5,6 +5,7 @@ import {
   Bell,
   BellOff,
   CalendarDays,
+  FolderSearch,
   Layers,
   Lock,
   MessageSquare,
@@ -87,6 +88,11 @@ const LOOK: Record<string, { icon: LucideIcon; tint: TintName; why: string }> = 
     tint: 'violet',
     why: 'Turn on Floating overlay to get a Stop button over other apps.',
   },
+  files: {
+    icon: FolderSearch,
+    tint: 'cyan',
+    why: 'Turn on Files so I can find a file by its name when you ask.',
+  },
   battery_unrestricted: {
     icon: BatteryCharging,
     tint: 'green',
@@ -96,7 +102,7 @@ const LOOK: Record<string, { icon: LucideIcon; tint: TintName; why: string }> = 
 
 const FALLBACK = { icon: Layers, tint: 'violet' as TintName, why: '' };
 
-const OPTIONAL_PERMISSION_IDS = new Set(['accessibility', 'overlay', 'battery_unrestricted']);
+const OPTIONAL_PERMISSION_IDS = new Set(['files', 'accessibility', 'overlay', 'battery_unrestricted']);
 
 export const AccessSheet: React.FC<AccessSheetProps> = ({
   visible,

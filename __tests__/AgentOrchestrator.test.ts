@@ -37,6 +37,8 @@ function makeDeviceMock(
   return {
     isAvailable: jest.fn(() => true),
     readingSince: jest.fn(async () => 0),
+    filesAllowed: async () => false,
+    findFiles: async () => [],
     getPermissionStatus: jest.fn(async () => ({
       smsRead: true,
       smsSend: true,

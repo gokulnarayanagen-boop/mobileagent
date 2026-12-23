@@ -1,4 +1,6 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import type { FileQuery, PhoneFile } from '../files/searchFiles';
+import { PhoneFiles } from './PhoneFiles';
 
 export interface NativePermissionStatus {
   smsRead: boolean;
@@ -17,6 +19,8 @@ export interface NativePermissionStatus {
   defaultAssistant?: boolean;
   batteryUnrestricted?: boolean;
   hasIrBlaster?: boolean;
+  /** All files access, to find a file by its name. */
+  files?: boolean;
   /** Pictures, for the words in screenshots. */
   photos?: boolean;
   /** How often apps are opened. */
@@ -305,6 +309,15 @@ export const DeviceAgent = {
 
   async openSystemSetting(target: SystemSettingTarget): Promise<boolean> {
     return requireNative().openSystemSetting(target);
+  },
+
+  /** Whether the user lets Dex look for files on the phone. */
+  async filesAllowed(): Promise<boolean> {
+    return PhoneFiles.allowed();
+  },
+
+  async findFiles(q: FileQuery): Promise<PhoneFile[]> {
+    return PhoneFiles.find(q);
   },
 
   async getDeviceStatus(): Promise<NativeDeviceStatus> {

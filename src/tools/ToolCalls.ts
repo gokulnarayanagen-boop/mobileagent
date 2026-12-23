@@ -37,6 +37,7 @@ const ALIASES: Record<string, string> = {
   get_sms: 'read_sms', read_messages: 'read_sms', get_messages: 'read_sms',
   play_music: 'play_media_query', play_song: 'play_media_query', play_video: 'play_media_query', play_media: 'play_media_query',
   media_control: 'control_media', pause_music: 'control_media',
+  find_file: 'find_files', search_files: 'find_files', search_file: 'find_files', list_files: 'find_files', open_file: 'find_files',
   navigate: 'navigate_to', get_directions: 'navigate_to', start_navigation: 'navigate_to',
   get_events: 'get_calendar_events', get_calendar: 'get_calendar_events', create_event: 'add_calendar_event',
   create_calendar_event: 'add_calendar_event', get_expenses: 'get_expense_summary', get_otp: 'get_latest_otp',

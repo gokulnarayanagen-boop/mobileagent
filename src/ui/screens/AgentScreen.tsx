@@ -96,7 +96,10 @@ import {
   readAttachment,
 } from '../../attachments/Attachments';
 import { asAttachment, takeGiven } from '../../attachments/Given';
+import { buildFilesSurface } from '../../files/fileCard';
+import type { PhoneFile } from '../../files/searchFiles';
 import { Files, isCancel, type PickedFile } from '../../native/Files';
+import { PhoneFiles } from '../../native/PhoneFiles';
 import { cloudModelLabel, DEFAULT_CLOUD } from '../../cloud/CloudEngine';
 import { StepTimelinePill, stepLabel } from '../components/StepTimelinePill';
 import { VoiceOverlay } from '../components/VoiceOverlay';
@@ -831,6 +834,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     [onUpdateSession, session.id],
   );
 
+  const askAboutFileRef = useRef<(path: string, name: string) => Promise<void>>(async () => {});
+
   /** Card buttons that change the card itself rather than start a turn. */
   const handleLocalAction = useCallback(
     async (userAction: A2UIUserAction): Promise<boolean> => {
@@ -865,6 +870,33 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             applySurfaceInPlace(buildDraftRecipientUpdate(surfaceId, { name: chosen, phoneNumber }));
           }
           return true;
+        }
+        // A file that was found: opened, shared or read only on this tap.
+        case 'file_open':
+        case 'file_share': {
+          const path = String(context.path ?? '');
+          try {
+            await (name === 'file_open' ? PhoneFiles.open(path) : PhoneFiles.share(path));
+          } catch (e) {
+            Alert.alert(name === 'file_open' ? 'Couldn’t open it' : 'Couldn’t share it', (e as Error)?.message ?? 'Try again.');
+          }
+          return true;
+        }
+        case 'file_ask': {
+          await askAboutFileRef.current(String(context.path ?? ''), String(context.name ?? 'the file'));
+          return true;
+        }
+        case 'files_more': {
+          applySurfaceInPlace(buildFilesSurface(surfaceId, (context.files ?? []) as PhoneFile[], Number(context.shown) || 15));
+          return true;
+        }
+        case 'files_allow': {
+          // Still off: the card stays, to try again. On: a turn starts, with the search.
+          const on = await PhoneFiles.askAccess().catch(e => {
+            Alert.alert('Couldn’t open that page', (e as Error)?.message ?? 'Try again.');
+            return false;
+          });
+          return !on;
         }
         case 'reminder_set_repeat': {
           const next = await PlansStore.update(id, {
@@ -1136,6 +1168,26 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     setPendingAtts(prev => [...prev, att]);
   };
 
+  /** "Ask Dex" on a file that was found: a copy goes with the next message, and stays on this phone. */
+  askAboutFileRef.current = async (path: string, name: string) => {
+    if (!path || readingLabel) return;
+    if (pendingAtts.length >= 4) {
+      Alert.alert('Up to 4 at a time', 'Send these first, then add more.');
+      return;
+    }
+    setVoiceOpen(false);
+    setReadingLabel(`Reading ${name}…`);
+    try {
+      const att = await readAttachment(await PhoneFiles.attach(path), Files);
+      setPendingAtts(prev => [...prev, { ...att, staysHere: true }]);
+      setTimeout(() => inputRef.current?.focus(), 60);
+    } catch (e) {
+      Alert.alert('Couldn’t read it', (e as Error)?.message ?? 'Try again.');
+    } finally {
+      setReadingLabel(null);
+    }
+  };
+
   const removePending = (id: string) => {
     setPendingAtts(prev => prev.filter(a => a.id !== id));
   };
@@ -1360,7 +1412,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
             <Text style={styles.helloSub}>
               {session.temporary
                 ? 'It does not use or add memories, and it will not show in your earlier chats.'
-                : 'Ask, or tell Dex to do it: send a message, set an alarm, find something you were sent.'}
+                : 'Ask, or tell Dex to do it: send a message, set an alarm, find a file or something you were sent.'}
             </Text>
           </View>
         ) : (

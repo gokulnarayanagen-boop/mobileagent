@@ -19,6 +19,9 @@ import { findInstalledApp } from '../agent/AppNames';
 import { bestTitle } from '../plans/planRequests';
 import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import { withKinds } from '../day/ownKinds';
+import type { FileToolResult } from '../files/fileCard';
+import { askFromArgs } from '../files/findFile';
+import { searchFiles } from '../files/searchFiles';
 import { PaymentChoices } from '../day/payments';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
 import { callKey, closingAt, looseJson, readSegment, toolNamed, unknownCall, writtenCall } from './ToolCalls';
@@ -663,6 +666,17 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       return summarizeExpenses(sms, period, new Date(), excluded, manual, said);
     },
   },
+  find_files: {
+    name: 'find_files',
+    description: 'Find a file on this phone by its name: a resume, PDF, certificate, ticket, or the newest downloads.',
+    parametersHint: '{"query": "resume", "type": "pdf"}',
+    defaultConfirm: false,
+    execute: async (args, device): Promise<FileToolResult> => {
+      const ask = askFromArgs(args);
+      if (!(await device.filesAllowed())) return { needsAccess: true, label: ask.label };
+      return searchFiles(ask, q => device.findFiles(q));
+    },
+  },
   fetch_url: {
     name: 'fetch_url',
     description: 'Open a web link and return its readable text (title + body).',
@@ -807,6 +821,7 @@ const TOOL_LINES: Record<string, string> = {
   get_latest_otp: '(copy: true|false): the latest OTP or code received',
   dismiss_notifications: '(appFilter: app name or empty): clear notifications',
   get_expense_summary: '(period: today|yesterday|week|month): money spent',
+  find_files: '(query: words in the file name, type: pdf|word|excel|image|any): find a file on this phone',
   fetch_url: '(url): read a web page',
   save_memory: '(text): remember a lasting fact about the user, never passwords or OTPs',
   forget_memory: '(query): forget a saved fact',

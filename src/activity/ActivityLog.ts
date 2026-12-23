@@ -595,6 +595,17 @@ export function describeToolRun(
         detail: run.ok ? 'Local speaker' : fail,
         outcome,
       };
+    case 'find_files': {
+      const r = run.result as { needsAccess?: boolean; files?: unknown[] } | null;
+      if (r?.needsAccess) return null;
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? 'Looked for a file' : 'Couldn’t look for files',
+        detail: run.ok ? [str(args.query) && quote(str(args.query)), 'names only, on this phone'].filter(Boolean).join(' · ') : fail,
+        outcome,
+      };
+    }
     case 'get_expense_summary':
       return {
         category: 'messages',

@@ -512,7 +512,7 @@ export function answerInstantGreeting(
     return "I'm **Dex**, your private on-device assistant. Everything stays right on your phone.";
   }
   if (/^(?:what\s+can\s+you\s+do|show\s+help|help(?:\s+me)?)$/i.test(clean)) {
-    return 'I can check messages & SMS, make calls, toggle phone settings (Wi-Fi, Bluetooth, Hotspot, DND, flashlight), set timers, alarms & reminders, read your screen, check battery & expenses, open apps, search the web, and answer questions privately on your phone.';
+    return 'I can check messages & SMS, make calls, toggle phone settings (Wi-Fi, Bluetooth, Hotspot, DND, flashlight), set timers, alarms & reminders, read your screen, check battery & expenses, find files, open apps, search the web, and answer questions privately on your phone.';
   }
   return null;
 }

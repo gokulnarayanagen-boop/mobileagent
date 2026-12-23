@@ -99,6 +99,8 @@ export interface Attachment {
   pages?: number;
   width?: number;
   height?: number;
+  /** Found on the phone by Dex: it is read here and never sent to Smart answers. */
+  staysHere?: boolean;
 }
 
 export type ActiveSheet =

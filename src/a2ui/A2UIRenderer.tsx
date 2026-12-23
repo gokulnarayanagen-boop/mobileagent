@@ -17,6 +17,8 @@ import {
   Clock,
   Code2,
   FileText,
+  Film,
+  Image as ImageIcon,
   Link2,
   ListChecks,
   type LucideIcon,
@@ -24,6 +26,7 @@ import {
   MessageCircle,
   MessageSquare,
   Minus,
+  Music,
   Phone,
   Plus,
   Smartphone,
@@ -187,6 +190,15 @@ function listIconLook(iconToken: string): {
   }
   if (upper === 'DOC') {
     return { icon: FileText, tint: 'teal' };
+  }
+  if (upper === 'PICTURE') {
+    return { icon: ImageIcon, tint: 'blue' };
+  }
+  if (upper === 'AUDIO') {
+    return { icon: Music, tint: 'pink' };
+  }
+  if (upper === 'VIDEO') {
+    return { icon: Film, tint: 'amber' };
   }
   if (upper.startsWith('#')) {
     return { icon: Smartphone, tint: 'amber' };
@@ -808,6 +820,50 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
         return content;
       }
 
+      // A file: a tap opens it; Share and Ask Dex sit under its name.
+      case 'FileItem': {
+        const look = listIconLook(String(resolve(node.icon) ?? 'DOC'));
+        const title = String(resolve(node.title) ?? '');
+        const small = [
+          { label: 'Share', say: `Share ${title}`, binding: node.share as A2UIActionBinding | undefined },
+          { label: 'Ask Dex', say: `Ask Dex about ${title}`, binding: node.ask as A2UIActionBinding | undefined },
+        ].filter(b => b.binding);
+        return (
+          <View style={styles.fileItem}>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={String(resolve(node.openLabel) ?? `Open ${title}`)}
+              activeOpacity={0.78}
+              style={styles.fileOpen}
+              onPress={() => dispatchAction(node.open as A2UIActionBinding | undefined)}>
+              {look.icon ? <IconChip onCard icon={look.icon} tint={look.tint} size={36} iconSize={17} /> : null}
+              <View style={styles.listBody}>
+                <Text style={styles.listTitle} numberOfLines={2}>
+                  {title}
+                </Text>
+                <Text style={styles.listSubtitle} numberOfLines={2}>
+                  {String(resolve(node.subtitle) ?? '')}
+                </Text>
+              </View>
+              <ChevronRight size={16} color={colors.textMuted} />
+            </TouchableOpacity>
+            <View style={styles.fileActions}>
+              {small.map(b => (
+                <TouchableOpacity
+                  key={b.label}
+                  accessibilityRole="button"
+                  accessibilityLabel={b.say}
+                  hitSlop={{ top: 7, bottom: 7, left: 4, right: 4 }}
+                  style={styles.chip}
+                  onPress={() => dispatchAction(b.binding)}>
+                  <Text style={styles.chipText}>{b.label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
+        );
+      }
+
       default:
         return (
           <View style={styles.unknownBox}>
@@ -1190,6 +1246,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     paddingVertical: 6,
+  },
+  fileItem: {
+    gap: 4,
+    paddingBottom: 6,
+  },
+  fileOpen: {
+    minHeight: 48,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 6,
+  },
+  fileActions: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingLeft: 46,
   },
   listItemTimed: {
     gap: 12,

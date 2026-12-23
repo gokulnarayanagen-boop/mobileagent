@@ -114,6 +114,7 @@ const PERSONAL_TOOLS = new Set([
   'get_latest_otp',
   'dismiss_notifications',
   'get_expense_summary',
+  'find_files',
   'control_ir_appliance',
   'ring_phone',
   'list_installed_apps',
@@ -122,7 +123,15 @@ const PERSONAL_TOOLS = new Set([
 /** Indexes of messages from turns that used phone data (the reply and the question before it). */
 export function personalTurns(history: ChatMessage[]): Set<number> {
   const out = new Set<number>();
+  // After a file Dex found on the phone, the chat may go on about what is in it.
+  let file = false;
   history.forEach((m, i) => {
+    if (m.role === 'user' && m.attachments?.some(a => a.staysHere)) file = true;
+    if (file) {
+      // What was asked and answered there already is all that may go again.
+      const answer = m.role === 'user' ? history[i + 1] : m;
+      if (!answer?.cloudModel) out.add(i);
+    }
     if (m.role !== 'assistant') return;
     const touched =
       (m.toolCalls ?? []).some(t => PERSONAL_TOOLS.has(t.toolName)) || (m.surfaceIds?.length ?? 0) > 0;

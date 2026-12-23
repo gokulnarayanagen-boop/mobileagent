@@ -84,6 +84,10 @@ export const TOOL_GROUPS: Record<string, { words: RegExp; tools: string[] }> = {
     words: /\b(tv|television|ac|air\s?con|fan|remote|ir|find my phone|ring my phone|lost my phone)\b/i,
     tools: ['control_ir_appliance', 'ring_phone'],
   },
+  files: {
+    words: /\b(?:files?|pdfs?|documents?|downloads?|resume|cv|certificates?|marksheets?|aadhaa?r|payslips?)\b/i,
+    tools: ['find_files'],
+  },
   memory: {
     words: /\b(remember|forget|you know about me|earlier|yesterday|last time|we talked|we discussed|before)\b/i,
     tools: ['save_memory', 'forget_memory', 'search_past_chats'],
@@ -131,6 +135,8 @@ const HINTS: Record<string, RegExp> = {
   navigate_to: /\b(?:navigat\w*|directions?|route|take\s+me|drive|way\s+to|reach|get\s+to|go\s+to|bike|walk\s+to)\b/i,
   search_maps: /\b(?:near(?:by|est)?|close\s+by|closest|around\s+(?:here|me)|maps?|atm|petrol|fuel|pharmac\w*|medical\s+shop|hospital|restaurants?|cafe|coffee|hotels?|shops?|parking)\b|\bwhere\s+(?:can|is|are)\b/i,
   get_latest_otp: /\b(?:otp|codes?|verification|one\s+time\s+password)\b/i,
+  find_files:
+    /\b(?:files?|pdfs?|documents?|downloads?|downloaded|excel|ppt|cv|marksheets?|certificates?|aadhaa?r|payslips?|hall\s?ticket)\b|\b(?:my|the)\s+resume\b/i,
   get_expense_summary: /\b(?:spen[dt]\w*|expens\w*|money|paid|payments?|bank|upi|transactions?|cost\s+me)\b/i,
   control_ir_appliance: /\b(?:tv|television|ac|air\s?con\w*|fan|remote)\b/i,
   ring_phone: /\b(?:find|lost|cannot\s+find|can['’]?t\s+find|where['’]?s|where\s+is)\b.*\b(?:phone|mobile)\b|\b(?:phone|mobile)\b.*\bring\b|\bring\s+(?:my\s+)?(?:phone|mobile)\b/i,
@@ -156,7 +162,7 @@ const HINTS: Record<string, RegExp> = {
 const ONLY_WHEN_MEANT = new Set([
   'perform_ui_action', 'get_screen_elements', 'pause_accessibility', 'list_installed_apps', 'fetch_url', 'open_url', 'send_telegram', 'send_email', 'save_contact',
   'dismiss_notifications', 'cancel_reminder', 'delete_calendar_event', 'open_clock', 'set_clipboard', 'get_clipboard', 'ring_phone', 'control_ir_appliance',
-  'reply_to_notification', 'save_memory', 'forget_memory', 'search_past_chats', 'open_system_setting', 'list_reminders',
+  'reply_to_notification', 'save_memory', 'forget_memory', 'search_past_chats', 'open_system_setting', 'list_reminders', 'find_files',
 ]);
 
 /** More than this and a small model gets slower and picks worse. */

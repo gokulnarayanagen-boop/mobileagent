@@ -52,6 +52,7 @@ import {
 } from './src/native/NetSecrets';
 import { DEFAULT_CLOUD } from './src/cloud/CloudEngine';
 import { Files, isCancel, type PickedFile } from './src/native/Files';
+import { PhoneFiles } from './src/native/PhoneFiles';
 import {
   backupFileName,
   buildBackup,
@@ -280,6 +281,14 @@ function mapPermissionsToItems(
       kind: 'system_service',
       enabled: status.notificationListener,
       capabilities: ['get_recent_notifications', 'reply_to_notification'],
+    },
+    {
+      id: 'files',
+      title: 'Files on this phone',
+      subtitle: 'Optional · finds a file by its name, opens it when you tap',
+      kind: 'system_service',
+      enabled: !!status.files,
+      capabilities: ['find_files'],
     },
     {
       id: 'accessibility',
@@ -1537,6 +1546,9 @@ function AppShell() {
         } else {
           await DeviceAgent.openSystemSetting('accessibility');
         }
+      } else if (id === 'files') {
+        await PhoneFiles.changeAccess();
+        refreshNativeState();
       } else if (id === 'overlay') {
         await DeviceAgent.openSystemSetting('overlay');
       } else if (id === 'battery_unrestricted') {
