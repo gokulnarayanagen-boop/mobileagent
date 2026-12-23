@@ -11,6 +11,7 @@ import { attachmentMeta, kindLabel } from '../../attachments/Attachments';
 import type { Attachment } from '../../types/ui';
 import { colors, tints } from '../theme';
 import { Text } from '../Text';
+import { showPhotos } from './PhotoViewer';
 
 const fileUri = (path: string) => (path.startsWith('file://') ? path : `file://${path}`);
 
@@ -71,14 +72,14 @@ export const SentAttachments: React.FC<{ attachments: Attachment[] }> = ({
           a.width && a.height ? Math.min(1.6, Math.max(0.6, a.width / a.height)) : 1;
         const w = images.length > 1 ? 112 : 200;
         return (
-          <Image
+          <TouchableOpacity
             key={a.id}
-            accessible
-            accessibilityLabel={`Photo ${a.name}, ${attachmentMeta(a)}`}
-            source={{ uri: fileUri(a.path) }}
-            style={[styles.sentImage, { width: w, height: Math.round(w / ratio) }]}
-            resizeMode="cover"
-          />
+            accessibilityRole="imagebutton"
+            accessibilityLabel={`Photo ${a.name}, ${attachmentMeta(a)}. Show it big`}
+            activeOpacity={0.85}
+            onPress={() => showPhotos(images.map(x => ({ path: x.path, title: x.name, note: attachmentMeta(x), stays: x.staysHere })), images.indexOf(a))}>
+            <Image source={{ uri: fileUri(a.path) }} style={[styles.sentImage, { width: w, height: Math.round(w / ratio) }]} resizeMode="cover" />
+          </TouchableOpacity>
         );
       })}
       {docs.map(a => (

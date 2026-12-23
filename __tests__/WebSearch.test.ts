@@ -15,7 +15,6 @@ import {
   parseBrave,
   parseDuckInstant,
   parseSearxng,
-  parseWikipedia,
   personalNames,
   resultsForModel,
   sanitizeQuery,
@@ -98,15 +97,6 @@ describe('result parsing', () => {
     });
     expect(ddg.results[0].snippet).toBe('Lima is the capital of Peru.');
     expect(ddg.answer).toBeUndefined();
-    expect(
-      parseWikipedia({ query: { search: [{ title: 'Peru', snippet: 'country in <span>South America</span>' }] } })[0],
-    ).toEqual({
-      title: 'Peru',
-      url: 'https://en.wikipedia.org/wiki/Peru',
-      snippet: 'country in South America',
-      site: 'en.wikipedia.org',
-      age: undefined,
-    });
   });
 
   test('model notes are numbered for citations; Basic mode lists them', () => {
@@ -191,7 +181,7 @@ describe('agent turns with web search', () => {
       urls.push(url);
       const body = url.includes('duckduckgo')
         ? { AbstractText: 'Lima is the capital of Peru.', AbstractURL: 'https://en.wikipedia.org/wiki/Lima', Heading: 'Lima' }
-        : { query: { search: [{ title: 'Peru', snippet: 'Country' }] } };
+        : { query: { pages: { 1: { index: 1, title: 'Peru', extract: 'Peru is a country in South America. Its capital is Lima.', fullurl: 'https://en.wikipedia.org/wiki/Peru' } } } };
       return { status: 200, text: async () => JSON.stringify(body) };
     }) as unknown as typeof fetch;
 
@@ -206,14 +196,11 @@ describe('agent turns with web search', () => {
     );
     const done = s.traces.find(t => t.toolName === 'web_search' && t.status === 'success');
     expect(done?.args.query).toBe('capital of Peru');
-    // Searches carry only the cleaned words; the Wikipedia summary asks for a found article by name.
-    const searches = urls.filter(u => !u.includes('/page/summary/'));
-    expect(searches.every(u => u.includes('capital%20of%20Peru'))).toBe(true);
-    expect(urls.filter(u => u.includes('/page/summary/'))).toEqual([
-      'https://en.wikipedia.org/api/rest_v1/page/summary/Peru',
-    ]);
+    // Only the cleaned words leave the phone.
+    expect(urls).toHaveLength(2);
+    expect(urls.every(u => u.includes('capital%20of%20Peru'))).toBe(true);
     expect(s.sources.map(x => x.site)).toEqual(['en.wikipedia.org', 'en.wikipedia.org']);
-    expect(s.deltas[s.deltas.length - 1]).toContain('Lima is the capital of Peru.');
+    expect(s.deltas[s.deltas.length - 1]).toContain('Its capital is Lima. [1]');
   });
 
   test('"Ask before searching" shows a card and sends nothing', async () => {

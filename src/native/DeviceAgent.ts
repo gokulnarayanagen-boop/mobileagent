@@ -1,4 +1,5 @@
 import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import type { FoundPhotos, PhotoQuery } from '../files/photos';
 import type { FileQuery, PhoneFile } from '../files/searchFiles';
 import { PhoneFiles } from './PhoneFiles';
 
@@ -316,6 +317,10 @@ export const DeviceAgent = {
     return PhoneFiles.allowed();
   },
 
+  async findPhotos(q: PhotoQuery): Promise<FoundPhotos> {
+    return PhoneFiles.photos(q);
+  },
+
   async findFiles(q: FileQuery): Promise<PhoneFile[]> {
     return PhoneFiles.find(q);
   },
@@ -394,6 +399,11 @@ export const DeviceAgent = {
 
   async openUrlInApp(url: string, packageName: string): Promise<boolean> {
     return requireNative().openUrlInApp(url, packageName);
+  },
+
+  /** Opens these words in the Google app, or in the browser when it isn't there. */
+  async googleIt(words: string): Promise<boolean> {
+    return requireNative().googleIt(words);
   },
 
   async openUrl(url: string): Promise<string> {

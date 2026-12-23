@@ -45,6 +45,7 @@ export function buildFilesSurface(surfaceId: string, files: PhoneFile[], shown =
     icon: iconOf(f.name),
     title: f.name,
     subtitle: `${placeLabel(f.path)} · ${dateLabel(f.modified, now)} · ${sizeLabel(f.size)}`,
+    ...(EXTENSIONS.image.includes(extOf(f.name)) ? { photo: { path: f.path, name: f.name, size: f.size, at: f.modified } } : null),
     openLabel: `Open ${fileKind(f.name)} ${f.name}`,
     open: { name: 'file_open', payload: { path: f.path, name: f.name } },
     share: { name: 'file_share', payload: { path: f.path, name: f.name } },
@@ -75,13 +76,13 @@ export function buildFileAccessSurface(surfaceId: string, args: Record<string, u
         rootId: 'root',
         components: [
           { id: 'root', component: 'Card', tone: 'default', children: ['title', 'text', 'allow'] },
-          { id: 'title', component: 'Text', variant: 'title', text: 'Let Dex look for files' },
+          { id: 'title', component: 'Text', variant: 'title', text: args.photos ? 'Let Dex show your photos' : 'Let Dex look for files' },
           {
             id: 'text',
             component: 'Text',
             variant: 'body',
             tone: 'secondary',
-            text: 'On the next page, turn on “Allow access to manage all files” for Dex, then come back. Dex only looks at file names, and opens a file only when you tap it. Nothing leaves this phone unless you share it.',
+            text: 'On the next page, turn on “Allow access to manage all files” for Dex, then come back. Dex looks at names and dates only, opens a file when you tap it, and a picture to show it to you. Nothing leaves this phone unless you share it.',
           },
           { id: 'allow', component: 'Button', label: 'Turn on file access', variant: 'primary', action: { name: 'files_allow', payload: { args } } },
         ],
@@ -106,6 +107,8 @@ export function buildFileAccessOnSurface(surfaceId: string): A2UIMessage[] {
     },
   ];
 }
+
+export const PHOTOS_NEED_ACCESS = 'To show your photos here, Dex needs Android’s **All files access**. It is off now.';
 
 export const sayNeedsAccess = (label: string): string =>
   `To find ${label ? `“${label}”` : 'your files'}, Dex needs Android’s **All files access**. It is off now.`;

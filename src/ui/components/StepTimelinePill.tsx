@@ -72,6 +72,7 @@ const STEP_LABELS: Record<string, [string, string]> = {
   cancel_reminder: ['Removing the reminder', 'Removed the reminder'],
   get_calendar_events: ['Reading your calendar', 'Read your calendar'],
   add_calendar_event: ['Adding the event', 'Added the event'],
+  find_photos: ['Looking through your photos', 'Looked through your photos'],
   find_files: ['Looking through file names', 'Looked through file names'],
   fetch_url: ['Reading the page', 'Read the page'],
   save_memory: ['Saving to memory', 'Saved to memory'],

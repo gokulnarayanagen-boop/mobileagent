@@ -1,4 +1,5 @@
 import { AppState, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import type { FoundPhotos, PhotoQuery } from '../files/photos';
 import type { FileQuery, PhoneFile } from '../files/searchFiles';
 import type { PickedFile } from './Files';
 
@@ -53,6 +54,18 @@ export const PhoneFiles = {
 
   find(q: FileQuery): Promise<PhoneFile[]> {
     return need().find(q);
+  },
+  /** By date and folder, from the phone's own list; no photo is opened for it. */
+  photos(q: PhotoQuery): Promise<FoundPhotos> {
+    return need().photos(q);
+  },
+  /** A small copy to show, at most `side` long, as an address for <Image>. */
+  preview(path: string, side: number): Promise<string> {
+    return native ? native.preview(path, Math.round(side)) : Promise.reject(new Error('Pictures are only on the phone'));
+  },
+  /** A web picture, fetched when the user shares it or asks about it. */
+  fetchPicture(url: string): Promise<string> {
+    return need().fetchPicture(url);
   },
   open(path: string): Promise<boolean> {
     return need().open(path);

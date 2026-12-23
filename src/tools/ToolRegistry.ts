@@ -21,6 +21,7 @@ import { ExpenseExclusions, ManualExpenses } from '../agent/ExpenseExclusions';
 import { withKinds } from '../day/ownKinds';
 import type { FileToolResult } from '../files/fileCard';
 import { askFromArgs } from '../files/findFile';
+import { photoQuery, photosFromArgs, type PhotoToolResult } from '../files/photos';
 import { searchFiles } from '../files/searchFiles';
 import { PaymentChoices } from '../day/payments';
 import type { ToolPolicyItem, UserPreferences } from '../types/ui';
@@ -677,6 +678,17 @@ export const TOOL_SPECS: Record<string, ToolSpec> = {
       return searchFiles(ask, q => device.findFiles(q));
     },
   },
+  find_photos: {
+    name: 'find_photos',
+    description: 'Show photos or screenshots that are on this phone, by date or folder: the last ones, yesterday, last week, WhatsApp.',
+    parametersHint: '{"when": "yesterday", "count": 10, "album": "screenshots"}',
+    defaultConfirm: false,
+    execute: async (args, device): Promise<PhotoToolResult> => {
+      const ask = photosFromArgs(args);
+      if (!(await device.filesAllowed())) return { needsAccess: true };
+      return device.findPhotos(photoQuery(ask));
+    },
+  },
   fetch_url: {
     name: 'fetch_url',
     description: 'Open a web link and return its readable text (title + body).',
@@ -821,6 +833,7 @@ const TOOL_LINES: Record<string, string> = {
   get_latest_otp: '(copy: true|false): the latest OTP or code received',
   dismiss_notifications: '(appFilter: app name or empty): clear notifications',
   get_expense_summary: '(period: today|yesterday|week|month): money spent',
+  find_photos: '(when, count, album: camera|screenshots|whatsapp): show photos on this phone',
   find_files: '(query: words in the file name, type: pdf|word|excel|image|any): find a file on this phone',
   fetch_url: '(url): read a web page',
   save_memory: '(text): remember a lasting fact about the user, never passwords or OTPs',

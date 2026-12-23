@@ -66,9 +66,16 @@ export function visibleText(text: string): string {
   return text.replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '').replace(/^[\s\S]*?<\/think>/i, '').trim();
 }
 
+/** Notes above a reply ("Not checked online…") and source numbers are for the reader; the model would copy them. */
+const spokenPart = (m: ChatMessage): string => {
+  if (m.role !== 'assistant') return visibleText(m.text);
+  const text = visibleText(m.text).replace(/^_[^_\n]+_\n\n(?=\S)/, '');
+  return m.sources?.length ? text.replace(/[ \t]*\[\d{1,2}\](?!\()/g, '') : text;
+};
+
 /** A message as the model re-reads it: words plus the text of its attachments. */
 export function modelText(m: ChatMessage): string {
-  return messageTextWithAttachments(visibleText(m.text), m.attachments);
+  return messageTextWithAttachments(spokenPart(m), m.attachments);
 }
 
 function asLlama(m: ChatMessage, max = PER_MESSAGE_CHARS): LlamaMessage {

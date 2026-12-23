@@ -28,6 +28,7 @@ import {
   Mic,
   Plus,
   RotateCcw,
+  Search,
   Sparkles,
   Square,
   SquarePen,
@@ -44,13 +45,16 @@ import {
   nextAgentId,
   runAgentTurn,
 } from '../../agent/AgentOrchestrator';
+import { isPersonalTool } from '../../cloud/CloudEngine';
 import { llamaEngine } from '../../llm/LlamaEngine';
+import { googleWords } from '../../web/facts';
 import { MemoryBank } from '../../memory/MemoryBank';
 import { buildDraftRecipientUpdate } from '../../agent/RealSurfaceBuilder';
 import { parseYesNo, voiceCardAction } from '../../voice/VoiceConfirm';
 import { readableReply } from '../chatPreview';
 import { MarkdownText } from '../components/MarkdownText';
 import { ModelLoadingCard } from '../components/ModelLoadingCard';
+import { PhotoViewer } from '../components/PhotoViewer';
 import { SourcesRow } from '../components/SourcesRow';
 import { ThinkingRow } from '../components/ThinkingRow';
 import { markdownToPlain, splitThinking } from '../markdown/parse';
@@ -834,7 +838,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     [onUpdateSession, session.id],
   );
 
-  const askAboutFileRef = useRef<(path: string, name: string) => Promise<void>>(async () => {});
+  const askAboutFileRef = useRef<(path: string, name: string, stays?: boolean) => Promise<void>>(async () => {});
 
   /** Card buttons that change the card itself rather than start a turn. */
   const handleLocalAction = useCallback(
@@ -1169,7 +1173,7 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
   };
 
   /** "Ask Dex" on a file that was found: a copy goes with the next message, and stays on this phone. */
-  askAboutFileRef.current = async (path: string, name: string) => {
+  askAboutFileRef.current = async (path: string, name: string, stays = true) => {
     if (!path || readingLabel) return;
     if (pendingAtts.length >= 4) {
       Alert.alert('Up to 4 at a time', 'Send these first, then add more.');
@@ -1178,8 +1182,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
     setVoiceOpen(false);
     setReadingLabel(`Reading ${name}…`);
     try {
-      const att = await readAttachment(await PhoneFiles.attach(path), Files);
-      setPendingAtts(prev => [...prev, { ...att, staysHere: true }]);
+      const att = await readAttachment({ ...(await PhoneFiles.attach(path)), name }, Files);
+      setPendingAtts(prev => [...prev, stays ? { ...att, staysHere: true } : att]);
       setTimeout(() => inputRef.current?.focus(), 60);
     } catch (e) {
       Alert.alert('Couldn’t read it', (e as Error)?.message ?? 'Try again.');
@@ -1493,6 +1497,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                 !msg.isStreaming &&
                 Array.isArray(msg.followUps) &&
                 msg.followUps.length > 0;
+              const asked = session.messages[idx - 1];
+              const google = msg.isStreaming || !msg.text ? null : googleWords(asked?.role === 'user' ? asked : undefined, msg, isPersonalTool);
               return (
                 <View key={msg.id} style={styles.assistantTurn}>
                   {msg.cloudModel ? (
@@ -1612,6 +1618,18 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
                       <TouchableOpacity accessibilityRole="button" accessibilityLabel="Try again" activeOpacity={0.7} style={styles.msgIcon} onPress={() => handleRetryMessage(idx)}>
                         <RotateCcw size={19} color={colors.textMuted} />
                       </TouchableOpacity>
+                      {google ? (
+                        <TouchableOpacity
+                          accessibilityRole="button"
+                          accessibilityLabel={`Google it: ${google}`}
+                          activeOpacity={0.7}
+                          hitSlop={{ top: 5, bottom: 5 }}
+                          style={styles.googleBtn}
+                          onPress={() => DeviceAgent.googleIt(google).catch(e => Alert.alert('Couldn’t open Google', (e as Error)?.message ?? 'Try again.'))}>
+                          <Search size={15} color={colors.accentBright} strokeWidth={2.4} />
+                          <Text style={styles.googleText}>Google it</Text>
+                        </TouchableOpacity>
+                      ) : null}
                     </View>
                   ) : null}
 
@@ -1813,6 +1831,8 @@ export const AgentScreen: React.FC<AgentScreenProps> = ({
           </View>
         )}
       </View>
+
+      <PhotoViewer onAsk={(path, name, stays) => askAboutFileRef.current(path, name, stays)} />
 
       <VoiceOverlay
         visible={voiceOpen}
@@ -2130,6 +2150,23 @@ const styles = StyleSheet.create({
     height: 44,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  googleBtn: {
+    height: 34,
+    marginLeft: 6,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 13,
+    borderRadius: 17,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  googleText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.accentBright,
   },
   msgActionBtn: {
     height: 44,

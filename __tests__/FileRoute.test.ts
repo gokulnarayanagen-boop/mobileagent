@@ -1,11 +1,13 @@
 /** Files through the real reply engine: found without the model, never sent to the cloud. */
 import { createAgentOrchestrator, type AgentContext } from '../src/agent/AgentOrchestrator';
 import * as Cloud from '../src/cloud/CloudEngine';
+import { buildFilesSurface } from '../src/files/fileCard';
 import { NetSecrets } from '../src/native/NetSecrets';
 import type { ChatMessage } from '../src/types/ui';
 
 const D = '/storage/emulated/0/Download/';
 const FILES = ['Asha_Resume_2024.pdf', 'Goa trip plan.pdf', 'EAadhaar_01.pdf'].map((name, i) => ({ name, path: D + name, size: 1000, modified: Date.now() - (i + 1) * 86400000 }));
+const PHOTOS = [1, 2, 3].map(i => ({ name: `IMG_${i}.jpg`, path: `/storage/emulated/0/DCIM/Camera/IMG_${i}.jpg`, size: 1000, at: Date.now() - i * 1000, width: 3000, height: 4000 }));
 const APPS = [{ label: 'WhatsApp', packageName: 'com.whatsapp' }, { label: 'Files', packageName: 'com.files' }];
 
 function phone(opts: { allowed?: boolean; model?: string; apps?: typeof APPS; preferences?: object } = {}) {
@@ -15,6 +17,7 @@ function phone(opts: { allowed?: boolean; model?: string; apps?: typeof APPS; pr
       calls.push(name);
       if (name === 'filesAllowed') return opts.allowed ?? true;
       if (name === 'findFiles') return FILES.filter(f => !a[0].words.length || a[0].words.some((w: string) => f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(w)));
+      if (name === 'findPhotos') return { photos: PHOTOS.slice(0, a[0].limit), total: PHOTOS.length };
       if (name === 'listInstalledApps') return opts.apps ?? APPS;
       if (name === 'openApp') return APPS.find(x => x.packageName === a[0]);
       if (name === 'getRecentNotifications' || name === 'searchContacts' || name === 'readSms') return [];
@@ -94,6 +97,52 @@ test('the model can look too, and what it found is said as it is', async () => {
 test('asked from another device: the names are in the words', async () => {
   const r = await phone().say('find my resume', { skipMeshForward: true });
   expect(r.reply).toBe('Found **Asha_Resume_2024.pdf** in Downloads.\n- Asha_Resume_2024.pdf (Downloads)');
+});
+
+describe('photos on this phone', () => {
+  test('a row in the chat, without the model', async () => {
+    const p = phone();
+    const r = await p.say('show my last 2 photos');
+    expect(r.reply).toBe('Your last 2 photos, the newest first. Tap one to see it big.');
+    expect(r.cards[0][1]).toMatchObject({ component: 'PhotoRow', photos: [{ name: 'IMG_1.jpg' }, { name: 'IMG_2.jpg' }] });
+    expect(p.generate).not.toHaveBeenCalled();
+    expect((await p.say('show me my screenshots')).calls).toContain('findPhotos');
+  });
+
+  test('access is off: a button that goes on with the same photos', async () => {
+    const r = await phone({ allowed: false }).say('show my last 2 photos');
+    expect(r.reply).toMatch(/^To show your photos here/);
+    expect(r.calls).not.toContain('findPhotos');
+    const button = r.cards[0].find((c: any) => c.component === 'Button');
+    const after = await phone().tap('files_allow', button.action.payload);
+    expect(after.reply).toBe('Your last 2 photos, the newest first. Tap one to see it big.');
+    expect(after.cards[1][1].photos).toHaveLength(2);
+  });
+
+  test('"open my photos" is still the gallery app, and tigers are not looked for on the phone', async () => {
+    const apps = [...APPS, { label: 'Gallery', packageName: 'com.vivo.gallery' }];
+    expect((await phone({ apps }).say('open my photos')).calls).not.toContain('findPhotos');
+    expect((await phone().say('show me pictures of tigers')).calls).not.toContain('findPhotos');
+  });
+
+  test('asked from another device: no pictures are sent, only how many', async () => {
+    const r = await phone().say('show photos from today', { skipMeshForward: true });
+    expect(r.reply).toBe('3 photos today. Open Dex on that device to see them.');
+    expect(r.cards).toEqual([]);
+  });
+
+  test('the model can show them too, and nothing about them goes to the cloud', async () => {
+    const r = await phone({ model: '<tool_call>{"name":"show_photos","arguments":{"when":"today"}}</tool_call>' }).say('i want to look back at the pics from today, the nice ones');
+    expect(r.reply).toBe('3 photos today. Tap one to see it big.');
+    expect(Cloud.isPersonalTool('find_photos')).toBe(true);
+  });
+
+  test('a picture file that was found has a preview', () => {
+    const card = buildFilesSurface('s', [{ name: 'Aadhaar.jpg', path: `${D}Aadhaar.jpg`, size: 5, modified: 9 }, { name: 'a.pdf', path: `${D}a.pdf`, size: 5, modified: 9 }]) as any[];
+    const [, first, second] = card[1].updateComponents.components;
+    expect(first.photo).toEqual({ path: `${D}Aadhaar.jpg`, name: 'Aadhaar.jpg', size: 5, at: 9 });
+    expect(second.photo).toBeUndefined();
+  });
 });
 
 describe('a file found on the phone never goes to Smart answers', () => {

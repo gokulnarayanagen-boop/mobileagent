@@ -606,6 +606,15 @@ export function describeToolRun(
         outcome,
       };
     }
+    case 'find_photos':
+      if ((run.result as { needsAccess?: boolean } | null)?.needsAccess) return null;
+      return {
+        category: 'phone',
+        toolName,
+        title: run.ok ? 'Showed photos' : 'Couldn’t look for photos',
+        detail: run.ok ? 'by date and folder, on this phone' : fail,
+        outcome,
+      };
     case 'get_expense_summary':
       return {
         category: 'messages',

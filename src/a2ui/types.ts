@@ -16,7 +16,8 @@ export type A2UIComponentType =
   | 'ListItem'
   | 'FileItem'
   | 'Image'
-  | 'ImageStrip';
+  | 'ImageStrip'
+  | 'PhotoRow';
 
 export interface A2UIActionBinding {
   name: string;

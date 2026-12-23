@@ -34,6 +34,9 @@ import {
 } from 'lucide-react-native';
 import { ActionButton } from '../ui/components/ActionButton';
 import { IconChip } from '../ui/components/IconChip';
+import { PhotoRow, type RowPhoto, viewOf } from '../ui/components/PhotoRow';
+import { showPhotos } from '../ui/components/PhotoViewer';
+import { Thumb } from '../ui/components/Thumb';
 import { ToggleSwitch } from '../ui/components/ToggleSwitch';
 import {
   card as colors,
@@ -43,6 +46,7 @@ import {
   type TintName,
   typography,
 } from '../ui/theme';
+import { webPicture } from '../web/webPicture';
 import { getByPointer, resolveValue } from './engine';
 import type {
   A2UIActionBinding,
@@ -380,7 +384,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
         const img = (
           <View style={styles.imageWrap}>
             <Image
-              source={{ uri: url }}
+              source={webPicture(url)}
               style={[styles.image, { height }]}
               resizeMode="cover"
               accessibilityIgnoresInvertColors
@@ -388,12 +392,18 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
             {caption ? <Text style={styles.imageCaption}>{caption}</Text> : null}
           </View>
         );
-        return /^https:\/\//i.test(link) ? (
-          <TouchableOpacity accessibilityRole="imagebutton" onPress={() => Linking.openURL(link)}>
+        const page = /^https:\/\//i.test(link) ? link : undefined;
+        const label = caption || String(resolve(node.label) ?? 'Picture');
+        return (
+          <TouchableOpacity
+            accessibilityRole="imagebutton"
+            accessibilityLabel={`${label}. Show it big`}
+            activeOpacity={0.85}
+            onPress={() => {
+              if (!showPhotos([{ web: url, title: label, link: page }]) && page) Linking.openURL(page).catch(() => {});
+            }}>
             {img}
           </TouchableOpacity>
-        ) : (
-          img
         );
       }
 
@@ -412,11 +422,11 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
               <TouchableOpacity
                 key={`${it.url}_${i}`}
                 accessibilityRole="imagebutton"
-                accessibilityLabel={it.caption || 'Picture'}
-                disabled={!it.link || !/^https:\/\//i.test(it.link)}
-                onPress={() => it.link && Linking.openURL(it.link)}>
+                accessibilityLabel={`${it.caption || 'Picture'}. Show it big`}
+                activeOpacity={0.85}
+                onPress={() => showPhotos(items.map(x => ({ web: x.url!, title: x.caption || 'Picture', link: /^https:\/\//i.test(x.link ?? '') ? x.link : undefined })), i)}>
                 <Image
-                  source={{ uri: it.url }}
+                  source={webPicture(it.url!)}
                   style={[styles.stripImage, { height, width: Math.round(height * 1.25) }]}
                   resizeMode="cover"
                   accessibilityIgnoresInvertColors
@@ -426,6 +436,10 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
           </ScrollView>
         );
       }
+
+      // Photos on this phone.
+      case 'PhotoRow':
+        return <PhotoRow photos={((node.photos ?? []) as RowPhoto[]).filter(p => typeof p?.path === 'string')} />;
 
       case 'Spacer': {
         const size = typeof node.size === 'number' ? node.size : spacing.sm;
@@ -824,6 +838,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
       case 'FileItem': {
         const look = listIconLook(String(resolve(node.icon) ?? 'DOC'));
         const title = String(resolve(node.title) ?? '');
+        const photo = node.photo as RowPhoto | undefined;
         const small = [
           { label: 'Share', say: `Share ${title}`, binding: node.share as A2UIActionBinding | undefined },
           { label: 'Ask Dex', say: `Ask Dex about ${title}`, binding: node.ask as A2UIActionBinding | undefined },
@@ -835,8 +850,10 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
               accessibilityLabel={String(resolve(node.openLabel) ?? `Open ${title}`)}
               activeOpacity={0.78}
               style={styles.fileOpen}
-              onPress={() => dispatchAction(node.open as A2UIActionBinding | undefined)}>
-              {look.icon ? <IconChip onCard icon={look.icon} tint={look.tint} size={36} iconSize={17} /> : null}
+              onPress={() => {
+                if (!photo || !showPhotos([viewOf(photo)])) dispatchAction(node.open as A2UIActionBinding | undefined);
+              }}>
+              {photo ? <Thumb path={photo.path} side={160} style={styles.fileThumb} /> : look.icon ? <IconChip onCard icon={look.icon} tint={look.tint} size={36} iconSize={17} /> : null}
               <View style={styles.listBody}>
                 <Text style={styles.listTitle} numberOfLines={2}>
                   {title}
@@ -847,7 +864,7 @@ export const A2UISurfaceView: React.FC<A2UISurfaceViewProps> = ({
               </View>
               <ChevronRight size={16} color={colors.textMuted} />
             </TouchableOpacity>
-            <View style={styles.fileActions}>
+            <View style={[styles.fileActions, photo && styles.besideThumb]}>
               {small.map(b => (
                 <TouchableOpacity
                   key={b.label}
@@ -1257,6 +1274,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     paddingVertical: 6,
+  },
+  besideThumb: {
+    paddingLeft: 58,
+  },
+  fileThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
   },
   fileActions: {
     flexDirection: 'row',

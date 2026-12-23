@@ -1,8 +1,6 @@
 import {
-  isFactQuestion,
   parseCommons,
   parseWeather,
-  parseWikiSummary,
   picturesSubject,
   officialPlaceName,
   describeResults,
@@ -10,7 +8,6 @@ import {
   newsRegion,
   parseNewsRss,
   pickPlace,
-  relevantTo,
   wantsCurrent,
   asksWeather,
   weatherAnswer,
@@ -24,6 +21,10 @@ describe('which source', () => {
     expect(wantsCurrent('latest news')).toBe(true);
     expect(wantsCurrent('price of iPhone 16 in India')).toBe(true);
     expect(wantsCurrent('Sundar Pichai')).toBe(false);
+    // Long settled, or in the encyclopedia: not a headline.
+    expect(wantsCurrent('who won the 2011 cricket world cup')).toBe(false);
+    expect(wantsCurrent('current prime minister of India')).toBe(false);
+    expect(wantsCurrent('who won the match yesterday')).toBe(true);
   });
 
   test('the weather, mostly without the word', () => {
@@ -113,13 +114,6 @@ describe('reading results', () => {
       }),
     ).toBe('Chennai now: 29°C, cloudy · today 24–30°C, 10% chance of rain · tomorrow 22–29°C, fog · humidity 54%');
   });
-
-  test('encyclopedia hits that miss the question are dropped', () => {
-    const r = (title: string) => ({ title, url: `https://x/${title}`, snippet: '', site: 'x' });
-    expect(relevantTo('today gold rate', [r('Monetary policy'), r('Gold standard')]).map(x => x.title)).toEqual([
-      'Gold standard',
-    ]);
-  });
 });
 
 describe('pictures and facts', () => {
@@ -144,32 +138,6 @@ describe('pictures and facts', () => {
       { thumb: 'https://upload/1.png', title: 'Taj Mahal', page: 'https://commons/1' },
       { thumb: 'https://upload/2.jpg', title: 'Taj at night', page: 'https://commons/2' },
     ]);
-  });
-
-  test('Wikipedia summary with photo; disambiguation pages skipped', () => {
-    expect(
-      parseWikiSummary({
-        type: 'standard',
-        title: 'Sundar Pichai',
-        extract: 'Pichai Sundararajan is …',
-        thumbnail: { source: 'https://upload/sp.jpg' },
-        content_urls: { mobile: { page: 'https://en.m.wikipedia.org/wiki/Sundar_Pichai' } },
-      }),
-    ).toEqual({
-      title: 'Sundar Pichai',
-      extract: 'Pichai Sundararajan is …',
-      image: 'https://upload/sp.jpg',
-      url: 'https://en.m.wikipedia.org/wiki/Sundar_Pichai',
-    });
-    expect(parseWikiSummary({ type: 'disambiguation', extract: 'may refer to' })).toBeNull();
-  });
-
-  test('fact questions', () => {
-    expect(isFactQuestion('who is Sundar Pichai')).toBe(true);
-    expect(isFactQuestion("what's photosynthesis")).toBe(true);
-    expect(isFactQuestion('tell me about Nellore')).toBe(true);
-    expect(isFactQuestion('what is my battery')).toBe(false);
-    expect(isFactQuestion('send hi to amma')).toBe(false);
   });
 
   test('weather with icons', () => {

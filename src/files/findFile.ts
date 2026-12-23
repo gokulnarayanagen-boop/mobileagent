@@ -160,7 +160,7 @@ const SENT_BY: RegExp[] = [
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** A month or year back, on top of what earlier-chat search knows. */
-function timeOf(text: string, now: number): { when: FileAsk['when']; rest: string } {
+export function timeOf(text: string, now: number): { when: FileAsk['when']; rest: string } {
   const d = new Date(now);
   const month = text.match(/\b(this|last|past|previous)\s+(month|year)\b/i);
   if (month) {

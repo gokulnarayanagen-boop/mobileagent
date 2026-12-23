@@ -7,13 +7,19 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -40,6 +46,29 @@ data class FileWish(val words: List<String>, val exts: Set<String>, val since: L
         if (words.isEmpty()) return true
         val flat = PhoneFiles.flat(name)
         return words.any { it in flat }
+    }
+}
+
+/** A photo or screenshot: where it is and when it was taken, or saved when that isn't known. */
+data class PhonePhoto(val name: String, val path: String, val size: Long, val at: Long, val width: Int, val height: Int)
+
+/** Which pictures are asked for: by date and by the folder they are in, never by what is in them. */
+data class PhotoWish(val album: String, val since: Long = 0, val until: Long = 0) {
+    fun fits(path: String, folder: String, at: Long): Boolean {
+        if (since > 0 && at < since) return false
+        if (until > 0 && at >= until) return false
+        if (!PhoneFiles.isShared(path) || path.contains("/.")) return false
+        val shot = path.contains("/screenshots/", true) || path.substringAfterLast('/').startsWith("screenshot", true)
+        return when (album) {
+            "" -> !shot
+            "screenshots" -> shot
+            "camera" -> path.contains("/DCIM/", true) && !shot
+            "whatsapp" -> path.contains("/WhatsApp", true)
+            "telegram" -> path.contains("/Telegram", true)
+            "downloads" -> path.contains("/Download/", true)
+            // A folder the user named: "Goa", "Instagram".
+            else -> PhoneFiles.flat(folder).let { it.isNotEmpty() && PhoneFiles.flat(album) in it }
+        }
     }
 }
 
@@ -120,10 +149,13 @@ class PhoneFilesModule(reactContext: ReactApplicationContext) :
         private const val REQ_ACCESS = 7206
         private const val WALK_MS = 2500L
         private const val MOST_BYTES = 80L * 1024 * 1024
+        private const val MOST_KEPT = 400
+        private const val MOST_PICTURE = 25L * 1024 * 1024
         private val READABLE = setOf("txt", "md", "csv", "json", "html", "htm", "xml", "log")
     }
 
     private val executor = Executors.newSingleThreadExecutor()
+    private val drawing = Executors.newFixedThreadPool(3)
     private var asking: Promise? = null
 
     init {
@@ -239,8 +271,174 @@ class PhoneFilesModule(reactContext: ReactApplicationContext) :
         }
     }
 
-    /** The file the user tapped, checked again: still there, and in shared storage. */
+    /** The newest photos of a time or a folder, and how many there are. Only the phone's own list is read here, no photo is opened. */
+    @ReactMethod
+    fun photos(query: ReadableMap, promise: Promise) {
+        executor.execute {
+            try {
+                if (!PhoneFiles.allowed(reactApplicationContext)) {
+                    promise.reject("NO_ACCESS", "Needs permission: All files access")
+                    return@execute
+                }
+                val wish = PhotoWish(query.getString("album").orEmpty(), number(query, "since"), number(query, "until"))
+                val limit = number(query, "limit").toInt().coerceIn(1, 300)
+                val found = ArrayList<PhonePhoto>()
+                @Suppress("DEPRECATION")
+                val columns = arrayOf(
+                    MediaStore.Images.Media.DATA, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE,
+                    MediaStore.Images.Media.DATE_TAKEN, MediaStore.Images.Media.DATE_MODIFIED, MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                    MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.ORIENTATION,
+                )
+                reactApplicationContext.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, columns, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val path = c.getString(0) ?: continue
+                        // Pictures from chats and the web carry no date taken.
+                        val at = c.getLong(3).takeIf { it > 0 } ?: (c.getLong(4) * 1000)
+                        if (!wish.fits(path, c.getString(5).orEmpty(), at)) continue
+                        val turned = c.getInt(8) % 180 != 0
+                        found.add(
+                            PhonePhoto(
+                                c.getString(1) ?: path.substringAfterLast('/'), path, c.getLong(2), at,
+                                c.getInt(if (turned) 7 else 6), c.getInt(if (turned) 6 else 7),
+                            ),
+                        )
+                    }
+                }
+                val list = Arguments.createArray()
+                // The list can lag behind: only what is still there.
+                found.sortedByDescending { it.at }.asSequence().filter { File(it.path).isFile }.take(limit).forEach { f ->
+                    list.pushMap(Arguments.createMap().apply {
+                        putString("name", f.name)
+                        putString("path", f.path)
+                        putDouble("size", f.size.toDouble())
+                        putDouble("at", f.at.toDouble())
+                        putInt("width", f.width)
+                        putInt("height", f.height)
+                    })
+                }
+                // Counted first: the list is empty once it has been put in the answer.
+                val total = if (list.size() < limit) list.size() else found.size
+                promise.resolve(Arguments.createMap().apply {
+                    putArray("photos", list)
+                    putInt("total", total)
+                })
+            } catch (e: Exception) {
+                promise.reject("PHOTOS_ERROR", e.message ?: "Couldn’t look for photos", e)
+            }
+        }
+    }
+
+    /** Read at about the size needed (50 megapixels would not fit in memory whole) and turned the right way up. */
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun decode(file: File, side: Int): Bitmap =
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val scale = side.toFloat() / maxOf(info.size.width, info.size.height)
+            if (scale < 1f) decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+
+    private fun decodeOld(file: File, side: Int): Bitmap {
+        val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.path, size)
+        var sample = 1
+        while (maxOf(size.outWidth, size.outHeight) / (sample * 2) >= side) sample *= 2
+        val read = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: throw IllegalStateException("That picture couldn’t be opened.")
+        val turn = try {
+            ExifInterface(file.path).rotationDegrees.toFloat()
+        } catch (_: Exception) {
+            0f
+        }
+        val scale = (side.toFloat() / maxOf(read.width, read.height)).coerceAtMost(1f)
+        return if (turn == 0f && scale == 1f) read
+        else Bitmap.createBitmap(read, 0, 0, read.width, read.height, Matrix().apply { postScale(scale, scale); postRotate(turn) }, true)
+    }
+
+    /** A picture made small enough to show, the right way up: at most `side` long. Kept in the app's cache. */
+    private fun smaller(file: File, side: Int): File {
+        val dir = File(reactApplicationContext.cacheDir, "previews").apply { mkdirs() }
+        val out = File(dir, "${Integer.toHexString(file.path.hashCode())}_${file.lastModified()}_${file.length()}_$side.jpg")
+        if (out.isFile && out.length() > 0) {
+            out.setLastModified(System.currentTimeMillis())
+            return out
+        }
+        val drawn = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) decode(file, side) else decodeOld(file, side))
+        // Written whole before it gets its name, so a half-written one is never shown.
+        val part = File(dir, "${out.name}.${Thread.currentThread().id}")
+        part.outputStream().use {
+            // Stickers and logos can be see-through: on white, not black.
+            val solid = if (!drawn.hasAlpha()) drawn else Bitmap.createBitmap(drawn.width, drawn.height, Bitmap.Config.ARGB_8888).also { b ->
+                android.graphics.Canvas(b).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(drawn, 0f, 0f, null) }
+            }
+            solid.compress(Bitmap.CompressFormat.JPEG, 86, it)
+        }
+        part.renameTo(out)
+        val kept = dir.listFiles().orEmpty()
+        if (kept.size > MOST_KEPT) kept.sortedBy { it.lastModified() }.take(kept.size - MOST_KEPT / 2).forEach { it.delete() }
+        return out
+    }
+
+    @ReactMethod
+    fun preview(path: String, side: Int, promise: Promise) {
+        drawing.execute {
+            try {
+                promise.resolve("file://${smaller(tapped(path), side.coerceIn(64, 2600)).path}")
+            } catch (e: OutOfMemoryError) {
+                promise.reject("TOO_BIG", "That picture is too big to show.")
+            } catch (e: IllegalStateException) {
+                promise.reject("PREVIEW_ERROR", e.message, e)
+            } catch (e: Exception) {
+                promise.reject("PREVIEW_ERROR", "That picture couldn’t be opened.", e)
+            }
+        }
+    }
+
+    /** A picture from the web that the user is looking at, saved in the app's cache to share it or ask about it. */
+    @ReactMethod
+    fun fetchPicture(url: String, promise: Promise) {
+        drawing.execute {
+            try {
+                if (!url.startsWith("https://")) throw IllegalStateException("That picture can’t be fetched.")
+                val ask = okhttp3.Request.Builder().url(url).header("User-Agent", PrivateHttp.USER_AGENT).build()
+                PrivateHttp.client.newCall(ask).execute().use { reply ->
+                    val body = reply.body
+                    val type = reply.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+                    val ext = mapOf("image/jpeg" to "jpg", "image/png" to "png", "image/webp" to "webp", "image/gif" to "gif")[type]
+                    if (!reply.isSuccessful || body == null || ext == null) throw IllegalStateException("That picture couldn’t be fetched.")
+                    val dir = File(reactApplicationContext.cacheDir, "pictures").apply { mkdirs() }
+                    dir.listFiles().orEmpty().filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }.forEach { it.delete() }
+                    val out = File(dir, "picture_${Integer.toHexString(url.hashCode())}.$ext")
+                    out.outputStream().use { to ->
+                        val from = body.byteStream()
+                        val buf = ByteArray(32 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val n = from.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MOST_PICTURE) throw IllegalStateException("That picture is too big.")
+                            to.write(buf, 0, n)
+                        }
+                    }
+                    promise.resolve(out.path)
+                }
+            } catch (e: java.io.IOException) {
+                promise.reject("NO_INTERNET", "The picture couldn’t be fetched. Check the internet.", e)
+            } catch (e: Exception) {
+                promise.reject("FETCH_ERROR", e.message ?: "That picture couldn’t be fetched.", e)
+            }
+        }
+    }
+
+    /** Dex's own copies: what the user attached to a chat, and pictures fetched to share. */
+    private fun isOwnCopy(file: File): Boolean =
+        listOf(File(reactApplicationContext.filesDir, "attachments"), File(reactApplicationContext.cacheDir, "pictures"))
+            .any { file.path.startsWith("${it.canonicalPath}/") }
+
+    /** The file the user tapped, checked again: still there, and in shared storage or one of Dex's own copies. */
     private fun tapped(path: String): File {
+        val own = File(path.removePrefix("file://")).canonicalFile
+        if (isOwnCopy(own)) return own.takeIf { it.isFile } ?: throw IllegalStateException("That picture isn’t there any more.")
         if (!PhoneFiles.allowed(reactApplicationContext)) throw IllegalStateException("Turn on All files access for Dex first.")
         val file = File(path).canonicalFile
         if (!PhoneFiles.isShared(file.path)) throw IllegalStateException("Dex can’t open files in that folder.")

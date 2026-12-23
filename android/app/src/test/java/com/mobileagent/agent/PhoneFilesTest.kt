@@ -48,6 +48,28 @@ class PhoneFilesTest {
     }
 
     @Test
+    fun photosByDateAndFolder() {
+        val dcim = "/storage/emulated/0/DCIM/Camera/IMG_1.jpg"
+        val shot = "/storage/emulated/0/Pictures/Screenshots/Screenshot_1.png"
+        val chat = "/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/IMG-WA1.jpg"
+        assertTrue(PhotoWish("").fits(dcim, "Camera", 5))
+        assertTrue(PhotoWish("").fits(chat, "WhatsApp Images", 5))
+        assertFalse(PhotoWish("").fits(shot, "Screenshots", 5))
+        assertTrue(PhotoWish("screenshots").fits(shot, "Screenshots", 5))
+        assertTrue(PhotoWish("screenshots").fits("/storage/emulated/0/DCIM/Screenshots/a.jpg", "Screenshots", 5))
+        assertTrue(PhotoWish("camera").fits(dcim, "Camera", 5))
+        assertFalse(PhotoWish("camera").fits(chat, "WhatsApp Images", 5))
+        assertTrue(PhotoWish("whatsapp").fits(chat, "WhatsApp Images", 5))
+        assertTrue(PhotoWish("goa trip").fits("/storage/emulated/0/Pictures/Goa Trip/1.jpg", "Goa Trip", 5))
+        assertFalse(PhotoWish("goa").fits(dcim, "Camera", 5))
+        assertTrue(PhotoWish("", since = 5, until = 6).fits(dcim, "Camera", 5))
+        assertFalse(PhotoWish("", since = 5, until = 6).fits(dcim, "Camera", 6))
+        // Hidden ones, such as other people's statuses, stay hidden.
+        assertFalse(PhotoWish("whatsapp").fits("/storage/emulated/0/Android/media/com.whatsapp/WhatsApp/Media/.Statuses/a.jpg", ".Statuses", 5))
+        assertFalse(PhotoWish("").fits("/data/data/com.mobileagent/files/attachments/img.jpg", "", 5))
+    }
+
+    @Test
     fun onlySharedStorage() {
         assertTrue(PhoneFiles.isShared("/storage/emulated/0/Download/a.pdf"))
         assertTrue(PhoneFiles.isShared("/storage/1A2B-3C4D/Docs/a.pdf"))

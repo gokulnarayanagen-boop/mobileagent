@@ -76,13 +76,16 @@ import {
   cloudModelLabel,
   DEFAULT_CLOUD,
   looksHard,
+  personalTurns,
 } from '../cloud/CloudEngine';
 import { findInstalledApp } from './AppNames';
 import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, listedVideos, parseAppSearch, parsePick, readVideo, searchResults, START_RE, type FoundVideo, searchUrl, type AppSearch } from './AppSearch';
 import { parseScreenControl } from './ScreenControl';
-import { buildFileAccessOnSurface, buildFileAccessSurface, buildFilesSurface, sayNeedsAccess, type FileToolResult } from '../files/fileCard';
+import { buildFileAccessOnSurface, buildFileAccessSurface, buildFilesSurface, PHOTOS_NEED_ACCESS, sayNeedsAccess, type FileToolResult } from '../files/fileCard';
 import { argsFromAsk, askFromArgs, parseFindFile, type FileAsk } from '../files/findFile';
+import { buildPhotosSurface, parsePhotos, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
 import { placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
+import { ageFrom, asksFact, factQuery, factsForModel, factText, mayBeAboutChat, notChecked, partFor, saysNotFound } from '../web/facts';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
 import { findOnScreen, isRiskyTap, listedChoices, parseScreenQuestion, parseTapCommand, tapChoices, type TapCommand } from './TapCommand';
 import { NetSecrets, SECRET_CLOUD_KEY, SECRET_MESH_CLIENT_TOKEN } from '../native/NetSecrets';
@@ -112,7 +115,6 @@ import {
   DEFAULT_WEB_SEARCH,
   cityOffset,
   describeResults,
-  isFactQuestion,
   searchNews,
   searchWeather,
   topHeadlines,
@@ -276,6 +278,16 @@ export interface AgentContext {
 
 /** Give up waiting for a model after this long and answer without it. */
 const MODEL_WAIT_MS = 120_000;
+/** A fact is looked up at most this long before the AI answers from memory. */
+const FACT_WAIT_MS = 7_000;
+
+/** The result, or an error saying `late` when it takes too long. */
+function inTime<T>(work: Promise<T>, ms: number, late: string): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(late)), ms);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 
 export interface AgentDeps {
   llm: LlamaEngineInterface;
@@ -2152,6 +2164,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     settings: WebSearchSettings,
     freshness: 'day' | 'week' | null,
     callbacks: AgentTurnCallbacks,
+    /** Given when something else is said if the search fails; then it also isn't waited for long. */
+    onFail?: (why: string) => void,
   ): Promise<WebSearchOutcome | null> {
     const traceId = nextAgentId('tool');
     const started = Date.now();
@@ -2171,7 +2185,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       }
     };
     try {
-      const outcome = await runWebSearch(query, removed, settings, freshness);
+      const search = runWebSearch(query, removed, settings, freshness);
+      const outcome = await (onFail ? inTime(search, FACT_WAIT_MS, 'the internet is too slow right now') : search);
       log(true);
       callbacks.onToolTraceUpsert({
         id: traceId,
@@ -2200,7 +2215,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         durationMs: Date.now() - started,
         resultSummary: message,
       });
-      callbacks.onTextDelta(`I couldn’t search the web: ${message}.`);
+      if (onFail) onFail(message);
+      else callbacks.onTextDelta(`I couldn’t search the web: ${message}.`);
       return null;
     }
   }
@@ -2234,9 +2250,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     callbacks: AgentTurnCallbacks,
     /** What to look up, when it isn't simply the question. */
     look = prompt,
+    /** A fact: answered from the AI's memory, and marked so, when it can't be looked up. */
+    fact = false,
   ): Promise<void> {
     const prep = await prepareSearch(look, ctx);
     if (token.cancelled) return;
+    if (!prep.query && fact) {
+      // Only the name of someone the user knows: not a question for the web.
+      if (llm.isLoaded()) await runLocalLlmMode(prompt, history, ctx, token, callbacks);
+      else await runDirectNativeMode(prompt, ctx, token, callbacks);
+      return;
+    }
     if (!prep.query) {
       callbacks.onTextDelta(
         'After keeping your personal details private there was nothing left to search for. Try asking with more general words.',
@@ -2267,7 +2291,29 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       prep.freshness,
       token,
       callbacks,
+      fact,
     );
+  }
+
+  /** The AI's own answer to a fact, marked as not looked up. */
+  async function factFromMemory(
+    why: string,
+    prompt: string,
+    history: ChatMessage[],
+    ctx: AgentContext,
+    token: AgentCancelToken,
+    callbacks: AgentTurnCallbacks,
+  ): Promise<void> {
+    // Something on the phone was read after all: then it isn't from memory.
+    let looked = false;
+    await runLocalLlmMode(prompt, history, ctx, token, {
+      ...callbacks,
+      onToolTraceUpsert: t => {
+        if (t.toolName !== 'summarize_chat') looked = true;
+        callbacks.onToolTraceUpsert(t);
+      },
+      onTextDelta: t => callbacks.onTextDelta(looked ? t : notChecked(why) + t),
+    });
   }
 
   async function answerWithWeb(
@@ -2280,9 +2326,17 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     freshness: 'day' | 'week' | null,
     token: AgentCancelToken,
     callbacks: AgentTurnCallbacks,
+    fact = false,
   ): Promise<void> {
-    const outcome = await webSearchStep(query, removed, settings, freshness, callbacks);
-    if (!outcome || token.cancelled) return;
+    const ownAnswer = fact && llm.isLoaded();
+    let why = '';
+    const outcome = await webSearchStep(query, removed, settings, freshness, callbacks, ownAnswer ? w => { why = w; } : undefined);
+    if (token.cancelled) return;
+    if (ownAnswer && (!outcome || (outcome.results.length === 0 && !outcome.answer))) {
+      await factFromMemory(why || 'nothing was found about it', prompt, history, ctx, token, callbacks);
+      return;
+    }
+    if (!outcome) return;
     if (outcome.results.length > 0) callbacks.onSources?.(toSources(outcome));
 
     // Quick answers: no need to wait for the model.
@@ -2294,7 +2348,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
     if (outcome.kind === 'pictures' && outcome.pictures?.length) {
       const subject = picturesSubject(outcome.query) ?? outcome.query;
-      callbacks.onTextDelta(`Here are pictures of ${subject}. Tap one to open it.`);
+      callbacks.onTextDelta(`Here are pictures of ${subject}. Tap one to see it big.`);
       const sid = nextAgentId('surf_pics');
       callbacks.onA2UIMessages(buildPicturesSurface(sid, subject, outcome.pictures), sid);
       return;
@@ -2310,18 +2364,38 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onTextDelta(describeResults(outcome));
       return;
     }
-    const fact = outcome.fact;
+    const card = outcome.fact;
     const showFact = () => {
-      if (!fact?.image) return;
+      if (!card?.image) return;
       const sid = nextAgentId('surf_fact');
-      callbacks.onA2UIMessages(buildFactSurface(sid, fact), sid);
+      callbacks.onA2UIMessages(buildFactSurface(sid, card), sid);
     };
+
+    if (llm.isLoaded() && outcome.pages?.length) {
+      // Worded by the AI, but the names and numbers are the page's own.
+      const { pages } = outcome;
+      const known = [ageFrom(prompt, pages[0]), outcome.answer].filter(Boolean).join(' ') || undefined;
+      let last = '';
+      await runLocalLlmMode(prompt, history, ctx, token, { ...callbacks, onTextDelta: t => { last = t; callbacks.onTextDelta(t); } }, {
+        extraContext: factsForModel(prompt, pages, known),
+        facts: factText(prompt, pages, known),
+        fallback: `${partFor(prompt, pages[0], 320)} [1]`,
+      });
+      if (token.cancelled) return;
+      if (saysNotFound(last) && fact) {
+        callbacks.onSources?.([]);
+        await factFromMemory('the pages found didn’t say', prompt, history, ctx, token, callbacks);
+        return;
+      }
+      showFact();
+      return;
+    }
 
     if (llm.isLoaded() && (outcome.results.length > 0 || outcome.answer)) {
       showFact();
       // Read the top page for detail (same private, cookie-free request);
       // a Wikipedia summary already is that detail.
-      let pageText: string | undefined = fact?.extract;
+      let pageText: string | undefined = card?.extract;
       const top = outcome.results[0];
       if (top && !pageText) {
         const page = await executeToolWithTrace('fetch_url', { url: top.url }, callbacks);
@@ -2333,10 +2407,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       });
       return;
     }
-    if (fact) {
-      // Without a model: Wikipedia's own summary, with the photo.
-      const words = fact.extract.length > 600 ? `${fact.extract.slice(0, 599).trimEnd()}…` : fact.extract;
-      callbacks.onTextDelta(`${words} [1]`);
+    if (card) {
+      // Without a model: Wikipedia's own words, with the photo.
+      callbacks.onTextDelta(`${card.extract} [1]`);
       showFact();
       return;
     }
@@ -4338,9 +4411,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
           call.arguments = { ...call.arguments, phoneNumber: who.number, recipient: who.name };
         }
         // What was found is said as it is, with its card: names of files are not for the model to retell.
-        if (call.name === 'find_files') {
+        if (call.name === 'find_files' || call.name === 'find_photos') {
           waiting = true;
-          shown.push(await showFiles(call.arguments, token, adding, Boolean(ctx.skipMeshForward)));
+          shown.push(await (call.name === 'find_files' ? showFiles : showPhotos)(call.arguments, token, adding, Boolean(ctx.skipMeshForward)));
           continue;
         }
         const exec = await executeToolWithTrace(
@@ -4597,6 +4670,35 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     return say([sayFound(found).replace(/ Tap (?:it|one) to open it\.$/, ''), ...names].join('\n'));
   }
 
+  /** Photos on this phone by date or folder, as a row of pictures. Returns what it said. */
+  async function showPhotos(args: Record<string, unknown>, token: AgentCancelToken, callbacks: AgentTurnCallbacks, fromAfar = false): Promise<string> {
+    const say = (text: string) => {
+      callbacks.onTextDelta(text);
+      return text;
+    };
+    // The same dates when it goes on after access was turned on.
+    const ask = photosFromArgs(args);
+    const needsAccess = () => {
+      const sid = nextAgentId('surf_files');
+      callbacks.onA2UIMessages(buildFileAccessSurface(sid, photoArgs(ask)), sid);
+      return say(`${PHOTOS_NEED_ACCESS}${fromAfar ? ' Ask for it in Dex on that device to turn it on.' : ''}`);
+    };
+    if ((await device.filesAllowed().catch(() => true)) === false) return token.cancelled ? '' : needsAccess();
+    const res = await executeToolWithTrace('find_photos', photoArgs(ask), callbacks);
+    if (token.cancelled) return '';
+    const found = res.result as PhotoToolResult | null;
+    if (!res.ok || !found) return say(`I couldn't look for photos: ${(res.error ?? 'unknown error').replace(/[.\s]+$/, '')}.`);
+    if (found.needsAccess) return needsAccess();
+    const words = sayPhotos(ask, found);
+    // Pictures aren't sent between devices.
+    if (fromAfar) return say(found.photos.length ? `${words.replace(/ Tap (?:it|one) to see it big\.$/, '')} Open Dex on that device to see them.` : words);
+    if (found.photos.length) {
+      const sid = nextAgentId('surf_photos');
+      callbacks.onA2UIMessages(buildPhotosSurface(sid, found.photos), sid);
+    }
+    return say(words);
+  }
+
   const runFileRoute = (ask: FileAsk, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks) =>
     showFiles(argsFromAsk(ask), token, callbacks, Boolean(ctx.skipMeshForward));
 
@@ -4851,6 +4953,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
       return;
     }
+    // "Show my photos from yesterday": the ones on this phone, here in the chat.
+    const photos = parsePhotos(prompt);
+    if (photos) {
+      await showPhotos(photoArgs(photos), token, callbacks, Boolean(ctx.skipMeshForward));
+      return;
+    }
     // "Find my resume pdf": looked up by name in the files on this phone.
     const file = parseFindFile(prompt);
     if (file?.sure && !file.maybeApp) {
@@ -5067,12 +5175,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, `weather in ${place}`);
       return;
     }
-    // Without a model, "who is…" questions get Wikipedia's answer instead of none.
-    const factWithoutModel = !llm.isLoaded() && isFactQuestion(prompt);
-    if (
-      ctx.forceWebSearch ||
-      (webSettings.enabled && !past && (needsWebSearch(prompt) || factWithoutModel))
-    ) {
+    if (ctx.forceWebSearch || (webSettings.enabled && !past && needsWebSearch(prompt))) {
       if (!webSettings.enabled) {
         callbacks.onTextDelta(
           'Web search is turned off. Turn it on in Phone access & safety › Web search.',
@@ -5080,6 +5183,12 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         return;
       }
       await runWebRoute(prompt, history, ctx, webSettings, token, callbacks);
+      return;
+    }
+    // "How tall is Everest?": looked up first, so the answer isn't a guess.
+    // Never when it may be about something of the user's in this chat.
+    if (webSettings.enabled && !past && asksFact(prompt) && !mayBeAboutChat(prompt, history, personalTurns(history))) {
+      await runWebRoute(prompt, history, ctx, webSettings, token, callbacks, factQuery(prompt), true);
       return;
     }
     // Needle picks the actions when there's no chat model, or the model is
@@ -5328,7 +5437,8 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         // Access was just turned on: the search it was needed for.
         case 'files_allow': {
           callbacks.onA2UIMessages(buildFileAccessOnSurface(surfaceId));
-          await showFiles((context.args ?? {}) as Record<string, unknown>, token, callbacks);
+          const args = (context.args ?? {}) as Record<string, unknown>;
+          await (args.photos ? showPhotos : showFiles)(args, token, callbacks);
           return;
         }
 
@@ -5516,6 +5626,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
             freshnessFor(original),
             token,
             callbacks,
+            asksFact(original),
           );
           callbacks.onA2UIMessages([
             { updateDataModel: { surfaceId, path: '/status', value: 'Searched' } },

@@ -30,8 +30,8 @@ const BASE_PREFS: UserPreferences = {
 };
 
 describe('ToolRegistry', () => {
-  test('registers all 54 tools', () => {
-    expect(Object.keys(TOOL_SPECS)).toHaveLength(54);
+  test('registers all 55 tools', () => {
+    expect(Object.keys(TOOL_SPECS)).toHaveLength(55);
     expect(TOOL_SPECS.send_whatsapp.defaultConfirm).toBe(true);
     expect(TOOL_SPECS.send_telegram.defaultConfirm).toBe(true);
     // Examples name a contact; a sample number gets copied by small models.

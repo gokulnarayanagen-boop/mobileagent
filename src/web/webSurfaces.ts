@@ -150,13 +150,13 @@ export function buildFactSurface(
   const nodes: Node[] = [];
   if (f.image) {
     children.push('photo');
-    nodes.push({ id: 'photo', component: 'Image', url: f.image, link: f.url, height: 190 });
+    nodes.push({ id: 'photo', component: 'Image', url: f.image, link: f.url, label: f.title, height: 190 });
   }
   // The words are in the reply itself; the card shows who or what it is.
   children.push('title', 'credit');
   nodes.push(
     { id: 'title', component: 'Text', variant: 'title', text: f.title },
-    { id: 'credit', component: 'Text', variant: 'caption', tone: 'muted', text: 'Wikipedia · tap the photo to read more' },
+    { id: 'credit', component: 'Text', variant: 'caption', tone: 'muted', text: 'Wikipedia · tap the photo to see it big' },
   );
   return surface(surfaceId, [{ id: 'root', component: 'Card', children }, ...nodes]);
 }
@@ -176,7 +176,7 @@ export function buildPicturesSurface(
       height: 150,
       images: pictures.map(p => ({ url: p.thumb, caption: p.title, link: p.page })),
     },
-    { id: 'credit', component: 'Text', variant: 'caption', tone: 'muted', text: 'Wikimedia Commons · tap a picture to open it' },
+    { id: 'credit', component: 'Text', variant: 'caption', tone: 'muted', text: 'Wikimedia Commons · tap a picture to see it big' },
   ]);
 }
 

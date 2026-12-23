@@ -115,10 +115,13 @@ const PERSONAL_TOOLS = new Set([
   'dismiss_notifications',
   'get_expense_summary',
   'find_files',
+  'find_photos',
   'control_ir_appliance',
   'ring_phone',
   'list_installed_apps',
 ]);
+
+export const isPersonalTool = (name: string): boolean => PERSONAL_TOOLS.has(name);
 
 /** Indexes of messages from turns that used phone data (the reply and the question before it). */
 export function personalTurns(history: ChatMessage[]): Set<number> {

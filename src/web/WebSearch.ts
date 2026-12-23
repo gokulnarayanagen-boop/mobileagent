@@ -1,4 +1,5 @@
 import { NetSecrets, SECRET_BRAVE_KEY } from '../native/NetSecrets';
+import { bestPages, parseWikiPages, partFor, wikiSearchUrl, type FactPage } from './facts';
 import type {
   SourceLink,
   UserPreferences,
@@ -12,7 +13,8 @@ import type {
  *  2. an optional "Ask before searching" card (tool policy `web_search`)
  *  3. phone numbers, emails, long numbers and personal names are removed
  *  4. requests go through a private client: no cookies, no cache, no login
- *  5. it only runs for current-events questions or when 🌐 is switched on
+ *  5. it only runs for questions about the world (facts, news, prices, the
+ *     weather) or when 🌐 is switched on, never for what is on the phone
  *
  * Only the search words leave the phone; results are read by the on-phone AI.
  */
@@ -66,6 +68,8 @@ interface ProviderResult {
   kind?: ResultKind;
   weather?: WeatherInfo;
   fact?: FactCard;
+  /** Encyclopedia pages, the best first, in the order of the results. */
+  pages?: FactPage[];
   pictures?: PictureResult[];
 }
 
@@ -92,12 +96,6 @@ const PHONE =
 /** "my latest messages", "new texts", "unread chats" — about the phone, not the news. */
 const PHONE_INBOX =
   /\b(?:my|unread|new)\b(?:\s+\w+){0,2}\s+(?:messages|texts|emails|mails|chats|notifications|calls)\b/i;
-
-/** "Who is…", "what is…", "tell me about…": a fact Wikipedia can answer. */
-export function isFactQuestion(prompt: string): boolean {
-  return /^\s*(?:(?:who|what)(?:'s|\s+is|\s+was|\s+are|\s+were)\s+\S|tell me about\s+\S|(?:explain|define)\s+\S)/i.test(prompt) &&
-    !PHONE.test(prompt) && !PHONE_INBOX.test(prompt);
-}
 
 /** The weather, mostly asked without the word: "will it rain today", "do I need an umbrella", "how hot is it outside". */
 const WEATHER = [
@@ -313,24 +311,18 @@ export function parseDuckInstant(json: unknown): { answer?: string; results: Web
   return { answer, results };
 }
 
-export function parseWikipedia(json: unknown, lang = 'en'): WebResult[] {
-  const j = json as { query?: { search?: Array<{ title: string; snippet?: string }> } };
-  return (j.query?.search ?? []).slice(0, 4).map(s =>
-    result(
-      s.title,
-      `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(s.title.replace(/ /g, '_'))}`,
-      s.snippet ?? '',
-    ),
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Keyless sources for things that change: news (Google News RSS) and weather
 // (Open-Meteo). No account, no key; only the search words are sent.
 
-/** "today gold rate", "latest news", "IPL score": wants something current. */
-export function wantsCurrent(query: string): boolean {
-  return CURRENT.test(query);
+/** Who holds an office now is in the encyclopedia; headlines only mention them. */
+const OFFICE = /\bcurrent\s+(?:ceo|president|prime minister|pm|chief minister|cm|captain|champion|governor|chairman)\b/gi;
+
+/** "today gold rate", "latest news", "IPL score": wants something current. "Who won the 2011 World Cup" is long settled. */
+export function wantsCurrent(query: string, now = new Date()): boolean {
+  if (!CURRENT.test(query.replace(OFFICE, ' '))) return false;
+  const year = query.match(/\b(1[5-9]\d\d|20\d\d)\b/)?.[1];
+  return !year || Number(year) >= now.getFullYear() || /\b(?:today|now|latest|news|headlines?)\b/i.test(query);
 }
 
 /** "weather in Chennai today", "Chennai weather" → "Chennai". */
@@ -584,19 +576,6 @@ export function relevantNews(query: string, results: WebResult[]): WebResult[] {
   });
 }
 
-/** Drops encyclopedia hits that share no real word with the question. */
-export function relevantTo(query: string, results: WebResult[]): WebResult[] {
-  const words = query
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(w => w.length > 2 && !STOP_WORDS.has(w));
-  if (words.length === 0) return results;
-  return results.filter(r => {
-    const title = r.title.toLowerCase();
-    return words.some(w => title.includes(w));
-  });
-}
-
 async function getText(url: string): Promise<string> {
   const reply = await NetSecrets.httpGet(url, { Accept: 'application/rss+xml, application/xml, text/xml' });
   if (reply.status >= 400) throw new Error(`The news service answered ${reply.status}`);
@@ -756,30 +735,6 @@ async function searchPictures(subject: string): Promise<PictureResult[]> {
   return parseCommons(json);
 }
 
-export function parseWikiSummary(json: unknown): FactCard | null {
-  const j = json as {
-    type?: string;
-    title?: string;
-    extract?: string;
-    thumbnail?: { source?: string };
-    content_urls?: { mobile?: { page?: string }; desktop?: { page?: string } };
-  };
-  if (!j.extract || j.type === 'disambiguation') return null;
-  return {
-    title: j.title ?? '',
-    extract: j.extract,
-    image: j.thumbnail?.source,
-    url: j.content_urls?.mobile?.page ?? j.content_urls?.desktop?.page ?? '',
-  };
-}
-
-async function wikiSummary(title: string): Promise<FactCard | null> {
-  const json = await getJson(
-    `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`,
-  );
-  return parseWikiSummary(json);
-}
-
 async function searchProvider(
   query: string,
   settings: WebSearchSettings,
@@ -829,35 +784,45 @@ async function searchProvider(
     const news = relevantNews(query, await searchNews(query).catch(() => [] as WebResult[]));
     if (news.length > 0) return { kind: 'news', results: news };
   }
-  // Facts: DuckDuckGo instant answers and Wikipedia, only hits that match.
-  const [instant, wiki] = await Promise.all([
+  // Facts: Wikipedia and DuckDuckGo instant answers, only pages that match.
+  let failed: unknown = null;
+  const [instant, found] = await Promise.all([
     getJson(`https://api.duckduckgo.com/?q=${q}&format=json&no_html=1&skip_disambig=1&no_redirect=1`)
       .then(parseDuckInstant)
       .catch(() => ({ answer: undefined, results: [] as WebResult[] })),
-    getJson(
-      `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${q}&format=json&srlimit=4&utf8=1`,
-    )
-      .then(j => parseWikipedia(j))
-      .catch(() => [] as WebResult[]),
+    getJson(wikiSearchUrl(query))
+      .then(parseWikiPages)
+      .catch(e => {
+        failed = e;
+        return [] as FactPage[];
+      }),
   ]);
-  const results = [...instant.results];
-  const goodWiki = relevantTo(query, wiki);
-  for (const w of goodWiki) if (!results.some(r => r.url === w.url)) results.push(w);
-  if (results.length === 0 && !instant.answer) {
-    // Nothing in the encyclopedia: headlines may still answer it.
-    const news = relevantNews(query, await searchNews(query).catch(() => [] as WebResult[]));
-    return { kind: 'news', results: news };
+  const pages = bestPages(query, found).slice(0, 3);
+  if (pages.length > 0) {
+    const results = pages.map(p => result(p.title, p.url, partFor(query, p, 420)));
+    for (const r of instant.results) if (!results.some(x => x.url === r.url || x.title.toLowerCase() === r.title.toLowerCase())) results.push(r);
+    // The best article as a card with its photo.
+    const [top] = pages;
+    const fact = { title: top.title, extract: partFor(query, top, 600), image: top.image, url: top.url };
+    return { kind: 'facts', answer: instant.answer, results: results.slice(0, 6), fact, pages };
   }
-  // The best Wikipedia article as a card with its photo.
-  const fact = goodWiki[0] ? await wikiSummary(goodWiki[0].title).catch(() => null) : null;
-  if (fact) {
-    // The article the answer comes from is source [1].
-    const first = result(fact.title, fact.url || goodWiki[0].url, fact.extract);
-    const rest = results.filter(r => r.title.toLowerCase() !== fact.title.toLowerCase());
-    return { kind: 'facts', answer: instant.answer, results: [first, ...rest].slice(0, 6), fact };
-  }
-  return { kind: 'facts', answer: instant.answer, results: results.slice(0, 6) };
+  if (instant.results.length > 0 || instant.answer) return { kind: 'facts', answer: instant.answer, results: instant.results };
+  // Nothing in the encyclopedia: headlines may still answer it.
+  const news = relevantNews(
+    query,
+    await searchNews(query).catch(e => {
+      failed = failed ?? e;
+      return [] as WebResult[];
+    }),
+  );
+  // "Nothing found" is only true when the search went through.
+  if (news.length === 0 && failed) throw failed;
+  return { kind: 'news', results: news };
 }
+
+export const NO_INTERNET = 'there is no internet right now';
+const noInternet = (e: unknown): boolean =>
+  /resolve host|no address|failed to connect|unreachable|network request failed|network is|no connection|timed?\s?-?out|connection (?:reset|refused|abort)/i.test(e instanceof Error ? e.message : String(e));
 
 /** Runs one search with an already-cleaned query. */
 export async function runWebSearch(
@@ -866,7 +831,9 @@ export async function runWebSearch(
   settings: WebSearchSettings,
   freshness: 'day' | 'week' | null,
 ): Promise<WebSearchOutcome> {
-  const found = await searchProvider(query, settings, freshness);
+  const found = await searchProvider(query, settings, freshness).catch(e => {
+    throw noInternet(e) ? new Error(NO_INTERNET) : e;
+  });
   return { ...found, query, removed, provider: settings.provider };
 }
 

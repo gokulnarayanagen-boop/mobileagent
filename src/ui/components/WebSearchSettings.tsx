@@ -37,7 +37,7 @@ export const WebSearchSettings: React.FC<Props> = ({ settings, onChange, onSaveB
         <View style={styles.flex}>
           <Text style={styles.title}>Search the web when needed</Text>
           <Text style={styles.sub}>
-            Only for news, prices, scores and the like, or when you tap 🌐 in the + menu
+            Facts are looked up first, so the answer isn’t a guess. Also news, prices and scores, or when you tap 🌐 in the + menu. Your messages, files, money and contacts are never sent.
           </Text>
         </View>
         <ToggleSwitch

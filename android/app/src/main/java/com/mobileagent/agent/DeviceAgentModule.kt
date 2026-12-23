@@ -1050,6 +1050,26 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
         }
     }
 
+    /** The user's own tap on "Google it": the words go to the Google app, or the browser when there is none. */
+    @ReactMethod
+    fun googleIt(words: String, promise: Promise) {
+        val page = Uri.parse("https://www.google.com/search").buildUpon().appendQueryParameter("q", words).build()
+        val ways = listOf(
+            Intent(Intent.ACTION_WEB_SEARCH).setPackage("com.google.android.googlequicksearchbox").putExtra(android.app.SearchManager.QUERY, words),
+            Intent(Intent.ACTION_VIEW, page),
+        )
+        for (way in ways) {
+            try {
+                reactApplicationContext.startActivity(way.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                promise.resolve(true)
+                return
+            } catch (_: Exception) {
+                // No Google app, or it is turned off.
+            }
+        }
+        promise.reject("NO_BROWSER", "No app on this phone can open a Google search.")
+    }
+
     /** Opens a search address in one app; an empty package means the default one. */
     @ReactMethod
     fun openUrlInApp(url: String, packageName: String, promise: Promise) {
