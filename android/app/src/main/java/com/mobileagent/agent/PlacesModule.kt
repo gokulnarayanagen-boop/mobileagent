@@ -2,6 +2,7 @@ package com.mobileagent.agent
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,16 +12,20 @@ import android.location.LocationManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.google.android.gms.common.api.ResolvableApiException
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.Geofence
 import com.google.android.gms.location.GeofencingEvent
 import com.google.android.gms.location.GeofencingRequest
+import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.LocationSettingsRequest
 import com.google.android.gms.location.Priority
 import org.json.JSONArray
 import org.json.JSONObject
@@ -130,17 +135,67 @@ class PlaceReceiver : BroadcastReceiver() {
     }
 }
 
-class PlacesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
+class PlacesModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext), ActivityEventListener {
+    private var turning: Promise? = null
+
+    init {
+        reactContext.addActivityEventListener(this)
+    }
+
     override fun getName(): String = "Places"
+
+    /** Location is on, and so is the part that notices places with the screen off ("Location Accuracy"). */
+    private fun fullyOn(): Boolean {
+        val lm = reactApplicationContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return LocationManagerCompat.isLocationEnabled(lm) && try {
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Android's own question to turn location on; resolves with whether it is on afterwards. */
+    @ReactMethod
+    fun turnOn(promise: Promise) {
+        val activity = reactApplicationContext.currentActivity
+        if (activity == null || fullyOn()) return promise.resolve(fullyOn())
+        val ask = LocationSettingsRequest.Builder()
+            .addLocationRequest(LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000).build())
+            .setAlwaysShow(true)
+            .build()
+        LocationServices.getSettingsClient(activity).checkLocationSettings(ask)
+            .addOnSuccessListener { promise.resolve(fullyOn()) }
+            .addOnFailureListener { e ->
+                try {
+                    turning?.resolve(false)
+                    turning = promise
+                    (e as ResolvableApiException).startResolutionForResult(activity, TURN_ON)
+                } catch (_: Exception) {
+                    turning = null
+                    promise.resolve(false)
+                }
+            }
+    }
+
+    override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != TURN_ON) return
+        turning?.resolve(resultCode == Activity.RESULT_OK)
+        turning = null
+    }
+
+    override fun onNewIntent(intent: Intent) = Unit
+
+    private companion object {
+        const val TURN_ON = 7301
+    }
 
     @ReactMethod
     fun status(promise: Promise) {
         val ctx = reactApplicationContext
-        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         promise.resolve(Arguments.createMap().apply {
             putBoolean("here", ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED)
             putBoolean("always", PlaceWatch.allowed(ctx))
-            putBoolean("on", LocationManagerCompat.isLocationEnabled(lm))
+            putBoolean("on", fullyOn())
         })
     }
 

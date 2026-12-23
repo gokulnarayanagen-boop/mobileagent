@@ -8,7 +8,7 @@ export interface LocationStatus {
   here: boolean;
   /** Also while it is closed: needed to notice leaving or reaching a place. */
   always: boolean;
-  /** Location is switched on in the phone. */
+  /** Location is switched on in the phone, with the part that notices places while the screen is off. */
   on: boolean;
 }
 
@@ -32,6 +32,10 @@ export const PlacesNative = {
   },
   async watch(): Promise<string | null> {
     return native ? native.watch() : null;
+  },
+  /** Android's own question to turn location on; false when it stayed off. */
+  async turnOn(): Promise<boolean> {
+    return native ? native.turnOn() : false;
   },
   /** Android asks: first while in use, then "Allow all the time". */
   async allow(always: boolean): Promise<LocationStatus> {

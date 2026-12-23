@@ -70,14 +70,24 @@ export const PlacesScreen: React.FC<{ data: Day; top: number; bottom: number; vo
         {may && !may.always ? (
           <View style={styles.box}>
             <Txt w="semi" s={17} l={22}>Location is {may.here ? 'only on while Dex is open' : 'off for Dex'}</Txt>
-            <Txt s={15} l={20} c={look.soft}>To notice that you leave or reach a place, choose “Allow all the time”. It is used on this phone only and sent nowhere.</Txt>
+            <Txt s={15} l={20} c={look.soft}>To notice that you leave or reach a place, choose “Allow all the time”. Dex uses it on this phone only and sends it nowhere.</Txt>
             <Pill text="Allow location" size={16} height={46} style={styles.pill} onPress={async () => {
               setMay(await PlacesNative.allow(true).catch(() => null));
               PlacesNative.watch().catch(() => null);
             }} />
           </View>
         ) : null}
-        {may?.always && !may.on ? <Txt s={16} l={22} c={look.tomatoDeep}>Location is switched off in the phone’s settings, so nothing can ring by place.</Txt> : null}
+        {may?.always && !may.on ? (
+          <View style={styles.box}>
+            <Txt w="semi" s={17} l={22}>Location is not fully on</Txt>
+            <Txt s={15} l={20} c={look.soft}>Until it is, the phone can’t notice that you leave or reach a place.</Txt>
+            <Pill text="Turn on location" size={16} height={46} style={styles.pill} onPress={async () => {
+              await PlacesNative.turnOn().catch(() => false);
+              await PlacesNative.watch().catch(() => null);
+              look2();
+            }} />
+          </View>
+        ) : null}
         {open.length ? (
           <View>
             <SectionName>Waiting</SectionName>

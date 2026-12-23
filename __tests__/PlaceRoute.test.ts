@@ -47,7 +47,7 @@ test('a place that is not known yet: kept, and it works once the place is saved'
 
 test('no location access: asked for on the card, never by surprise', async () => {
   may = { here: false, always: false, on: true };
-  expect(await say('remind me to call Amma when I reach home')).toMatch(/sent nowhere\. Tap \*\*Allow location\*\* and choose \*\*Allow all the time\*\*\. Then say “this is my home”/);
+  expect(await say('remind me to call Amma when I reach home')).toMatch(/sends it nowhere\. Tap \*\*Allow location\*\* and choose \*\*Allow all the time\*\*\. Then say “this is my home”/);
   expect(PlacesNative.allow).not.toHaveBeenCalled();
   const { ids } = node('allow').action.payload;
   expect((await allowPlaces(ids, 's')).still).toMatch(/Allow all the time/);
@@ -69,4 +69,29 @@ test('from here, tomorrow, before, and when the phone cannot tell', async () => 
   at = { lat: 1, lng: 1, accuracy: 1800 };
   expect(await say('this is my gym')).toMatch(/within 1800 m/);
   expect(PlacesStore.find('gym')).toBeUndefined();
+});
+
+test('location not fully on: said, and turned on from the card', async () => {
+  await say('remind me to take medicine when I reach home');
+  may = { here: true, always: true, on: false };
+  expect(await say('this is my home')).toBe('✓ Saved: this is your home. One reminder was waiting for it. Location is not fully on in this phone, so it can’t ring yet. Tap **Turn on location**.');
+  const allow = node('allow');
+  expect(allow.label).toBe('Turn on location');
+  const turn = jest.spyOn(PlacesNative, 'turnOn').mockResolvedValue(false);
+  expect((await allowPlaces(allow.action.payload.ids, 's')).still).toMatch(/still not fully on/);
+  turn.mockImplementation(async () => {
+    may = { here: true, always: true, on: true };
+    return true;
+  });
+  expect((await allowPlaces(allow.action.payload.ids, 's')).still).toBe('');
+  expect(PlacesNative.watch).toHaveBeenCalledTimes(2);
+});
+
+test('the phone says it cannot watch the place', async () => {
+  (PlacesNative.save as jest.Mock).mockImplementation(async j => {
+    kept = j;
+    return '1000: ';
+  });
+  await say('this is my gym');
+  expect(await say('remind me to drink water when I reach the gym')).toMatch(/^✓ Noted: Drink water, when you reach the gym\. Location is not fully on/);
 });
