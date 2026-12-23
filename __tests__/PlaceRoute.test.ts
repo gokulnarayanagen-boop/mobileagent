@@ -39,7 +39,7 @@ test('a place that is not known yet: kept, and it works once the place is saved'
   expect(saved()[0].lat).toBeUndefined();
   expect(await say('this is my office')).toBe('✓ Saved: this is your office. One reminder was waiting for it and works now.');
   expect(saved()[0]).toMatchObject({ title: 'Buy milk', place: 'office', on: 'leave', lat: 12.97, lng: 77.59 });
-  expect(await say('remind me to call Amma when I leave office')).toBe('✓ I’ll remind you when you leave office: Call Amma. It can come a minute or two late.');
+  expect(await say('remind me to call Amma when I leave office')).toBe('✓ I’ll remind you when you leave office: Call Amma. It can come a few minutes late.');
   expect(await say('show my places')).toBe('I know one place: office. 2 reminders wait.');
   expect(await say('forget my office location')).toBe('Done. I no longer know where your office is.');
   expect(saved().map((r: any) => r.lat)).toEqual([undefined, undefined]);
@@ -58,7 +58,7 @@ test('no location access: asked for on the card, never by surprise', async () =>
 });
 
 test('from here, tomorrow, before, and when the phone cannot tell', async () => {
-  expect(await say('remind me to take the umbrella when I leave')).toBe('✓ I’ll remind you when you leave this place: Take the umbrella. It can come a minute or two late.');
+  expect(await say('remind me to take the umbrella when I leave')).toBe('✓ I’ll remind you when you leave this place: Take the umbrella. It can come a few minutes late.');
   expect(saved()[0]).toMatchObject({ place: '', lat: 12.97 });
   await say('this is home');
   expect(await say('remind me to lock the door before I leave home')).toMatch(/only notice it as you leave, not before\.$/);

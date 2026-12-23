@@ -2,7 +2,7 @@
 import type { A2UIComponentNode, A2UIMessage } from '../a2ui/types';
 import type { RouteKit } from '../agent/routeKit';
 import { PlacesNative } from '../native/Places';
-import { placeWhen, PlacesStore, tomorrowStart, type PlaceAsk, type PlaceReminder } from './places';
+import { placeWhen, PlacesStore, thePlace, tomorrowStart, type PlaceAsk, type PlaceReminder } from './places';
 
 const theirs = (name: string) => (/^(?:home|office|gym|college|school|hostel|pg|shop|store|farm|village|clinic|library|temple)$/.test(name) ? (name === 'home' ? 'your home' : `your ${name}`) : name);
 
@@ -83,7 +83,7 @@ export async function answerPlace(ask: PlaceAsk, kit: RouteKit, now = Date.now()
       kit.say(
         missing
           ? `✓ Noted: ${item.title}, ${when}. ${sayMissing(missing, item.place)}`
-          : `✓ I’ll remind you ${when}: ${item.title}.${ask.before ? ' I can only notice it as you leave, not before.' : ' It can come a minute or two late.'}`,
+          : `✓ I’ll remind you ${when}: ${item.title}.${ask.before ? ' I can only notice it as you leave, not before.' : ' It can come a few minutes late.'}`,
       );
       kit.card(id => buildPlaceSurface(id, [item], missing));
       return true;
@@ -110,7 +110,7 @@ export async function answerPlace(ask: PlaceAsk, kit: RouteKit, now = Date.now()
       const one = waiting === 1;
       const works = missing ? '' : ` and ${one ? 'works' : 'work'} now`;
       kit.say(
-        `✓ Saved: this is ${theirs(ask.name)}. ${waiting ? `${one ? 'One reminder was' : `${waiting} reminders were`} waiting for it${works}.` : `You can say “remind me to buy milk when I leave ${ask.name}”.`}${missing === 'always' ? ' To ring while Dex is closed, location has to be on **Allow all the time**.' : missing ? ` ${sayMissing(missing, ask.name)}` : ''}`,
+        `✓ Saved: this is ${theirs(ask.name)}. ${waiting ? `${one ? 'One reminder was' : `${waiting} reminders were`} waiting for it${works}.` : `You can say “remind me to buy milk when I leave ${thePlace(ask.name)}”.`}${missing === 'always' ? ' To ring while Dex is closed, location has to be on **Allow all the time**.' : missing ? ` ${sayMissing(missing, ask.name)}` : ''}`,
       );
       const mine = PlacesStore.open().filter(r => r.place.toLowerCase() === ask.name.toLowerCase());
       if (mine.length) kit.card(id => buildPlaceSurface(id, mine, missing));
