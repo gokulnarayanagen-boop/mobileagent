@@ -16,6 +16,8 @@ export interface PhotoAsk {
   count: number | null;
   /** "My photos of Goa": photos can't be found by what is in them, only a folder of that name. */
   about: string | null;
+  /** Only when there is such a folder; if not, it is about a file ("my passport photo") or the web. */
+  maybe?: 'mine' | 'exact';
 }
 
 export interface PhonePhoto {
@@ -39,6 +41,7 @@ export interface FoundPhotos {
 
 export type PhotoToolResult = (FoundPhotos & { needsAccess?: false }) | { needsAccess: true };
 
+const ALBUM = /\balbum\b/i;
 const THING = /\b(?:photos?|photographs?|pictures?|pics?|images?|snaps?|selfies?|screen\s?shots?)\b/i;
 /** Something to do with a picture, or one that is made or asked of another app. */
 const OTHER_JOB =
@@ -56,6 +59,9 @@ const ALBUMS: Array<[RegExp, string, string]> = [
   [/\b(?:(?:from|in|on)\s+)?(?:my\s+|the\s+)?download(?:s|ed)?(?:\s+folder)?\b/i, 'downloads', 'downloaded photos'],
   [/\b(?:(?:from|in|on)\s+)?(?:my\s+|the\s+)?camera(?:\s+(?:roll|folder|album))?\b/i, 'camera', 'camera photos'],
 ];
+
+/** "My Goa trip photos", "the Goa trip folder": the name comes first, and nothing after it. */
+const BEFORE = /^\s*(?:all\s+)?(?:of\s+)?(?:my|the|our)\s+.+\s(?:photos?|photographs?|pictures?|pics?|images?|snaps?|folder|album)\s*$/i;
 
 /** "In June", "from March 2025", "on 12 December": the last time it was that. */
 function namedTime(text: string, now: number): { when: PhotoAsk['when']; rest: string } | null {
@@ -84,7 +90,8 @@ const SPARE =
 /** Null when it isn't about the pictures on this phone. */
 export function parsePhotos(prompt: string, now = Date.now()): PhotoAsk | null {
   const p = prompt.trim().replace(/[?!.,\s]+$/, '').replace(/\s+/g, ' ');
-  if (p.length > 100 || !THING.test(p) || /https?:/i.test(p)) return null;
+  const noThing = !THING.test(p);
+  if (p.length > 100 || (noThing && !ALBUM.test(p)) || /https?:/i.test(p)) return null;
   const shots = /\bscreen\s?shots?\b/i.test(p);
   const tookQ = /^what\s+(?:photos?|pictures?|pics?)\s+did\s+i\s+(?:take|click)\b/i.test(p);
   const verb = VERB.exec(p);
@@ -119,6 +126,7 @@ export function parsePhotos(prompt: string, now = Date.now()): PhotoAsk | null {
   }
   const from = rest.match(/\b(of|from|in|at|with|about)\s+(?:the\s+|my\s+)?(.+)$/i);
   const left = rest.replace(SPARE, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (noThing && (!mine || !verb || !left)) return null;
   const known = mine || newest || album !== '' || time.when !== null;
   if (!left) {
     // "Photos" alone may be the name of an app.
@@ -126,10 +134,22 @@ export function parsePhotos(prompt: string, now = Date.now()): PhotoAsk | null {
     if (/^open\b/i.test(p) && !time.when && count === null && !shots) return null;
     return { what, album, when: time.when, count, about: null };
   }
-  // "Pictures of tigers" are for the web; "my photos of Goa" are the user's own.
-  if (!mine || !verb || shots || !from || left.split(' ').length > 3) return null;
-  return { what: 'photos', album: album || left, when: time.when, count, about: left };
+  // In WhatsApp or the downloads, nothing says whose or what a picture is.
+  if (shots || (album !== '' && !took) || left.split(' ').length > 3) return null;
+  const folder = /\bfolder\b/i.test(rest) || (mine && ALBUM.test(rest));
+  const ask: PhotoAsk = { what: 'photos', album: left, when: time.when, count, about: left };
+  if (from ? folder || (mine && verb) : folder && BEFORE.test(rest)) return noThing ? { ...ask, maybe: 'mine' } : ask;
+  // "My Goa trip photos" may be a folder; "my passport photo" is a file.
+  if (mine && (from ? verb : BEFORE.test(rest))) return { ...ask, maybe: 'mine' };
+  // "Pictures of tigers" are for the web, unless a folder has just that name.
+  return verb && from ? { ...ask, maybe: 'exact' } : null;
 }
+
+const plain = (s: string) => s.normalize('NFD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+
+/** Is there such a folder? `found` is what the phone gave for its name. */
+export const isFolder = (ask: PhotoAsk, found: FoundPhotos): boolean =>
+  ask.maybe === 'exact' ? found.photos.some(x => plain(x.path.split('/').slice(-2)[0]) === plain(ask.album)) : found.photos.length > 0;
 
 /** The same from a tool call's plain arguments. */
 export function photosFromArgs(args: Record<string, unknown>, now = Date.now()): PhotoAsk {
@@ -159,8 +179,9 @@ export function sayPhotos(ask: PhotoAsk, found: FoundPhotos): string {
   const time = ask.when ? ` ${inTime(ask.when)}` : '';
   const n = found.photos.length;
   if (ask.about) {
+    if (!n && ask.when) return `No photos found${time} in a folder called “${ask.about}”.`;
     return n
-      ? `${plural(found.total, 'photos')} in your **${ask.about}** folder${time}. Tap one to see it big.`
+      ? `${plural(found.total, 'photos')} in your **${ask.about}** folder${time}. Tap ${n === 1 ? 'it' : 'one'} to see it big.`
       : `There is no photo folder called “${ask.about}”. Dex finds photos by date or folder, not by what is in them. Try “my photos from last week”.`;
   }
   if (!n) return `No ${ask.what} found${time}.`;

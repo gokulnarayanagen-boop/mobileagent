@@ -17,6 +17,8 @@ function phone(opts: { allowed?: boolean; model?: string; apps?: typeof APPS; pr
       calls.push(name);
       if (name === 'filesAllowed') return opts.allowed ?? true;
       if (name === 'findFiles') return FILES.filter(f => !a[0].words.length || a[0].words.some((w: string) => f.name.toLowerCase().replace(/[^a-z0-9]/g, '').includes(w)));
+      if (name === 'findPhotos' && a[0].album && !['screenshots', 'goa trip'].includes(a[0].album)) return { photos: [], total: 0 };
+      if (name === 'findPhotos' && a[0].album === 'goa trip') return { photos: PHOTOS.map(x => ({ ...x, path: x.path.replace('DCIM/Camera', 'Pictures/Goa Trip') })), total: 3 };
       if (name === 'findPhotos') return { photos: PHOTOS.slice(0, a[0].limit), total: PHOTOS.length };
       if (name === 'listInstalledApps') return opts.apps ?? APPS;
       if (name === 'openApp') return APPS.find(x => x.packageName === a[0]);
@@ -119,10 +121,22 @@ describe('photos on this phone', () => {
     expect(after.cards[1][1].photos).toHaveLength(2);
   });
 
-  test('"open my photos" is still the gallery app, and tigers are not looked for on the phone', async () => {
+  test.each(['show my goa trip photos', 'photos from the goa trip folder', 'show photos of goa trip'])('%s: the folder', async said => {
+    const r = await phone().say(said);
+    expect(r.reply).toBe('3 photos in your **goa trip** folder. Tap one to see it big.');
+    expect(r.cards[0][1].photos).toHaveLength(3);
+  });
+
+  test('no such folder: a file by that name, or the web as before', async () => {
+    const r = await phone().say('show my aadhaar photo');
+    expect(r.reply).not.toMatch(/photo folder/);
+    expect(r.calls).toContain('findFiles');
+    expect((await phone().say('show me pictures of tigers')).reply).not.toMatch(/folder/);
+  });
+
+  test('"open my photos" is still the gallery app', async () => {
     const apps = [...APPS, { label: 'Gallery', packageName: 'com.vivo.gallery' }];
     expect((await phone({ apps }).say('open my photos')).calls).not.toContain('findPhotos');
-    expect((await phone().say('show me pictures of tigers')).calls).not.toContain('findPhotos');
   });
 
   test('asked from another device: no pictures are sent, only how many', async () => {

@@ -83,7 +83,7 @@ import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, list
 import { parseScreenControl } from './ScreenControl';
 import { buildFileAccessOnSurface, buildFileAccessSurface, buildFilesSurface, PHOTOS_NEED_ACCESS, sayNeedsAccess, type FileToolResult } from '../files/fileCard';
 import { argsFromAsk, askFromArgs, parseFindFile, type FileAsk } from '../files/findFile';
-import { buildPhotosSurface, parsePhotos, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
+import { buildPhotosSurface, isFolder, parsePhotos, type PhotoAsk, photoQuery, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
 import { placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
 import { ageFrom, asksFact, factQuery, factsForModel, factText, mayBeAboutChat, notChecked, partFor, saysNotFound } from '../web/facts';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
@@ -4712,6 +4712,16 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
   }
 
+  /** Quietly: is there a photo folder by that name? */
+  async function hasPhotoFolder(ask: PhotoAsk): Promise<boolean> {
+    try {
+      if (!(await device.filesAllowed())) return false;
+      return isFolder(ask, await device.findPhotos(photoQuery({ ...ask, when: null, count: null })));
+    } catch {
+      return false;
+    }
+  }
+
   /** Needle's tool calls for this request, shown as a step. */
   async function pickWithNeedle(
     prompt: string,
@@ -4955,7 +4965,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     }
     // "Show my photos from yesterday": the ones on this phone, here in the chat.
     const photos = parsePhotos(prompt);
-    if (photos) {
+    if (photos && (!photos.maybe || (await hasPhotoFolder(photos)))) {
       await showPhotos(photoArgs(photos), token, callbacks, Boolean(ctx.skipMeshForward));
       return;
     }

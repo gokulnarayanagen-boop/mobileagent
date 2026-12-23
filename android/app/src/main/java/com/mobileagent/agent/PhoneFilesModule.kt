@@ -67,7 +67,17 @@ data class PhotoWish(val album: String, val since: Long = 0, val until: Long = 0
             "telegram" -> path.contains("/Telegram", true)
             "downloads" -> path.contains("/Download/", true)
             // A folder the user named: "Goa", "Instagram".
-            else -> PhoneFiles.flat(folder).let { it.isNotEmpty() && PhoneFiles.flat(album) in it }
+            else -> named(folder)
+        }
+    }
+
+    /** "goa" is in "Goa Trip" and "MyGoaTrip"; "cat" is not in "Education". */
+    private fun named(folder: String): Boolean {
+        val name = PhoneFiles.flat(album)
+        return name.isNotEmpty() && folder.indices.any { i ->
+            folder[i].isLetterOrDigit() &&
+                (i == 0 || !folder[i - 1].isLetterOrDigit() || (folder[i].isUpperCase() && !folder[i - 1].isUpperCase()) || folder[i].isDigit() != folder[i - 1].isDigit()) &&
+                PhoneFiles.flat(folder.substring(i)).startsWith(name)
         }
     }
 }

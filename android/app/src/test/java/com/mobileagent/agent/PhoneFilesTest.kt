@@ -62,6 +62,9 @@ class PhoneFilesTest {
         assertTrue(PhotoWish("whatsapp").fits(chat, "WhatsApp Images", 5))
         assertTrue(PhotoWish("goa trip").fits("/storage/emulated/0/Pictures/Goa Trip/1.jpg", "Goa Trip", 5))
         assertFalse(PhotoWish("goa").fits(dcim, "Camera", 5))
+        assertTrue(PhotoWish("trip").fits("/storage/emulated/0/Pictures/MyGoaTrip2025/1.jpg", "MyGoaTrip2025", 5))
+        assertTrue(PhotoWish("2025").fits("/storage/emulated/0/Pictures/MyGoaTrip2025/1.jpg", "MyGoaTrip2025", 5))
+        assertFalse(PhotoWish("cat").fits("/storage/emulated/0/Pictures/Education/1.jpg", "Education", 5))
         assertTrue(PhotoWish("", since = 5, until = 6).fits(dcim, "Camera", 5))
         assertFalse(PhotoWish("", since = 5, until = 6).fits(dcim, "Camera", 6))
         // Hidden ones, such as other people's statuses, stay hidden.

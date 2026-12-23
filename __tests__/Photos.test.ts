@@ -1,5 +1,5 @@
 /** Photos on this phone: what is meant, and through the reply engine. */
-import { parsePhotos, photoQuery, photosFromArgs, sayPhotos, type PhonePhoto, type PhotoAsk } from '../src/files/photos';
+import { isFolder, parsePhotos, photoQuery, photosFromArgs, sayPhotos, type PhonePhoto, type PhotoAsk } from '../src/files/photos';
 
 const NOW = new Date(2026, 11, 23, 15, 0).getTime(); // Wednesday
 const day = (m: number, d: number, y = 2026) => new Date(y, m - 1, d).getTime();
@@ -26,18 +26,29 @@ const cases: Array<[string, Partial<PhotoAsk> & { from?: number; to?: number }]>
   ['show my recent selfies', { album: 'camera' }],
   ['show my photos from Goa', { about: 'Goa', album: 'Goa' }],
   ['find my pictures of the wedding', { about: 'wedding' }],
+  ['photos from the goa trip folder', { about: 'goa trip', album: 'goa trip' }],
+  ['open the goa trip folder photos', { about: 'goa trip' }],
+  ['show my selfies from Goa', { about: 'Goa', album: 'Goa' }],
+  // Only if there is a folder by that name.
+  ['show my goa trip photos', { about: 'goa trip', maybe: 'mine' }],
+  ['my goa trip photos', { about: 'goa trip', maybe: 'mine' }],
+  ['show my goa trip album', { about: 'goa trip', maybe: 'mine' }],
+  ['show my passport photo', { about: 'passport', maybe: 'mine' }],
+  ['show me pictures of tigers', { about: 'tigers', maybe: 'exact' }],
+  ['show photos of goa trip', { about: 'goa trip', maybe: 'exact' }],
 ];
 test.each(cases)('%s', (said, want) => {
   const got = parsePhotos(said, NOW)!;
   expect(got).not.toBeNull();
   const { from, to, ...rest } = want;
+  expect(got.maybe).toBe(want.maybe);
   expect(got).toMatchObject(rest);
   if (from) expect(got.when?.start).toBe(from);
   if (to) expect(got.when?.end).toBe(to);
 });
 
 test.each([
-  'show me pictures of tigers', 'photos of the Taj Mahal', 'take a photo', 'take a screenshot', 'send my last photo to Ravi', 'delete my screenshots', 'open photos', 'open my photos', 'photos', 'pictures',
+  'photos of the Taj Mahal', 'my photos are blurry', 'open my album', 'show whatsapp photos from Ravi', 'play the album Thriller', 'take a photo', 'take a screenshot', 'send my last photo to Ravi', 'delete my screenshots', 'open photos', 'open my photos', 'photos', 'pictures',
   'share yesterday’s photos', 'set this photo as wallpaper', 'edit my photo', 'how to take good photos', 'best photo editor app', 'make a picture of a cat', 'show my messages', 'what is a screenshot', 'show pictures of my city Nellore online',
 ])('not the photos on the phone: %s', said => expect(parsePhotos(said, NOW)).toBeNull());
 
@@ -56,7 +67,18 @@ test('what is said', () => {
   expect(photoQuery(ask('show my last 500 photos')).limit).toBe(200);
 });
 
+test('a guessed folder', () => {
+  const inside = (folder: string) => ({ photos: [{ ...shot('a.jpg'), path: `/storage/emulated/0/Pictures/${folder}/a.jpg` }], total: 1 });
+  const ask = (s: string) => parsePhotos(s, NOW)!;
+  expect(isFolder(ask('show my goa photos'), inside('Goa Trip'))).toBe(true);
+  expect(isFolder(ask('show my goa photos'), { photos: [], total: 0 })).toBe(false);
+  expect(isFolder(ask('show photos of goa trip'), inside('Goa Trip'))).toBe(true);
+  expect(isFolder(ask('show photos of goa'), inside('Goa Trip'))).toBe(false);
+  expect(sayPhotos(ask('show my goa trip photos'), inside('Goa Trip'))).toBe('1 photo in your **goa trip** folder. Tap it to see it big.');
+});
+
 test('from a tool call', () => {
+  expect(photosFromArgs({ album: 'Goa' }, NOW)).toMatchObject({ album: 'goa', about: 'goa' });
   expect(photosFromArgs({ when: 'yesterday', count: 5 }, NOW)).toMatchObject({ count: 5, when: { label: 'yesterday' } });
   expect(photosFromArgs({ album: 'screenshots' }, NOW)).toMatchObject({ album: 'screenshots' });
   expect(photosFromArgs({}, NOW)).toMatchObject({ album: '', count: null });
