@@ -40,6 +40,7 @@ function makeDeviceMock(
     filesAllowed: async () => false,
     findFiles: async () => [],
     findPhotos: async () => ({ photos: [], total: 0 }),
+    sendFiles: jest.fn(async () => ({ app: 'WhatsApp' })),
     googleIt: async () => true,
     getPermissionStatus: jest.fn(async () => ({
       smsRead: true,

@@ -83,8 +83,9 @@ import { asksMore, findSearchApp, findSearchBox, firstVideo, isSearchLabel, list
 import { parseScreenControl } from './ScreenControl';
 import { buildFileAccessOnSurface, buildFileAccessSurface, buildFilesSurface, PHOTOS_NEED_ACCESS, sayNeedsAccess, type FileToolResult } from '../files/fileCard';
 import { argsFromAsk, askFromArgs, parseFindFile, type FileAsk } from '../files/findFile';
-import { buildPhotosSurface, isFolder, parsePhotos, type PhotoAsk, photoQuery, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
-import { placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
+import { buildSendFileSurface, buildSendOpenedSurface, parseSendFile, type SendApp, type SendFileAsk } from '../files/sendFile';
+import { buildPhotosSurface, isFolder, parsePhotos, type PhonePhoto, type PhotoAsk, photoQuery, photoArgs, photosFromArgs, sayPhotos, type PhotoToolResult } from '../files/photos';
+import { type PhoneFile, placeLabel, plainName, sayFound, searchFiles } from '../files/searchFiles';
 import { ageFrom, asksFact, factQuery, factsForModel, factText, mayBeAboutChat, notChecked, partFor, saysNotFound } from '../web/facts';
 import { answersList, isFollowOn, startsHere } from './FollowOn';
 import { findOnScreen, isRiskyTap, listedChoices, parseScreenQuestion, parseTapCommand, tapChoices, type TapCommand } from './TapCommand';
@@ -160,6 +161,7 @@ import {
   buildRealScreenSummarySurface,
   buildRealUiElementsSurface,
   buildToolApprovalSurface,
+  numberLabel,
 } from './RealSurfaceBuilder';
 import { briefCity, buildMorningBrief, isBriefRequest } from '../brief/MorningBrief';
 import {
@@ -3251,9 +3253,9 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     callbacks.onTextDelta(
       what.what === 'location'
         ? `I can't share your location${to}. In WhatsApp, open the chat, tap the clip and choose Location.`
-        : `I can't attach photos or files yet. Open the chat${what.to ? ` with ${what.to}` : ''} and attach it there.`,
+        : `Which one? Say what it is, for example “send my last photo${to}” or “send my resume${to}”.`,
     );
-    callbacks.onFollowUps?.(['Open WhatsApp']);
+    if (what.what === 'location') callbacks.onFollowUps?.(['Open WhatsApp']);
   }
 
   function userTextsOf(history: ChatMessage[], prompt: string): string[] {
@@ -4665,6 +4667,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (found.needsAccess) return needsAccess(found.label);
     const sid = nextAgentId('surf_files');
     if (found.files.length) callbacks.onA2UIMessages(buildFilesSurface(sid, found.files), sid);
+    justFound = { files: found.files, at: Date.now() };
     if (!fromAfar) return say(sayFound(found));
     const names = found.files.slice(0, 5).map(f => `- ${plainName(f.name)} (${placeLabel(f.path)})`);
     return say([sayFound(found).replace(/ Tap (?:it|one) to open it\.$/, ''), ...names].join('\n'));
@@ -4690,6 +4693,7 @@ export function createAgentOrchestrator(deps: AgentDeps) {
     if (!res.ok || !found) return say(`I couldn't look for photos: ${(res.error ?? 'unknown error').replace(/[.\s]+$/, '')}.`);
     if (found.needsAccess) return needsAccess();
     const words = sayPhotos(ask, found);
+    justFound = { files: found.photos.map(asFile), at: Date.now() };
     // Pictures aren't sent between devices.
     if (fromAfar) return say(found.photos.length ? `${words.replace(/ Tap (?:it|one) to see it big\.$/, '')} Open Dex on that device to see them.` : words);
     if (found.photos.length) {
@@ -4697,6 +4701,83 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       callbacks.onA2UIMessages(buildPhotosSurface(sid, found.photos), sid);
     }
     return say(words);
+  }
+
+  /** What was last shown, for "send it to Ravi". */
+  let justFound: { files: PhoneFile[]; at: number } | null = null;
+  const JUST_FOUND_MS = 15 * 60000;
+  const asFile = (p: PhonePhoto): PhoneFile => ({ name: p.name, path: p.path, size: p.size, modified: p.at });
+  /** More than this at once is a job for the gallery. */
+  const MOST_SENT = 30;
+
+  /** The files that "my resume" or "my last 3 photos" mean, best first; `all` when every one of them goes. */
+  async function filesToSend(ask: SendFileAsk, ctx: AgentContext): Promise<{ files: PhoneFile[]; all: boolean; note?: string } | 'no_access' | null> {
+    if (ask.back) {
+      const attached = ctx.attachments?.map(a => ({ name: a.name, path: a.path, size: 0, modified: Date.now() }));
+      const recent = justFound && Date.now() - justFound.at < JUST_FOUND_MS ? justFound.files : [];
+      const files = attached?.length ? attached : recent;
+      return files.length ? { files: files.slice(0, MOST_SENT), all: !!attached?.length || ask.back === 'all' } : null;
+    }
+    if ((await device.filesAllowed().catch(() => true)) === false) return 'no_access';
+    if (ask.photos && (!ask.photos.maybe || (await hasPhotoFolder(ask.photos)))) {
+      const got = await device.findPhotos(photoQuery({ ...ask.photos, count: Math.min(ask.photos.count ?? MOST_SENT, MOST_SENT) }));
+      const more = got.total > got.photos.length && ask.photos.count === null;
+      return { files: got.photos.map(asFile), all: true, note: more ? `There are ${got.total}; these are the newest ${got.photos.length}.` : undefined };
+    }
+    if (!ask.file) return null;
+    const got = await searchFiles(ask.file, q => device.findFiles(q));
+    // Only a file with that name, or the newest of a type when no name was said.
+    return { files: got.how === 'named' || got.how === 'list' || got.how === 'other' ? got.files : [], all: false, note: got.how === 'other' ? 'It is not quite what you asked for, so look at it first.' : undefined };
+  }
+
+  /** "Send my resume to Ravi": the card with the file, the person and the app. False when it isn't about a file after all. */
+  async function runSendFileRoute(ask: SendFileAsk, history: ChatMessage[], ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks): Promise<boolean> {
+    const say = (text: string) => {
+      callbacks.onTextDelta(text);
+      return true;
+    };
+    if (ctx.skipMeshForward) return say('Files can only be sent from the device they are on. Ask for it in Dex there.');
+    const found = await filesToSend(ask, ctx).catch((e: unknown) => {
+      callbacks.onTextDelta(`I couldn't look for it: ${e instanceof Error ? e.message : String(e)}.`);
+      return undefined;
+    });
+    if (found === undefined || token.cancelled) return true;
+    if (found === 'no_access') {
+      const sid = nextAgentId('surf_files');
+      callbacks.onA2UIMessages(buildFileAccessSurface(sid, { send: ask }), sid);
+      return say(sayNeedsAccess(ask.what));
+    }
+    if (!found) return false;
+    const name = plainName(ask.what.replace(/^(?:my|the|a|an)\s+/i, ''));
+    if (!found.files.length) {
+      return say(ask.photos ? `I found no photos for “${name}”, so there is nothing to send.` : `I looked through the file names on this phone, and none is like “${name}”. Say it as the file is named, or open it and use Share.`);
+    }
+    if (!ask.to) {
+      askBack('Who should I send it to?', [], callbacks, a => nameFrom(a, n => `send ${ask.what} to ${n.replace(/^(?:send\s+(?:it\s+)?)?to\s+/i, '')}${ask.app ? ` on ${ask.app}` : ''}`));
+      return true;
+    }
+    const email = /@/.test(ask.to);
+    const who = email ? { name: ask.to, number: '', note: '', matches: undefined } : await resolveRecipient({ name: ask.to }, userTextsOf(history, `${ask.what} ${ask.to}`), callbacks);
+    if (token.cancelled) return true;
+    const app = ask.app ?? (email ? 'Email' : 'WhatsApp');
+    const files = found.all ? found.files : found.files.slice(0, 4);
+    const send = found.all ? files : files.slice(0, 1);
+    const sid = nextAgentId('surf_send');
+    callbacks.onA2UIMessages(
+      buildSendFileSurface(sid, {
+        send,
+        ...(found.all ? null : { oneOf: files }),
+        to: who.name || ask.to,
+        number: who.number,
+        numberLabel: email ? 'By email' : numberLabel(who.number),
+        matches: who.matches,
+        app,
+      }),
+      sid,
+    );
+    const what = send.length > 1 ? `These ${send.length} ${ask.photos ? 'photos' : 'files'}` : files.length > 1 ? 'Pick the right file' : `**${plainName(send[0].name)}**`;
+    const lead = files.length > 1 && !found.all ? `${what}, for ${who.name || ask.to}.` : `${what} for ${who.name || ask.to}.`;
+    return say([`${lead} Check it, then tap **Open to send**. Nothing goes until you tap Send there.`, found.note, who.note].filter(Boolean).join('\n\n'));
   }
 
   const runFileRoute = (ask: FileAsk, ctx: AgentContext, token: AgentCancelToken, callbacks: AgentTurnCallbacks) =>
@@ -4870,6 +4951,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       if (res.answered) return;
       cbs = withNote(callbacks, res.note);
     }
+    // "Send this to Ravi", with a photo or document attached.
+    if (ctx.attachments?.length) {
+      const sending = parseSendFile(prompt);
+      if (sending && (await runSendFileRoute(sending, history, ctx, token, callbacks))) return;
+    }
     // A photo or document: answer about it (read on the phone).
     if (ctx.attachments?.length) {
       await waitForModel(ctx, token);
@@ -4961,6 +5047,11 @@ export function createAgentOrchestrator(deps: AgentDeps) {
       return;
     }
     if (asksMore(prompt) && (await moreOffered(prompt, token, callbacks))) {
+      return;
+    }
+    // "Send my resume to Ravi": found here, then checked and sent by the user in the other app.
+    const sending = parseSendFile(prompt);
+    if (sending && (await runSendFileRoute(sending, history, ctx, token, callbacks))) {
       return;
     }
     // "Show my photos from yesterday": the ones on this phone, here in the chat.
@@ -5445,9 +5536,50 @@ export function createAgentOrchestrator(deps: AgentDeps) {
         }
 
         // Access was just turned on: the search it was needed for.
+        case 'confirm_send_file': {
+          const said = String(context.recipient ?? '').trim();
+          const app = String(context.app ?? 'WhatsApp') as SendApp;
+          const picks = (context.picks ?? {}) as Record<string, string>;
+          const paths = Array.isArray(context.paths) ? (context.paths as string[]) : [picks[String(context.file ?? '')]].filter(Boolean);
+          if (!paths.length) {
+            callbacks.onTextDelta('Pick a file on the card first.');
+            return;
+          }
+          let to = said;
+          let number = said === String(context.resolvedFor ?? '') ? String(context.phoneNumber ?? '').trim() : '';
+          const email = said.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/)?.[0] ?? '';
+          // The To field was changed after the number was found: look it up again, and never guess between two people.
+          if (app === 'WhatsApp' && !number && said) {
+            const who = await resolveRecipient({ name: said, number: looksLikePhoneNumber(said) ? said : '' }, [said], callbacks);
+            if (token.cancelled) return;
+            if (!who.number || who.matches) {
+              callbacks.onTextDelta(who.matches ? `More than one contact is called ${said}. Tap **Choose contact** on the card.` : who.note);
+              return;
+            }
+            to = who.name;
+            number = who.number;
+          }
+          try {
+            const opened = await device.sendFiles(paths, { app, number, email });
+            const names = paths.map(p => p.split('/').pop() ?? '');
+            ActivityLog.record({ category: 'messages', toolName: 'send_file', title: names.length > 1 ? `${names.length} files` : names[0], detail: `Opened in ${opened.app}${to ? ` for ${to}` : ''}`, outcome: 'approved' });
+            callbacks.onA2UIMessages(buildSendOpenedSurface(surfaceId, to, opened.app, names));
+            callbacks.onTextDelta(
+              opened.app === 'WhatsApp' ? `WhatsApp is open with it${to ? ` for ${to}` : ''}. Check the name and the file, then tap Send there.` : `${opened.app} is open with it. ${email ? 'Check it' : `Pick ${to || 'who it is for'}`}, then tap Send there.`,
+            );
+          } catch (e) {
+            callbacks.onTextDelta((e as Error)?.message || 'The file couldn’t be handed over. Try again.');
+          }
+          return;
+        }
+
         case 'files_allow': {
           callbacks.onA2UIMessages(buildFileAccessOnSurface(surfaceId));
           const args = (context.args ?? {}) as Record<string, unknown>;
+          if (args.send) {
+            await runSendFileRoute(args.send as SendFileAsk, [], _ctx, token, callbacks);
+            return;
+          }
           await (args.photos ? showPhotos : showFiles)(args, token, callbacks);
           return;
         }

@@ -73,6 +73,10 @@ export const PhoneFiles = {
   share(path: string): Promise<boolean> {
     return need().share(path);
   },
+  /** Opens the app with the files ready; the user taps Send there. */
+  sendTo(paths: string[], to: { app: string; number: string; email: string }): Promise<{ app: string }> {
+    return need().sendTo(paths, to);
+  },
   /** A copy for a question about it. */
   attach(path: string): Promise<PickedFile> {
     return need().attach(path);

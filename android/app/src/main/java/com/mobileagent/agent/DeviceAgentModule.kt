@@ -1,5 +1,16 @@
 package com.mobileagent.agent
 
+/** 98765 43210 → 919876543210: chat apps need the country code. Empty when it isn't a full number. */
+fun worldDigits(ctx: Context, phoneNumber: String): String {
+    val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
+        .firstOrNull { !it.isNullOrBlank() }
+        ?.uppercase(Locale.ROOT) ?: "US"
+    val raw = phoneNumber.trim()
+    val e164 = PhoneNumberUtils.formatNumberToE164(raw, region) ?: if (raw.startsWith("+")) raw else null
+    return e164?.filter { it.isDigit() } ?: ""
+}
+
 import android.Manifest
 import android.app.ActivityManager
 import android.app.NotificationManager
@@ -1165,17 +1176,9 @@ class DeviceAgentModule(reactContext: ReactApplicationContext) :
     fun openWhatsAppChat(phoneNumber: String, message: String, autoSend: Boolean, promise: Promise) {
         try {
             val ctx = reactApplicationContext
-            val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-            val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
-                .firstOrNull { !it.isNullOrBlank() }
-                ?.uppercase(Locale.ROOT) ?: "US"
-            val raw = phoneNumber.trim()
-            // International form (+91…): WhatsApp needs the country code.
-            val e164 = PhoneNumberUtils.formatNumberToE164(raw, region)
-                ?: if (raw.startsWith("+")) raw else null
-            val digits = e164?.filter { it.isDigit() } ?: ""
+            val digits = worldDigits(ctx, phoneNumber)
             if (digits.length < 8) {
-                promise.reject("INVALID_NUMBER", "That doesn't look like a full phone number: $raw")
+                promise.reject("INVALID_NUMBER", "That doesn't look like a full phone number: ${phoneNumber.trim()}")
                 return
             }
             val url = "https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(message)}"

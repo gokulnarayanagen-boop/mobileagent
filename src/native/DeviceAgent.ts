@@ -321,6 +321,10 @@ export const DeviceAgent = {
     return PhoneFiles.photos(q);
   },
 
+  async sendFiles(paths: string[], to: { app: string; number: string; email: string }): Promise<{ app: string }> {
+    return PhoneFiles.sendTo(paths, to);
+  },
+
   async findFiles(q: FileQuery): Promise<PhoneFile[]> {
     return PhoneFiles.find(q);
   },

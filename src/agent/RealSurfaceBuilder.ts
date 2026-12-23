@@ -144,7 +144,7 @@ export function buildRealInboxSurface(
   ];
 }
 
-function numberLabel(phoneNumber: string): string {
+export function numberLabel(phoneNumber: string): string {
   return phoneNumber
     ? `Number: ${phoneNumber}`
     : 'No number yet. Tap Choose contact, or type a number in To.';

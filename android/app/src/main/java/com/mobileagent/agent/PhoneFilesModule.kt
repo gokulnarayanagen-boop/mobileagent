@@ -509,18 +509,75 @@ class PhoneFilesModule(reactContext: ReactApplicationContext) :
                     clipData = ClipData.newRawUri(file.name, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                val chooser = Intent.createChooser(send, file.name).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                // Dex takes shared files too, but it already has this one.
-                val own = reactApplicationContext.packageManager.queryIntentActivities(send, 0)
-                    .filter { it.activityInfo.packageName == reactApplicationContext.packageName }
-                    .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
-                if (own.isNotEmpty()) chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own.toTypedArray())
-                start(chooser)
+                start(withoutDex(send, file.name))
                 promise.resolve(true)
             } catch (e: Exception) {
                 promise.reject("SHARE_ERROR", e.message ?: "Couldn’t share that file", e)
             }
         }
+    }
+
+    /**
+     * Opens another app with these files ready to send, in the right chat where the app can do that.
+     * It never sends: the user looks at the file and the name there, and taps Send.
+     */
+    @ReactMethod
+    fun sendTo(paths: ReadableArray, to: ReadableMap, promise: Promise) {
+        executor.execute {
+            try {
+                val files = (0 until paths.size()).mapNotNull { paths.getString(it) }.map { tapped(it) }
+                if (files.isEmpty()) throw IllegalStateException("There is no file to send.")
+                val uris = ArrayList(files.map { uriOf(it) })
+                val types = files.map { mimeOf(it) }.toSet()
+                fun ready() = Intent(if (uris.size > 1) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+                    type = types.singleOrNull() ?: if (types.all { it.startsWith("image/") }) "image/*" else "*/*"
+                    if (uris.size > 1) putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris) else putExtra(Intent.EXTRA_STREAM, uris[0])
+                    clipData = ClipData.newRawUri(files[0].name, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val app = to.getString("app").orEmpty()
+                val digits = worldDigits(reactApplicationContext, to.getString("number").orEmpty())
+                val email = to.getString("email").orEmpty()
+                val (label, packages) = when (app) {
+                    "WhatsApp" -> "WhatsApp" to listOf("com.whatsapp", "com.whatsapp.w4b")
+                    "Telegram" -> "Telegram" to listOf("org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram")
+                    "Email" -> "Gmail" to listOf("com.google.android.gm")
+                    else -> "" to emptyList()
+                }
+                for (pkg in packages) {
+                    try {
+                        start(ready().apply {
+                            setPackage(pkg)
+                            // The chat itself, when WhatsApp knows the number; otherwise it asks who.
+                            if (app == "WhatsApp" && digits.length >= 8) putExtra("jid", "$digits@s.whatsapp.net")
+                            if (app == "Email") {
+                                if (email.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(email))
+                                putExtra(Intent.EXTRA_SUBJECT, files[0].nameWithoutExtension.replace('_', ' '))
+                            }
+                        })
+                        promise.resolve(Arguments.createMap().apply { putString("app", label) })
+                        return@execute
+                    } catch (_: android.content.ActivityNotFoundException) {
+                    }
+                }
+                if (app == "WhatsApp" || app == "Telegram") throw IllegalStateException("$app isn’t installed on this phone. Pick another app on the card.")
+                val any = ready().apply { if (email.isNotEmpty()) putExtra(Intent.EXTRA_EMAIL, arrayOf(email)) }
+                start(withoutDex(any, files[0].name))
+                promise.resolve(Arguments.createMap().apply { putString("app", "The share menu") })
+            } catch (e: Exception) {
+                promise.reject("SEND_ERROR", e.message ?: "Couldn’t hand over that file", e)
+            }
+        }
+    }
+
+    /** Android's share menu. Dex takes shared files too, but it already has this one. */
+    private fun withoutDex(send: Intent, title: String): Intent {
+        val chooser = Intent.createChooser(send, title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val own = reactApplicationContext.packageManager.queryIntentActivities(send, 0)
+            .filter { it.activityInfo.packageName == reactApplicationContext.packageName }
+            .map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
+        if (own.isNotEmpty()) chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, own.toTypedArray())
+        return chooser
     }
 
     /** A copy in the app's own files, for a question about it. Read on the phone, like any attached file. */
