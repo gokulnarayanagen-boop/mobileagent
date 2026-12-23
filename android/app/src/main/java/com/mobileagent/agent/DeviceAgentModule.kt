@@ -1,16 +1,5 @@
 package com.mobileagent.agent
 
-/** 98765 43210 → 919876543210: chat apps need the country code. Empty when it isn't a full number. */
-fun worldDigits(ctx: Context, phoneNumber: String): String {
-    val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-    val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
-        .firstOrNull { !it.isNullOrBlank() }
-        ?.uppercase(Locale.ROOT) ?: "US"
-    val raw = phoneNumber.trim()
-    val e164 = PhoneNumberUtils.formatNumberToE164(raw, region) ?: if (raw.startsWith("+")) raw else null
-    return e164?.filter { it.isDigit() } ?: ""
-}
-
 import android.Manifest
 import android.app.ActivityManager
 import android.app.NotificationManager
@@ -69,6 +58,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** 98765 43210 → 919876543210: chat apps need the country code. Empty when it isn't a full number. */
+fun worldDigits(ctx: Context, phoneNumber: String): String {
+    val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+    val region = listOf(tm?.simCountryIso, tm?.networkCountryIso, Locale.getDefault().country)
+        .firstOrNull { !it.isNullOrBlank() }
+        ?.uppercase(Locale.ROOT) ?: "US"
+    val raw = phoneNumber.trim()
+    val e164 = PhoneNumberUtils.formatNumberToE164(raw, region) ?: if (raw.startsWith("+")) raw else null
+    return e164?.filter { it.isDigit() } ?: ""
+}
 
 class DeviceAgentModule(reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
